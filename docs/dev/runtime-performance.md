@@ -432,12 +432,15 @@ Memory in use, and anonymous and shared memory after `malloc_trim`, of one engin
 The batch gained from the owner tables: each of the 900 states has one with a row for every face and edge.
 Most of what it still keeps is the topology of those states, which an edit in the middle starts from.
 
-An edit takes as long as before. An undo or redo took 190 ms of CPU time and now takes 130-140 ms, though it may
-have to make a mesh again: it no longer integrates the volume of a body that an earlier build measured.
+An edit takes as long as before, 440 ms of CPU time. An undo or redo took 190 ms and now takes about 130 ms, though
+it may have to make a mesh again: it no longer integrates the volume of a body that an earlier build measured.
 
 Meshes are only taken off while nobody can read shapes without the document's lock (`UnlockedShapeUse`): a recovery
 save, a dry run, a drawing, or a build that was given up. 360 random histories of up to 40 steps gave the same replies,
-display meshes and saved files as before, also with a budget of zero.
+display meshes and saved files as before, 200 of them with a budget of zero.
+
+Only flat faces with many edge nodes gain. Curved faces keep their meshes, which take the full meshing time to make
+again: an imported part with many rounded faces keeps 7 MB for each hole drilled through it, as before.
 
 ### Countersunk, counterbored and pointed holes
 
