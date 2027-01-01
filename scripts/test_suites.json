@@ -318,9 +318,9 @@
       "test_usage_rings"
     ],
     "parts": [
+      "test_source_problems",
       "test_graph_model",
-      "test_graph_thumbnail",
-      "test_source_problems"
+      "test_graph_thumbnail"
     ],
     "platform": [
       "test_async_rpc",
