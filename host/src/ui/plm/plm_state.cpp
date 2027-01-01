@@ -178,6 +178,7 @@ PlmTaskRow parseTask(const nlohmann::json& t) {
     r.priority    = getStr(t, "priority");
     r.assignee    = getActor(t, "assignee");
     r.milestoneId = getStr(t, "milestone_id");
+    r.body        = getStr(t, "body");
     return r;
 }
 
@@ -188,6 +189,7 @@ PlmIssueRow parseIssue(const nlohmann::json& i) {
     r.severity = getStr(i, "severity");
     r.state    = getStr(i, "state");
     r.assignee = getActor(i, "assignee");
+    r.body     = getStr(i, "body");
     return r;
 }
 
@@ -197,6 +199,7 @@ PlmMilestoneRow parseMilestone(const nlohmann::json& m) {
     r.title  = getStr(m, "title");
     r.status = getStr(m, "status");
     r.due    = getStr(m, "due");
+    r.notes  = getStr(m, "notes");
     return r;
 }
 
