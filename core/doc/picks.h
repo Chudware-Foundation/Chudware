@@ -191,7 +191,7 @@ struct PickCache {
     std::vector<TopoDS_Shape> edges, vertices;
 };
 
-// Only doc_query retains these fingerprints, under its document lock. Filtering,
+// Kept per document for doc_query and doc_face_wires, under the document lock. Filtering,
 // sorting, ambiguity reporting and selector construction always run per request.
 struct QueryCache {
     std::shared_ptr<const QueryGeometry> faces, edges;
@@ -210,6 +210,10 @@ bool same_query_shape(const TopoDS_Shape& a, const TopoDS_Shape& b);
 QueryPicks resolve_geom_query(const TopoDS_Shape& shape, const nlohmann::json& query,
                               const std::set<int>* admitted = nullptr,
                               bool collect_shared_sids = false, QueryCache* cache = nullptr);
+
+// The centroid of the first face that doc_query names `sid`, or nullopt when none does.
+std::optional<Eigen::Vector3d> face_sid_centroid(const TopoDS_Shape& shape, const std::string& sid,
+                                                 QueryCache& cache);
 
 // What closes or opens the two ends of each bore: (body geometry, 1-based face) -> low end, high
 // end, empty until found. It does not depend on where the body is, so the placed copies of a

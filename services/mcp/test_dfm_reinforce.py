@@ -121,7 +121,7 @@ def test_fix_trials_measure_the_source_once_and_stop_at_their_time_limit(monkeyp
     assert first["builds"] is second["builds"] is True
     assert measured == ["original", "clone", "clone"]
     assert second["before"] == first["before"] == 1
-    trials.verify([{"op": "y"}])  # another check of the same document
+    trials.verify([{"op": "y"}], lambda doc: 1, "other")  # another check of the same document
     assert len(copies) == 1 and os.path.exists(copies[0])
     revision[0] = 5
     trials.verify([{"op": "z"}], measure, "wall")
@@ -146,20 +146,26 @@ def test_a_trial_that_measures_nothing_is_a_dry_run(monkeypatch, isolated):
         if method == "doc_tree":
             return {"revision": 4}
         assert method == "doc_dry_run_ops"
-        if "budget_ms" in params and not isolated:
-            return {"ok": False, "skipped": "isolation_unavailable"}
-        return {"ok": status["ok"], "source_revision": 4, "error": "op batch rejected: f2: too large",
-                "rebuild": {"ok": status["ok"], "feature_status": [dict(status)]}}
+        dry = {"ok": status["ok"], "source_revision": 4, "error": "op batch rejected: f2: too large",
+               "rebuild": {"ok": status["ok"], "feature_status": [dict(status)]}}
+        if "batches" in params:
+            return {"ok": True, "results": [
+                dry if isolated else {"ok": False, "skipped": "isolation_unavailable"}
+                for _ in params["batches"]]}
+        return dry
     monkeypatch.setattr(dfm_fix_verify.cb, "call", call)
     trials = dfm_fix_verify.FixTrials("original", seconds=30.0)
-    result = trials.verify([{"op": "x"}])
-    assert result["builds"] is True and result["error"] is None
-    assert result["side_effects"]["feature_status"] == [status]
+    results = trials.builds([[{"op": "x"}], [{"op": "y"}]])
+    assert [(r["builds"], r["error"]) for r in results] == [(True, None)] * 2
+    assert results[0]["side_effects"]["feature_status"] == [status]
     assert 0 < calls[1][1]["budget_ms"] <= 30_000
-    assert len(calls) == (2 if isolated else 3)
+    assert len(calls) == (2 if isolated else 4)  # one call for both, or each on its own
     status.update(ok=False, error="too large")
-    result = trials.verify([{"op": "x"}])
+    result, = trials.builds([[{"op": "x"}]])
     assert result["builds"] is False and result["error"] == "too large"
+    assert trials.builds([]) == []
+    late, = dfm_fix_verify.FixTrials("original", seconds=0.0).builds([[{"op": "x"}]])
+    assert late["error"].startswith("Not tried")
 
 
 def test_row_verification_disabled_drops_raw_operations(monkeypatch):

@@ -10,6 +10,7 @@
 #include "geom/dress.h"
 #include "geom/edge_analysis.h"
 #include "geom/face_normal.h"
+#include "geom/tessellate.h"
 #include "geom/fit.h"
 #include "geom/joint_finder.h"
 #include "geom/optimal_box.h"
@@ -369,6 +370,21 @@ static double sim_coarse_bbox_diag(const TopoDS_Shape& shape) {
 void mesh_for_analysis(const TopoDS_Shape& shape, double deflection) {
     BRepMesh_IncrementalMesh mesher(shape, deflection, Standard_False, 0.5, Standard_True);
     if (!mesher.IsDone() || (mesher.GetStatusFlags() & IMeshData_Failure)) mesher.Perform();
+}
+
+void mesh_new_faces_for_analysis(const TopoDS_Shape& shape, double deflection) {
+    IMeshTools_Parameters params;
+    params.Deflection = deflection;
+    params.Angle = 0.5;
+    params.InParallel = Standard_True;
+    ::geom::mesh_with_flat_faces_apart(
+        shape, params, [](const TopoDS_Shape& part, const IMeshTools_Parameters& asked) {
+            BRepMesh_IncrementalMesh mesher;
+            mesher.SetShape(part);
+            mesher.ChangeParameters() = asked;
+            mesher.Perform();
+            if (!mesher.IsDone() || (mesher.GetStatusFlags() & IMeshData_Failure)) mesher.Perform();
+        });
 }
 
 // Sample a face's triangulation nodes in WORLD space — port of bridge.py::
@@ -2611,19 +2627,19 @@ TopoDS_Shape eval_resolve_ref(const json& ref, const TopoDS_Shape& shape, double
 // handle (matched against make_selector's sid over the body's CURRENT faces — the handle
 // GSL's doc_query/describe_part hand back) or a selector/geom-query object (eval_resolve_ref's
 // own predicate-aware path — the same one doc_eval_measure's refs use).
-TopoDS_Face doc_face_wires_resolve(const TopoDS_Shape& body, const json& face_ref) {
+TopoDS_Face doc_face_wires_resolve(const TopoDS_Shape& body, const json& face_ref, QueryCache& cache) {
     if (!face_ref.is_object())
         throw OpError("invalid_op", "doc_face_wires: params.face must be an object",
                       {{"reason", "bad face ref"}});
     if (face_ref.contains("sid") && face_ref["sid"].is_string() && !face_ref.contains("kind") &&
         !chudware::doc::is_geom_query(face_ref)) {
         const std::string want = face_ref["sid"].get<std::string>();
-        for (const TopoInfo& info : describe_faces(body)) {
-            if (make_selector(info).value("sid", std::string()) != want) continue;
+        // Measuring every face takes longer than reading one, so share the faces of doc_query.
+        if (const auto at = chudware::doc::face_sid_centroid(body, want, cache)) {
             chudware::doc::QueryPicks qp = chudware::doc::resolve_geom_query(
                 body, json{{"of", std::string("face")},
-                          {"near", {info.centroid.x(), info.centroid.y(), info.centroid.z()}},
-                          {"count", 1}});
+                          {"near", {at->x(), at->y(), at->z()}},
+                          {"count", 1}}, nullptr, true, &cache);
             if (qp.error.empty() && !qp.faces.empty()) return qp.faces.front();
         }
         throw OpError("invalid_op", "doc_face_wires: no face matches sid '" + want + "'",
@@ -2715,7 +2731,7 @@ json doc_face_wires(const std::string& doc_id, const json& params) {
     if (face_ref.is_null())
         throw OpError("invalid_op", "doc_face_wires requires params.face",
                       {{"reason", "missing face"}});
-    TopoDS_Face face = doc_face_wires_resolve(r.shapes.back(), face_ref);
+    TopoDS_Face face = doc_face_wires_resolve(r.shapes.back(), face_ref, measurements_for_solve(s).queries);
     return chudware::doc::face_wires(face);
 }
 

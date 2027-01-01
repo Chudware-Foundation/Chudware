@@ -700,6 +700,30 @@ that can grow in two directions is refused at the second web found; it used to f
 whole body first. The two rib trials of that part take 5.4 s instead of 13.6 s, and the whole `dfm_check`
 13-14 s instead of 20-22 s. The reports of 32 trial edits and 59 random edits on imported parts are the same.
 
+The milling and turning checks ask for the wires of each face by its id, and every such call measured all faces of
+the part again. They now use the measurements that the document keeps for `doc_query`. A moulding or casting trial
+that leaves a sharp corner is refused before the wall of the copy is measured, because no wall thickness makes a sharp
+corner pass. CPU time of one `dfm_check`, the best of three alternating runs on a busy computer:
+
+| Part | Process | Before | Now |
+| --- | --- | ---: | ---: |
+| imported, 663 faces | milling | 20.8 s | 6.1 s |
+| imported, 663 faces | turning | 21.0 s | 5.9 s |
+| imported, 663 faces | moulding | 14.9 s | 15.2 s |
+| imported, 663 faces | FDM | 37.7 s | 37.8 s |
+| bored disc with a hub | moulding | 18.7 s | 3.8 s |
+| milled block | moulding | 5.4 s | 1.3 s |
+
+Moulding does not gain on the large part, because its five trial fillets do not build and so were never measured. For
+FDM the trial fillets of one check now run at the same time (`doc_dry_run_ops` with `batches`): five take 1.5-2.3 s
+instead of 4.0-8.2 s, which is waiting time and not CPU time. They also share the time limit of a check, so one fillet
+that never finishes no longer keeps the others from being tried. Only the forks take turns: two at once hang in a process
+that has loaded OpenBLAS. What is left for FDM is mostly the two rib trials and the wall measurement of each copy.
+
+The replies for 219 generated parts and 16 imported ones, 11 processes each, are the same except where a check ran
+out of its 60 s for trials, and for one part with several equally narrow pockets: which of them the milling check
+names changes from run to run, before and after.
+
 The search for support that no tool can reach compared two full distance maps with a small radius. It now
 grows the occupied cells by that radius, on packed bits, which gives the same cells in a tenth of the time.
 Each reported cluster also worked out the bounds of every triangle again; they are now kept. For 240 components
@@ -1141,6 +1165,23 @@ alternating runs. Other work was running, so only the ratios count:
 | GLB | 2,360 | 398 |
 | OBJ | 2,577 | 588 |
 | CAM reading | 5,449 | 3,173 |
+
+Three more callers mesh a copy or new faces and now use the same method: the lines of the symmetry
+check, the regions of a sketch and the overlap meshes of `eval_interference`. Square plates with n x n
+through holes, CPU seconds, medians of alternating runs on a busy 12-core Linux machine:
+
+| | 15 x 15 | 23 x 23 | 30 x 30 |
+| --- | ---: | ---: | ---: |
+| Symmetry check | 2.72 → 0.84 | 9.02 → 1.41 | 23.33 → 2.15 |
+| Sketch regions | 0.44 → 0.16 | 1.67 → 0.42 | 3.47 → 0.61 |
+| Clash check of two plates, with overlap mesh | 3.25 → 2.65 | 14.95 → 10.56 | 33.47 → 25.55 |
+
+600 random plates with round, slotted and polygonal holes, upright and tilted, and 16 imported parts
+at four deflections gave the same nodes (to 1e-12 mm), triangle counts, areas and volumes as the
+kernel, and identical curved faces. Of 180 plates with holes less than 0.001 mm apart, the kernel left gaps in the
+mesh of 22, in some over most of the face, and this method in none. `face_points` and
+`eval_fit_cylinder` stay with the kernel: they work on the document's own faces, where it keeps a finer
+mesh that is there and this method would replace it.
 
 ### Chamfers and fillets on plates with many holes
 
@@ -1665,7 +1706,7 @@ parts give the same mesh, deflection and stress from either file.
 
 `eval_symmetry` intersected the body with its mirror image. Such a pair has many near-coincident
 faces: on an imported part the Boolean ran for minutes inside one face pair, and on others it lost
-most of the volume and still reported success. `geom/mirror_lines` measures the same volume
+most of the volume and still reported success. `geom/line_volumes` measures the same volume
 without a Boolean. Along a line square to the plane, mirroring only flips the stretches inside the
 body, so one grid of lines gives both the body and its image. The check uses it alone for bodies
 with more than 150 faces when the verdict is clear (with the error of the mesh, below the
@@ -1673,6 +1714,39 @@ tolerance or above three times the tolerance), and to check the Boolean otherwis
 
 Cutting the body at the plane first and comparing one half with the image of the other saves only
 20% and is no more reliable.
+
+### Comparing two parts
+
+`eval_compare` and `render_diff` split two bodies with Booleans. When the bodies nearly coincide the
+kernel can lose most of the volume: of ten imported parts compared with themselves moved by 0.5 mm,
+five matched 0% instead of 95 to 99%. Usually shared and missing volume then do not add up to the
+body, but one result added up and was 14% off. `geom/line_volumes` measures the same volumes along
+lines, in about 0.1 s for a part with 100 faces. Wrong volumes are replaced by those of the lines,
+and bodies with more than 1000 faces together go straight to them: a pair that did not finish in
+60 s takes 3 s.
+
+Flat faces with many holes are meshed as for display, because the kernel's mesher takes quadratic time
+on them: two plates with 900 holes each take 0.9 s instead of 19 s. The symmetry check uses the same
+lines.
+
+### Overlaps of bodies that nearly coincide
+
+`check_interference` called two copies of a part that lie 0.1 mm apart clear: the Common came back
+empty, valid and without a warning. Of 75 such pairs made from 15 imported parts (moved by 0.01 to
+0.5 mm or turned by 0.01 rad), 10 lost the whole overlap, one lost a part of it, and 15 did not
+finish in 60 s. Adding up the volumes does not show it: the Cuts of the same pair keep the lost
+material, so common and cut still make the whole body. Nor does a retry with a fuzzy tolerance or
+with the operands swapped help.
+
+`geom/common_check` takes up to six points just inside the faces of either body. One that lies in
+both bodies must lie in the Common. Only when one does not is the pair measured along lines
+(`geom/line_volumes`), and only a difference above three times their error replaces the result. In
+263 pairs six points found all 23 Commons that had lost material; four points missed one. When one
+body has more than four times as many faces as the other, only its points are tested, in the smaller
+body: that finds the same 23 and keeps the cost for 64 screws in two plates at 1 to 6% of the CPU
+time. A Common that holds too much is not found (one pair, 1.6% too large). On the 199 pairs whose
+Common was right or nearly so the lines differ from it by 0.02% in the median, and by up to 13% where
+the overlap is only about 2 mm^3.
 
 ### Disassembly check
 

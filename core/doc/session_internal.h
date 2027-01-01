@@ -112,6 +112,7 @@ struct IntegritySolidMetrics {
 struct IntegrityPairMetrics {
     double distance = 0.0;
     double overlap = 0.0;
+    bool approximate = false;  // the overlap was measured along lines
 };
 
 struct IntegrityMemo {

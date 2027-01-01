@@ -34,7 +34,7 @@ def _sharp(ctx):
         spacing = num((thickness.get("measurement_basis") or {}).get("spacing_mm"))
         if not spacing or spacing <= 0:
             return not_evaluated("sharp_internal_corners", "Local wall sampling spacing is unavailable.")
-    regions, fixes = [], []
+    regions, fixes, trials = [], [], []
     for e in edges[:ctx.limit]:
         at = e.get("mid")
         if not isinstance(at, list) or len(at) != 3:
@@ -60,8 +60,8 @@ def _sharp(ctx):
             finding["fix_unavailable_reason"] = "No local wall samples."
             continue
         radius = max(ratio * local, 0.5 * local)
-        op = op_fillet("Internal strength fillet", radius, [at])
-        verified = ctx.fix_trials().verify([op])
+        trials.append((finding, radius, op_fillet("Internal strength fillet", radius, [at])))
+    for (finding, radius, op), verified in zip(trials, ctx.fix_trials().builds([[t[2]] for t in trials])):
         status = (verified["side_effects"].get("feature_status") or [{}])[-1]
         report = (status.get("data") or {}).get("fillet") or {}
         effective = num((report.get("effective") or {}).get("radius"))

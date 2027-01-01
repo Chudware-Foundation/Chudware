@@ -200,6 +200,11 @@ def test_mold_corner_sharp_and_blend_findings(monkeypatch):
     assert result["fix_ops"] == []
     ctx.options.clear()
     assert get(ctx, "corner_radius_molded")["status"] == "not_evaluated"
+    # A trial that leaves a sharp corner has failed, whatever the wall: nothing measures it.
+    ctx.options["status_only"] = True
+    assert get(ctx, "corner_radius_molded")["status"] == "warn"
+    monkeypatch.setattr(ctx, "edge_analysis", lambda **kwargs: {"edges": [], "concave_blends": []})
+    assert get(ctx, "corner_radius_molded")["status"] == "not_evaluated"
 
 
 @pytest.mark.skipif(not molding.cb.available(), reason="native engine unavailable")

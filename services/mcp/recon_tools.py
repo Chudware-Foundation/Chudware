@@ -2591,8 +2591,11 @@ def register_recon_tools(mcp: FastMCP) -> None:
         can be ambiguous for symmetric/incomplete shapes, and sampled/tessellated
         distances are approximate. Both documents must already be metric. ICP cannot
         select individual bodies; omit body_a/body_b or use world mode.
-        If the boolean fails (sick imported geometry) the result degrades to volume/bbox
-        agreement with degraded:true and match_pct:null rather than guessing.
+        method is "boolean" (exact) or "lines": measured along a fine grid of lines, because the
+        boolean failed or lost volume, or the parts have over 1000 faces together. Those volumes
+        and regions are estimates, usually within 0.1% of the volume. If neither can be trusted
+        (sick imported geometry) the result degrades to volume/bbox agreement with degraded:true
+        and match_pct:null rather than guessing.
         """
         try:
             if alignment not in ("world", "icp"):

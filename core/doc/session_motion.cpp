@@ -7,6 +7,7 @@
 #include "doc/motion_dynamics.h"
 #include "geom/airfoil.h"
 #include "geom/assembly_clearance.h"
+#include "geom/common_check.h"
 #include "geom/minimum_distance.h"
 #include "geom/optimal_box.h"
 #include "mate/mate.h"
@@ -128,7 +129,7 @@ json eval_overlap_mesh(const TopoDS_Shape& common_shape) {
             // copy without a mesh instead of clearing and re-meshing those in place.
             const TopoDS_Shape meshed =
                 BRepBuilderAPI_Copy(common_shape, Standard_False, Standard_False).Shape();
-            mesh_for_analysis(meshed, defl);
+            mesh_new_faces_for_analysis(meshed, defl);
             json positions = json::array();
             json indices = json::array();
             std::size_t n_tris = 0;
@@ -523,13 +524,15 @@ using InterferenceBooleanAttempt = std::function<bool(
 
 struct InterferenceBooleanOverrides {
     InterferenceBooleanAttempt common = nullptr, cut = nullptr, retry = nullptr;
-    double retry_seconds = 10.0;
+    double retry_seconds = 10.0, exact_seconds = 60.0;
+    bool lines = false;  // measure a failed pair along lines, as without overrides
 };
 
 struct InterferenceFallbackBudget {
-    // The ordinary interference report has no pair deadline. Limit the additional
-    // retry work across ALL constituent Commons and deduplication Cuts of one pair.
-    double seconds_left = 10.0;
+    // Limits of one pair, across ALL its constituent Commons and deduplication Cuts. Bodies
+    // that nearly coincide can keep an exact Boolean busy for minutes.
+    double exact_seconds_left = 60.0;
+    double seconds_left = 10.0;  // the additional retry work
     double tolerance = 0.0;
     bool common = false, cut = false, extrema = false, clipped = false;
 };
@@ -644,9 +647,18 @@ bool interference_boolean_with_fallback(
     const InterferenceBooleanAttempt& retry_override = nullptr) {
     const InterferenceBooleanAttempt exact =
         exact_override ? exact_override : InterferenceBooleanAttempt(&interference_boolean<Boolean>);
-    const Handle(SelfIntersectBudget) no_budget;
-    if (exact(operation, a, b, result, warnings, reason, detail, 0.0, no_budget))
-        return true;
+    const auto exact_start = std::chrono::steady_clock::now();
+    Handle(SelfIntersectBudget) exact_progress = new SelfIntersectBudget(budget.exact_seconds_left);
+    const bool exact_ok =
+        exact(operation, a, b, result, warnings, reason, detail, 0.0, exact_progress);
+    budget.exact_seconds_left -= std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - exact_start).count();
+    if (exact_progress->broke()) {
+        reason = "pair_timeout";
+        detail = std::string(operation) + " ran out of time";
+        return false;
+    }
+    if (exact_ok) return true;
 
     const std::string exact_reason = reason, exact_detail = detail;
     std::string last_detail;
@@ -1122,7 +1134,10 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
         gp_XYZ overlap_moment(0.0, 0.0, 0.0);  // volume-weighted centroid sum
         if (gap_lb <= 0.0) {
             InterferenceFallbackBudget fallback;
-            if (overrides) fallback.seconds_left = overrides->retry_seconds;
+            if (overrides) {
+                fallback.seconds_left = overrides->retry_seconds;
+                fallback.exact_seconds_left = overrides->exact_seconds;
+            }
             std::string phase = "member a constituent bounds";
             try {
                 const auto& solids_a = solids_at(i);
@@ -1132,8 +1147,10 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                 InterferenceApart apart;
                 std::string reason, detail;
                 bool warnings = false, found_solid = false;
-                for (std::size_t a = 0; a < solids_a.size() && reason.empty(); ++a) {
-                    for (std::size_t b = 0; b < solids_b.size() && reason.empty(); ++b) {
+                // Set when a Common that reported success has lost material.
+                bool lost = false;
+                for (std::size_t a = 0; a < solids_a.size() && reason.empty() && !lost; ++a) {
+                    for (std::size_t b = 0; b < solids_b.size() && reason.empty() && !lost; ++b) {
                         if (solids_a[a].box.IsOut(solids_b[b].box) ||
                             apart(solids_a[a], solids_b[b])) continue;
                         const std::string constituents =
@@ -1148,6 +1165,13 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                                 overrides ? overrides->common : nullptr,
                                 overrides ? overrides->retry : nullptr))
                             break;
+                        if (geom::corrected_common_volume(solids_a[a].shape, solids_b[b].shape,
+                                                          common, solids_a[a].faces,
+                                                          solids_b[b].faces)) {
+                            lost = true;
+                            detail = "Common lost material that both solids hold";
+                            break;
+                        }
                         TopTools_IndexedMapOfShape common_solids;
                         TopExp::MapShapes(common, TopAbs_SOLID, common_solids);
                         found_solid = found_solid || common_solids.Extent() > 0;
@@ -1192,10 +1216,20 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                         }
                     }
                 }
-                if (!reason.empty()) {
-                    return fail(reason.c_str(), phase + ": " + detail);
-                }
+                std::optional<double> by_lines;
+                if ((!reason.empty() || lost) && (!overrides || overrides->lines))
+                    by_lines = geom::shared_volume_by_lines(members[i].second, members[j].second);
+                if (!by_lines && (!reason.empty() || lost))
+                    return fail(lost ? "boolean_failed" : reason.c_str(), phase + ": " + detail);
                 phase = "overlap volume";
+                if (by_lines) {
+                    occupied.clear();
+                    overlap = *by_lines;
+                    fallback.common = fallback.cut = fallback.extrema = fallback.clipped = false;
+                    pair["method"] = "lines";
+                    pair["approximate"] = true;
+                    pair["volume_approximate"] = true;
+                }
                 for (const InterferenceSolid& piece : occupied) {
                     GProp_GProps props;
                     BRepGProp::VolumeProperties(piece.shape, props);
@@ -1223,7 +1257,7 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                     if (!pair.contains("method")) pair["method"] = "clipped_common";
                     pair["clipped_common"] = true;
                 }
-                if (overlap > INTERFERENCE_EPS) {
+                if (overlap > INTERFERENCE_EPS && !occupied.empty()) {
                     if (occupied.size() == 1) {
                         common_shape = occupied.front().shape;
                     } else {
@@ -1262,7 +1296,8 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                 if (bbox.size() == 2) pair["overlap_bbox"] = std::move(bbox);
             }
             const gp_XYZ centre = overlap_moment / overlap;
-            if (std::isfinite(centre.X()) && std::isfinite(centre.Y()) && std::isfinite(centre.Z()))
+            if (!common_shape.IsNull() && std::isfinite(centre.X()) && std::isfinite(centre.Y()) &&
+                std::isfinite(centre.Z()))
                 pair["overlap_centroid"] = json::array({centre.X(), centre.Y(), centre.Z()});
             if (include_overlap_mesh) pair["overlap_mesh"] = eval_overlap_mesh(common_shape);
             return classified(InterferenceKind::interference, common_shape);
@@ -1567,12 +1602,15 @@ bool interference_injected_failure(const char*, const TopoDS_Shape&, const TopoD
 // failure without process-global switches or changing the RPC's contract.
 json interference_report_with_injected_failure_for_testing(
     const TopoDS_Shape& a, const TopoDS_Shape& b, bool threshold, bool coincident,
-    bool fail_common, bool fail_cut, bool fail_retries, double retry_seconds) {
+    bool fail_common, bool fail_cut, bool fail_retries, double retry_seconds,
+    double exact_seconds) {
     InterferenceBooleanOverrides overrides;
     if (fail_common) overrides.common = &interference_injected_failure;
     if (fail_cut) overrides.cut = &interference_injected_failure;
     if (fail_retries) overrides.retry = &interference_injected_failure;
     overrides.retry_seconds = retry_seconds;
+    overrides.exact_seconds = exact_seconds;
+    overrides.lines = !fail_common && !fail_cut && !fail_retries;
     return interference_report({{"a", a}, {"b", b}}, coincident, 0.0, false,
                                {}, true, threshold, nullptr, &overrides);
 }
