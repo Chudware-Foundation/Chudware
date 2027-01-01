@@ -2180,16 +2180,8 @@ void DocumentCompiler::build_rib(const json& feat, const std::string& id, Featur
         gp_Vec(src.plane.normal.x() * thickness,
                src.plane.normal.y() * thickness,
                src.plane.normal.z() * thickness)).Shape();
-    const double volume = volumes.mass(body);
-    // A web leaves most faces of the body alone, so they are checked once for all webs.
-    std::optional<bool> body_valid;
-    const auto valid_web = [&](const TopoDS_Shape& fused) {
-        if (!valid_bodies.Contains(fused) && ::geom::valid_except_shared_faces(fused, body)) {
-            if (!body_valid) body_valid = valid_bodies.Contains(body) || ::geom::brep_valid(body);
-            if (*body_valid) valid_bodies.Add(fused);
-        }
-        return valid_bodies.Contains(fused) || BRepCheck_Analyzer(fused).IsValid();
-    };
+    GProp_GProps gb;
+    BRepGProp::VolumeProperties(body, gb);
     std::vector<std::pair<TopoDS_Shape, TopoDS_Shape>> candidates;
     for (double sign : {1.0, -1.0}) {
         TopoDS_Shape slab = ::geom::make_rib_slab(
@@ -2216,13 +2208,14 @@ void DocumentCompiler::build_rib(const json& feat, const std::string& id, Featur
             if (ax < xmn - tol || ay < ymn - tol || az < zmn - tol ||
                 bx > xmx + tol || by > ymx + tol || bz > zmx + tol)
                 continue;
-            TopoDS_Shape fused = ::geom::fuse_unify(body, piece, nullptr, outward_solids(body, piece),
-                                                    &valid_bodies);
-            if (fused.IsNull() || !valid_web(fused)) continue;
+            TopoDS_Shape fused = ::geom::fuse_unify(body, piece);
+            if (fused.IsNull() || !BRepCheck_Analyzer(fused).IsValid()) continue;
             int nsolids = 0;
             for (TopExp_Explorer sx(fused, TopAbs_SOLID); sx.More(); sx.Next())
                 ++nsolids;
-            if (nsolids != 1 || !(volumes.mass(fused) > volume + 1e-6)) continue;
+            GProp_GProps ga;
+            BRepGProp::VolumeProperties(fused, ga);
+            if (nsolids != 1 || !(ga.Mass() > gb.Mass() + 1e-6)) continue;
             // A second web settles it. Each further one costs a fuse of the whole body.
             if (!candidates.empty())
                 throw std::runtime_error(

@@ -703,14 +703,14 @@ whole body first. The two rib trials of that part take 5.4 s instead of 13.6 s, 
 The milling and turning checks ask for the wires of each face by its id, and every such call measured all faces of
 the part again. They now use the measurements that the document keeps for `doc_query`. A moulding or casting trial
 that leaves a sharp corner is refused before the wall of the copy is measured, because no wall thickness makes a sharp
-corner pass. CPU time of one `dfm_check`, the best of two alternating runs on a busy computer:
+corner pass. CPU time of one `dfm_check`, the best of three alternating runs on a busy computer:
 
 | Part | Process | Before | Now |
 | --- | --- | ---: | ---: |
-| imported, 663 faces | milling | 21.3 s | 6.1 s |
+| imported, 663 faces | milling | 20.8 s | 6.1 s |
 | imported, 663 faces | turning | 21.0 s | 5.9 s |
-| imported, 663 faces | moulding | 15.4 s | 15.2 s |
-| imported, 663 faces | FDM | 39.3 s | 37.8 s |
+| imported, 663 faces | moulding | 14.9 s | 15.2 s |
+| imported, 663 faces | FDM | 37.7 s | 37.8 s |
 | bored disc with a hub | moulding | 18.7 s | 3.8 s |
 | milled block | moulding | 5.4 s | 1.3 s |
 
@@ -721,7 +721,8 @@ that never finishes no longer keeps the others from being tried. Only the forks 
 that has loaded OpenBLAS. What is left for FDM is mostly the two rib trials and the wall measurement of each copy.
 
 The replies for 219 generated parts and 16 imported ones, 11 processes each, are the same except where a check ran
-out of its 60 s for trials.
+out of its 60 s for trials, and for one part with several equally narrow pockets: which of them the milling check
+names changes from run to run, before and after.
 
 The search for support that no tool can reach compared two full distance maps with a small radius. It now
 grows the occupied cells by that radius, on packed bits, which gives the same cells in a tenth of the time.
