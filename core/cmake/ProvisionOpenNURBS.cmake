@@ -48,30 +48,15 @@ else()
     if(EXISTS "${OPENNURBS_ROOT}/CMakeLists.txt")
       message(FATAL_ERROR "[opennurbs] unmanaged cached source rejected: ${OPENNURBS_ROOT}")
     endif()
-    execute_process(COMMAND "${GIT_EXECUTABLE}" init "${OPENNURBS_ROOT}" RESULT_VARIABLE _git_rc)
-    if(_git_rc EQUAL 0)
-      execute_process(COMMAND "${GIT_EXECUTABLE}" --no-replace-objects -C "${OPENNURBS_ROOT}" -c http.sslVerify=true -c credential.helper= -c core.hooksPath= fetch --depth 1
-        https://github.com/mcneel/rhino3dm.git "${OPENNURBS_RHINO3DM_COMMIT}" RESULT_VARIABLE _git_rc)
-    endif()
-    if(_git_rc EQUAL 0)
-      execute_process(COMMAND "${GIT_EXECUTABLE}" --no-replace-objects -C "${OPENNURBS_ROOT}" -c core.hooksPath= checkout --detach
-        "${OPENNURBS_RHINO3DM_COMMIT}" RESULT_VARIABLE _git_rc)
-    endif()
-    if(NOT _git_rc EQUAL 0)
-      message(FATAL_ERROR "[opennurbs] pinned rhino3dm fetch failed: ${_git_rc}")
-    endif()
+    chudware_clone_pinned_git("${OPENNURBS_ROOT}"
+      https://github.com/mcneel/rhino3dm.git "${OPENNURBS_RHINO3DM_COMMIT}")
   endif()
   chudware_require_pinned_git("${OPENNURBS_ROOT}" "${OPENNURBS_RHINO3DM_COMMIT}")
   set(_on_cached "${OPENNURBS_ROOT}/src/lib/opennurbs")
   if(NOT EXISTS "${_on_cached}/.git")
     # Repository URL is fixed here, not read from untrusted local Git configuration.
-    execute_process(COMMAND "${GIT_EXECUTABLE}" --no-replace-objects -C "${OPENNURBS_ROOT}"
-      -c http.sslVerify=true -c credential.helper= -c core.hooksPath=
-      -c submodule.src/lib/opennurbs.url=https://github.com/mcneel/opennurbs.git
-      submodule update --init --checkout --depth 1 src/lib/opennurbs RESULT_VARIABLE _git_rc)
-    if(NOT _git_rc EQUAL 0)
-      message(FATAL_ERROR "[opennurbs] pinned submodule fetch failed: ${_git_rc}")
-    endif()
+    chudware_clone_pinned_git("${_on_cached}"
+      https://github.com/mcneel/opennurbs.git "${OPENNURBS_COMMIT}")
   endif()
   set(_on_dir "${CMAKE_BINARY_DIR}/authenticated-source/opennurbs")
   chudware_materialize_pinned_git("${_on_cached}" "${OPENNURBS_COMMIT}" "${_on_dir}")

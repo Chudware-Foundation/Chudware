@@ -107,7 +107,7 @@ def _is_copper(polys, px, py) -> bool:
     ys = np.array([float(py)])
     acc = False
     for p in polys:
-        acc ^= bool(zonefill._points_in_polygon(xs, ys, p)[0])
+        acc ^= bool(zonefill._grid_in_polygon(xs, ys, p)[0, 0])
     return acc
 
 
@@ -128,11 +128,33 @@ def _grid_copper_area(polys, bbox, res=0.05) -> float:
     ny = max(1, int((maxy - miny) / res))
     cx = minx + (np.arange(nx) + 0.5) * res
     cy = miny + (np.arange(ny) + 0.5) * res
-    gx, gy = np.meshgrid(cx, cy)
-    acc = np.zeros(gx.shape, dtype=bool)
+    acc = np.zeros((ny, nx), dtype=bool)
     for p in polys:
-        acc ^= zonefill._points_in_polygon(gx, gy, p)
+        acc ^= zonefill._grid_in_polygon(cx, cy, p)
     return int(acc.sum()) * res * res
+
+
+def _in_polygon(x, y, poly) -> bool:
+    """Even-odd test of one point, edge by edge: the reference for the grid version."""
+    inside = False
+    for (xi, yi), (xj, yj) in zip(poly, poly[-1:] + poly[:-1]):
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi) + xi:
+            inside = not inside
+    return inside
+
+
+def test_grid_in_polygon_matches_the_point_by_point_test():
+    """Also where corners and edges run exactly through the points."""
+    rng = np.random.default_rng(3)
+    hits = 0
+    for k in range(120):
+        xs, ys = np.arange(rng.integers(1, 14)) * 0.5, np.arange(rng.integers(1, 14)) * 0.5
+        poly = rng.uniform(-1, 8, (int(rng.integers(3, 30)), 2))
+        poly = (poly if k % 2 else np.round(poly * 2) / 2).tolist()
+        want = [[_in_polygon(x, y, poly) for x in xs] for y in ys]
+        assert zonefill._grid_in_polygon(xs, ys, poly).tolist() == want
+        hits += sum(map(sum, want))
+    assert hits > 1000
 
 
 # ── Test 1: different-net pad + track carve clearance gaps ───────────────────────────
@@ -311,6 +333,7 @@ def main() -> None:
     print("=" * 60)
     print("ECAD COPPER ZONE-FILL TESTS")
     print("=" * 60)
+    test_grid_in_polygon_matches_the_point_by_point_test()
     test_clearance_gap()
     test_thermal_relief()
     test_smd_same_net_solid()

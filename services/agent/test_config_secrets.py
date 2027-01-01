@@ -246,6 +246,8 @@ def _native_tool() -> Path:
         tool = root / tree / "bin" / name
         if tool.exists():
             return tool
+    if os.environ.get("CHUDWARE_GATE_STRICT") == "1":
+        pytest.fail("the gate did not build test_config_secrets")
     pytest.skip("test_config_secrets is not built")
 
 

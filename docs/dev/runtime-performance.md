@@ -1356,6 +1356,29 @@ comes from a pivoted QR; singular values are only computed when a pivot is near 
 That sketch now solves in 0.25 s instead of 1.0 s. All 2,626 distinct sketches from local parts
 and the test corpus gave the same diagnostics, and coordinates within 3e-14.
 
+### Defining a new sketch
+
+`add_features` adds relations and dimensions to every new sketch until it is fully defined, once in
+the dry run and once for real. In a grid of plates only one line in each row and column gets its own
+horizontal or vertical; the others are collinear with it. Each of those was still given an angle to
+the axis. No such angle can be kept, and a solve with one of 0 or 180 degrees does not converge, so
+the batch was halved again and again, with a failed solve each time. A line that is exactly
+horizontal or vertical no longer gets one. `sketch_fully_define` on plates with a hole each,
+processor time on a busy machine:
+
+| Lines and circles | Before | After |
+|---:|---:|---:|
+| 25 | 0.6 s | 0.03 s |
+| 50 | 2.1 s | 0.05 s |
+| 100 | 20 s | 0.13 s |
+| 200 | not finished after 7 minutes | 0.35 s |
+
+2,000 random sketches (plates, slots, chains, circles; square, turned, mirrored and slightly crooked)
+were defined by both builds. None kept a different number of degrees of freedom and 1,981 gave
+identical constraints. In 13 only label positions or a rounded angle moved, by at most 0.006 mm and
+0.13 degrees. In 6 crooked ones an angle of 0, 90 or 180 degrees became another dimension that fixes
+the same line.
+
 ### Undo and electronics edits
 
 The following single Windows runs used the same changes, edit order and
@@ -1444,6 +1467,28 @@ the process, median of three runs taken in turns (one at 400):
 The other schematic tools take one entry for each call. Of the 0.13 to 0.17 s of a
 label, power port, junction or no-connect marker on 200 resistors, one reading is
 0.01 s, so they stayed as they were.
+
+### Power check of a filled board
+
+`ecad_run_pdn` samples the copper of a net on a 0.1 mm grid and at 16 points on every side of a
+cell. For a pour it tested each of those points against each edge of the filled outline, and a pour
+has a few edges around every pad it clears. Each edge is now only looked at in the rows it spans.
+Generated four-layer boards, +3V3 net with one filled plane, processor time on a busy machine:
+
+| Parts | Before | After |
+|---:|---:|---:|
+| 60 | 50 s | 1.2 s |
+| 125 | 314 s | 2.4 s |
+| 250 | not finished after 30 s | 4.8 s |
+
+The tool gives up waiting after 30 s, so before this it never answered directly on these boards (60 parts
+took 50 s or more).
+The sparse solve is now most of what is left. 5.6 million points against 6,000 random outlines, some
+running exactly through the points, gave the same answer, and so did the whole report for two nets of the 60-part board and one of the 125-part board.
+
+A pour that was never filled is filled in Python for this check. That now tests only the cells near
+each pad, track and relief, and finds the seam to each hole with arrays: 7.6 s became 0.95 s for one
+plane of the 60-part board. 2,100 random boards gave the same outlines.
 
 ### KiCad catalog
 
@@ -1704,6 +1749,25 @@ and bodies with more than 1000 faces together go straight to them: a pair that d
 Flat faces with many holes are meshed as for display, because the kernel's mesher takes quadratic time
 on them: two plates with 900 holes each take 0.9 s instead of 19 s. The symmetry check uses the same
 lines.
+
+### Overlaps of bodies that nearly coincide
+
+`check_interference` called two copies of a part that lie 0.1 mm apart clear: the Common came back
+empty, valid and without a warning. Of 75 such pairs made from 15 imported parts (moved by 0.01 to
+0.5 mm or turned by 0.01 rad), 10 lost the whole overlap, one lost a part of it, and 15 did not
+finish in 60 s. Adding up the volumes does not show it: the Cuts of the same pair keep the lost
+material, so common and cut still make the whole body. Nor does a retry with a fuzzy tolerance or
+with the operands swapped help.
+
+`geom/common_check` takes up to six points just inside the faces of either body. One that lies in
+both bodies must lie in the Common. Only when one does not is the pair measured along lines
+(`geom/line_volumes`), and only a difference above three times their error replaces the result. In
+263 pairs six points found all 23 Commons that had lost material; four points missed one. When one
+body has more than four times as many faces as the other, only its points are tested, in the smaller
+body: that finds the same 23 and keeps the cost for 64 screws in two plates at 1 to 6% of the CPU
+time. A Common that holds too much is not found (one pair, 1.6% too large). On the 199 pairs whose
+Common was right or nearly so the lines differ from it by 0.02% in the median, and by up to 13% where
+the overlap is only about 2 mm^3.
 
 ### Disassembly check
 

@@ -117,13 +117,22 @@ if(NOT _pm_root_is_override)
       # objects are intentionally unavailable; skipping smudge leaves their pointer files
       # intact while the advisor's small ONNX/JSON artifacts check out normally.
       # Automatic maintenance would repack in the background while the check below reads the packs.
-      execute_process(
-        COMMAND "${CMAKE_COMMAND}" -E env GIT_LFS_SKIP_SMUDGE=1
-                "${GIT_EXECUTABLE}" --no-replace-objects -C "${_pm_src}" -c http.sslVerify=true
-                -c credential.helper= -c core.hooksPath= -c maintenance.auto=false -c gc.auto=0
-                fetch --depth 1
-                "${POLYMESH_REPOSITORY}" "${POLYMESH_COMMIT}"
-        RESULT_VARIABLE _pm_rc)
+      foreach(_pm_attempt RANGE 1 3)
+        execute_process(
+          COMMAND "${CMAKE_COMMAND}" -E env GIT_LFS_SKIP_SMUDGE=1
+                  "${GIT_EXECUTABLE}" --no-replace-objects -C "${_pm_src}" -c http.sslVerify=true
+                  -c credential.helper= -c core.hooksPath= -c maintenance.auto=false -c gc.auto=0
+                  fetch --depth 1
+                  "${POLYMESH_REPOSITORY}" "${POLYMESH_COMMIT}"
+          RESULT_VARIABLE _pm_rc)
+        if(_pm_rc EQUAL 0)
+          break()
+        endif()
+        message(STATUS "[polymesh] fetch ${_pm_attempt} of 3 failed (${_pm_rc})")
+        if(_pm_attempt LESS 3)
+          execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 3)
+        endif()
+      endforeach()
     endif()
     if(_pm_rc EQUAL 0)
       execute_process(
