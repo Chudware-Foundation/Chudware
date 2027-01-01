@@ -147,6 +147,7 @@ void set_session_path(Session& s, std::string path) {
 
 // Scratch callers share frozen compilation payloads, never mutable session ownership.
 void session_detail::seed_cached_scratch(Session& scratch, const Session& live) {
+    scratch.borrowed_shapes.emplace();
     scratch.doc_id = live.doc_id;
     scratch.doc = live.doc;
     scratch.revision = live.revision;

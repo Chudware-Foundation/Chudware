@@ -412,6 +412,33 @@ gave the same replies and display meshes as before, but for the last digit of on
 random sketches gave the same degrees of freedom, statuses and redundant constraints, except one that
 gets one joined corner more in some runs of either engine: its trial solves have a time limit.
 
+### Memory per edit of a plate with many holes
+
+Each edit of a plate with 900 holes kept 18 MB more, for undo and for edits further back. 85% of that was
+the display mesh of the old top and bottom. Their mesh follows exactly from the nodes along the edges, and
+those stay on the walls of the holes. So `PastMeshes` takes the mesh off flat faces that are no longer
+shown, within the limits under [What the caches retain](#what-the-caches-retain), and a compile that returns to such
+a body makes it again (`geom::FlatMesh`). A mesh that could not be made again bit for bit stays.
+
+Memory in use, and anonymous and shared memory after `malloc_trim`, of one engine process in MB:
+
+| Step | In use, before | In use, after | Process, before | Process, after |
+|---|---:|---:|---:|---:|
+| 900 holes in one batch | 399 | 264 | 432 | 300 |
+| 20 further holes, one by one | 757 | 330 | 875 | 540 |
+| Save | 757 | 331 | 876 | 540 |
+| 20 undos | 762 | 336 | 915 | 618 |
+
+The batch gained from the owner tables: each of the 900 states has one with a row for every face and edge.
+Most of what it still keeps is the topology of those states, which an edit in the middle starts from.
+
+An edit takes as long as before. An undo or redo took 190 ms of CPU time and now takes 130-140 ms, though it may
+have to make a mesh again: it no longer integrates the volume of a body that an earlier build measured.
+
+Meshes are only taken off while nobody can read shapes without the document's lock (`UnlockedShapeUse`): a recovery
+save, a dry run, a drawing, or a build that was given up. 360 random histories of up to 40 steps gave the same replies,
+display meshes and saved files as before, also with a budget of zero.
+
 ### Countersunk, counterbored and pointed holes
 
 A hole feature needs one cutting tool per hole, and all but plain flat ones are fused from two or
@@ -2387,7 +2414,8 @@ can evict a cache or stop an ongoing study at its next checkpoint.
 | Assembly displays | The previous result pins the local meshes and identifies byte ranges for unchanged components. Changed chunks are encoded separately. A save still needs a contiguous archive entry. Idle loaded components, parsed documents and local meshes each use at most 256 MiB or 1/16 of the engine budget, whichever is smaller, by estimate. Trimming under pressure discards idle entries. |
 | KiCad | Cached tables, symbol summaries and footprint lists have separate estimated budgets of 2, 32 and 16 MiB. A file stamp change invalidates a lookup. Active readers hold immutable entries. Symbol resolution loads the selected definition and its ancestors. |
 | Local IPC | Readers scan only new bytes and release excess input capacity after consuming large frames. Ordinary buffers can keep 64 KiB. A partial line or queued replies can still require more space. The Windows worker pipe uses 64 KiB buffers. |
-| Incremental builds | Adjacent checkpoints share unchanged blocks of up to 32 entries, individual entries and tool records. Lists of references and solid order can still grow quadratically up to the 1,024-feature limit. Current writers emit one snapshot at a time. The reader decodes integer columns directly into arrays. For older files it locates the snapshot array first, then restores it once the referenced tables are available. |
+| Incremental builds | Adjacent checkpoints share unchanged blocks of up to 32 entries, individual entries and tool records. The ordered lists of bodies, statuses and tools share their unchanged blocks too. A face or edge owner table takes eight bytes a row, and there is one for each state of a body. Current writers emit one snapshot at a time. The reader decodes integer columns directly into arrays. For older files it locates the snapshot array first, then restores it once the referenced tables are available. |
+| Meshes of earlier states | Large flat faces of bodies the document no longer shows keep their display mesh in 32 MiB, the last left first, and only its triangles in another 32 MiB. An undo makes the rest again exactly. With little memory left the next edit drops all of them. The volume of a body stays known for as long as the history holds the body. |
 | Repeated part saves | The session retains sizes and SHA-256 fingerprints. A repeat save can read the previous STEP and B-rep from the current file while the live solve and file stamp still match. Reusing checkpoints also requires the document hash and compile cache stamp to match. Missing or changed members are generated again. Archive entries are released at the end of the save. |
 | Serialized meshes | Immutable bytes are shared by the compile cache, live document and readers. Mutation detaches shared storage. A revision keeps its publication alive until released. Equal packets can share it after a full byte comparison in the same workspace. Document, field and diagnostic mappings share up to 256 slots and the smaller of 256 MiB and 1/8 of the engine budget. Further packets use files. |
 | Linux file fallback | A repeated activation of the same live packet can reuse its private file after checking the root, ownership, permissions, size and contents. A missing or changed file needs a new publication. |

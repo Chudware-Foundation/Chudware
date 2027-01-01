@@ -6,6 +6,7 @@
 #include "doc/byte_budget.h"
 #include "doc/document.h"
 #include "doc/formats.h"
+#include "doc/past_meshes.h"
 #include "doc/picks.h"
 #include "doc/selectors.h"
 #include "doc/stepplus.h"
@@ -406,6 +407,8 @@ struct Session {
     ::geom::DisplayQuality display_quality = ::geom::default_display_quality();
     // A dry run's scratch copy: only its report is read, so its bodies are not meshed.
     bool report_only = false;
+    // Set on a scratch copy, which reads the shapes of the session it was made from.
+    std::optional<UnlockedShapeUse> borrowed_shapes;
 
     bool is_assembly() const {
         return doc.is_object() && doc.value("schema", std::string()) == "aicad.asm/1";
