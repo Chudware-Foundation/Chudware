@@ -1652,7 +1652,9 @@ both bodies must lie in the Common. Only when one does not is the pair measured 
 263 pairs six points found all 23 Commons that had lost material; four points missed one. When one
 body has more than four times as many faces as the other, only its points are tested, in the smaller
 body: that finds the same 23 and keeps the cost for 64 screws in two plates at 1 to 6% of the CPU
-time. A Common that holds too much is not found (one pair, 1.6% too large).
+time. A Common that holds too much is not found (one pair, 1.6% too large). On the 199 pairs whose
+Common was right or nearly so the lines differ from it by 0.02% in the median, and by up to 13% where
+the overlap is only about 2 mm^3.
 
 ### Disassembly check
 

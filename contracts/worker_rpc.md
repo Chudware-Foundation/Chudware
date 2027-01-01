@@ -5809,7 +5809,8 @@ The Boolean behind `eval_interference`, `eval_model_integrity` and `eval_feature
 the material that two nearly coincident bodies share and still report success. It is now checked. An
 `eval_interference` pair whose Common lost material, failed, or took longer than 60 s has
 `method:"lines"`, `approximate:true` and `volume_approximate:true`: its volume is measured along a
-grid of lines through a fine mesh, usually within 0.1%. Such a pair has no `overlap_bbox` or
+grid of lines through a fine mesh, usually within 0.1%, but the volume of a sliver of a few mm^3 can
+be off by 10%. Such a pair has no `overlap_bbox` or
 `overlap_centroid` and an empty `overlap_mesh`. It stays in `pair_failures` when the lines cannot
 tell the overlap from zero. The limit is tested between two pairs of faces, so a single slow pair of
 faces can exceed it. Pairs of the other two calls carry `volume_approximate:true` when their
