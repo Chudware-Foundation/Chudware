@@ -1339,6 +1339,32 @@ comes from a pivoted QR; singular values are only computed when a pivot is near 
 That sketch now solves in 0.25 s instead of 1.0 s. All 2,626 distinct sketches from local parts
 and the test corpus gave the same diagnostics, and coordinates within 3e-14.
 
+### One conflicting mate in a large assembly
+
+When a mate cannot hold, the damping of every attempt falls until the directions the mates leave
+free no longer have a unique step. Each such step used to take a dense factorization of the whole
+assembly, and one solve makes up to eight attempts. Parts that no mate ties together, except
+through a fixed part, are now factored separately. A plate with n pins, each concentric and seated,
+and a distance that contradicts one of them, in seconds of CPU time per tool call (median of three
+runs; the old build with 300 pins ran once):
+
+| Pins | Add the conflicting mate | Solve again | Drag a pin |
+|---:|---:|---:|---:|
+| 75 | 5.4 to 0.23 | 2.7 to 0.17 | 2.6 to 0.09 |
+| 150 | 47 to 0.56 | 23 to 0.40 | 24 to 0.19 |
+| 300 | 463 to 1.5 | 210 to 1.0 | 238 to 0.50 |
+
+Without the conflict the times are as before. An attempt that succeeds after a step without a unique
+solution is repeated with all parts together, because rounding in such a step can move a part within
+its freedom. Every pose was therefore the same bit for bit in the 931 of 2,740 random assemblies
+that solve. Of the other 1,809, 152 ended in another pose, 35 of them with another status for some
+mate. The worst residual grew in 16 and shrank in 31. In the two sets where it was tried, moving the
+mate points by one rounding step changed statuses and residuals of the old build more often than
+that. Sketches do not use the separate groups.
+
+Parts in one large connected group are still factored together, and finding which of their mates are
+redundant takes longer than that: about 7 s for a free plate with 75 pins, with or without a conflict.
+
 ### Undo and electronics edits
 
 The following single Windows runs used the same changes, edit order and
