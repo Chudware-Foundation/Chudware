@@ -10,7 +10,10 @@
 #include <clocale>
 #include <cstdint>
 #include <cstring>
+#include <ctime>
 #include <fstream>
+#include <limits>
+#include <random>
 #include <sstream>
 #include <filesystem>
 #include <functional>
@@ -113,6 +116,57 @@ TEST_CASE("geo: signed area + orientation + containment") {
     CHECK(geo::region_area(r) == doctest::Approx(400.0 - 36.0));
     CHECK_FALSE(geo::point_in_region({0, 0}, r));  // inside hole = not in region
     CHECK(geo::point_in_region({8, 0}, r));
+}
+
+TEST_CASE("geo: a region index answers exactly like the plain test, on edges and corners too") {
+    std::mt19937 rng(7);
+    const auto pick = [&](double lo, double hi) { return std::uniform_real_distribution<double>(lo, hi)(rng); };
+    const double inf = std::numeric_limits<double>::infinity();
+    int inside = 0, outside = 0;
+    for (int round = 0; round < 60; ++round) {
+        std::vector<Region> regions;
+        for (int k = 0; k <= round % 3; ++k) {
+            Region r = square(70 * k, 0, 30);
+            for (int h = 0; h < round; ++h) {
+                // Turned, snapped, overlapping, and some across or beyond the outer loop.
+                const double x = 70 * k + pick(-32, 32), y = pick(-32, 32), size = pick(0.2, 5), turn = pick(0, 2);
+                Path2 loop;
+                for (int i = 0; i < 3 + h % 6; ++i) {
+                    const double t = turn + 2 * 3.14159265358979323846 * i / (3 + h % 6);
+                    Vec2 v{x + size * std::cos(t), y + size * std::sin(t)};
+                    if (h % 2) v = {std::round(v.x), std::round(v.y)};
+                    loop.push_back(v);
+                }
+                r.holes.push_back(loop);
+            }
+            regions.push_back(r);
+        }
+        const geo::RegionIndex index(regions);
+        const auto same = [&](const Vec2& p) {
+            bool want = false;
+            for (const Region& r : regions) want = want || geo::point_in_region(p, r);
+            ++(want ? inside : outside);
+            return index.contains(p) == want;
+        };
+        bool all = true;
+        for (const Region& r : regions) {
+            std::vector<Path2> loops = r.holes;
+            loops.push_back(r.outer);
+            for (const Path2& loop : loops)
+                for (size_t i = 0; i < loop.size(); ++i) {
+                    const Vec2 &a = loop[i], &b = loop[(i + 1) % loop.size()];
+                    for (const Vec2& p : {a, Vec2{(a.x + b.x) / 2, (a.y + b.y) / 2}, Vec2{pick(-35, 180), a.y}, Vec2{a.x, pick(-35, 35)}})
+                        for (const double x : {std::nextafter(p.x, -inf), p.x, std::nextafter(p.x, inf)})
+                            for (const double y : {std::nextafter(p.y, -inf), p.y, std::nextafter(p.y, inf)})
+                                all = same({x, y}) && all;
+                }
+        }
+        for (int i = 0; i < 300; ++i) all = same({pick(-40, 180), pick(-40, 40)}) && all;
+        CHECK(all);
+    }
+    CHECK(inside > 10000);
+    CHECK(outside > 10000);
+    CHECK_FALSE(geo::RegionIndex({}).contains({0, 0}));
 }
 
 TEST_CASE("geo: offset grows and shrinks a square") {
@@ -689,6 +743,31 @@ TEST_CASE("pocket: moves between clearing rings go around or over an island") {
             gouge = std::max(gouge, 2.0 - std::hypot(dx, dy));
         }
         CHECK(gouge < 0.1);
+    }
+}
+
+TEST_CASE("pocket: clearing around hundreds of islands takes seconds") {
+    OpContext ctx = mill_ctx(3.0);
+    Region reg;
+    reg.outer = {{0, 0}, {240, 0}, {240, 240}, {0, 240}};
+    for (int i = 0; i < 400; ++i) {
+        Path2 island;
+        for (int k = 0; k < 48; ++k) {
+            const double t = -2 * 3.14159265358979323846 * k / 48;
+            island.push_back({6 + 12 * (i % 20) + 2.5 * std::cos(t), 6 + 12 * (i / 20) + 2.5 * std::sin(t)});
+        }
+        reg.holes.push_back(island);
+    }
+    for (OpType t : {OpType::Pocket2D, OpType::Adaptive2D}) {
+        Operation op;
+        op.type = t;
+        op.heights.top = 0; op.heights.bottom = -4; op.stepover = 1.2; op.stepdown = 1.0;
+        op.geometry["regions"] = json::array({to_json(reg)});
+        const std::clock_t start = std::clock();
+        const GenResult r = generate(op, ctx);
+        CHECK(static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC < 3.0);
+        REQUIRE(r.ok);
+        CHECK(r.path.moves.size() > 4 * 400 * 48);
     }
 }
 

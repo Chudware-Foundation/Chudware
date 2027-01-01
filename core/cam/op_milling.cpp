@@ -243,7 +243,8 @@ GenResult gen_pocket2d(const Operation& opIn, const OpContext& ctx) {
                                    " mm does not fit the region; reduced to " +
                                    std::to_string(2 * helix_r) + " mm");
         // Where the cutter's centre may go, with a little slack for the offsets' own tolerance.
-        const auto open = geo::machinable_region(reg, r, op.stock_to_leave - 0.02);
+        const auto open_regions = geo::machinable_region(reg, r, op.stock_to_leave - 0.02);
+        const geo::RegionIndex open(open_regions);
         for (double z : levels) {
             if (op.ramp.type == RampType::Helix && helix_r > 1e-3)
                 pb.helix_entry(entry, helix_r, op.heights.top, z, op.ramp_feed,

@@ -816,6 +816,24 @@ The time was and is linear in the length of the file. All replies for these file
 programs are the same, and so is everything that is read from them. What is left is reading the lines, about 4 s for a
 million, and sampling the lines of each layer.
 
+### Clearing around many islands
+
+Pocket and adaptive clearing check every 0.2 mm of each move between two rings that the cutter stays out of the
+islands. Each point was tested against the outline of every island, 95% of the time of the operation. `RegionIndex`
+keeps a box around each island, sorted by height, and only runs the same exact test for islands whose box holds the
+point. Processor seconds for a plate with n holes and a 3 mm cutter, medians of three alternating runs (500: one run):
+
+| | Before | Now |
+| --- | ---: | ---: |
+| `pocket2d`, 125 islands | 1.53 | 0.08 |
+| `pocket2d`, 250 islands | 6.96 | 0.18 |
+| `pocket2d`, 500 islands | 28.0 | 0.25 |
+| `adaptive2d`, 125 islands | 1.67 | 0.08 |
+| `adaptive2d`, 250 islands | 7.30 | 0.17 |
+
+Every digit of the toolpaths (23 million moves) and of the G-code for four controllers is the same for 800 random
+operations and for 172 on sections of 15 imported parts.
+
 ### Stress risers around holes
 
 `find_stress_risers` asks the engine for the distance from each hole to the nearest wall and to every other
