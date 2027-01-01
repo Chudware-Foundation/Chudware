@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -57,6 +58,13 @@ Mesh mesh_of(const TopoDS_Shape& body, const gp_Ax2& frame, double deflection, b
         });
     gp_Trsf to_frame;
     to_frame.SetTransformation(gp_Ax3(frame));
+    std::size_t triangles = 0;
+    for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
+        TopLoc_Location place;
+        const Handle(Poly_Triangulation) mesh = BRep_Tool::Triangulation(TopoDS::Face(it.Current()), place);
+        if (!mesh.IsNull()) triangles += mesh->NbTriangles();
+    }
+    result.corners.reserve(3 * triangles);
     double curved = 0;
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
         const TopoDS_Face& face = TopoDS::Face(it.Current());
@@ -116,101 +124,131 @@ struct Crossing {
     double height;
     int turn;  // +1 enters the body, -1 leaves it
 };
-struct Crossings {
-    std::vector<std::size_t> end;  // of each line; a line starts where the one before it ends
-    std::vector<Crossing> all;
-};
-Crossings cross(const Mesh& mesh, const Grid& grid) {
-    const auto each = [&](const auto& visit) {
-        for (std::size_t t = 0; t < mesh.corners.size(); t += 3) {
-            const gp_Pnt* p = &mesh.corners[t];
-            const double area = (p[1].X() - p[0].X()) * (p[2].Y() - p[0].Y()) -
-                                (p[2].X() - p[0].X()) * (p[1].Y() - p[0].Y());
-            if (area == 0) continue;
-            const auto ends = std::minmax({p[0].X(), p[1].X(), p[2].X()});
-            const auto line_from = [&](int k, double at) {
-                return std::min(grid.count, std::max(0, static_cast<int>(std::ceil((at - grid.start[k]) / grid.step[k]))));
-            };
-            for (int i = line_from(0, ends.first), last = line_from(0, ends.second); i < last; ++i) {
-                const double x = grid.start[0] + i * grid.step[0];
-                // Where the row meets the two edges. Both triangles at an edge get the same
-                // number, so no line slips between them or counts twice.
-                double low = std::numeric_limits<double>::infinity(), high = -low;
-                for (int k = 0; k < 3; ++k) {
-                    const gp_Pnt *from = &p[k], *to = &p[(k + 1) % 3];
-                    if (from->X() > to->X()) std::swap(from, to);
-                    if (x < from->X() || x >= to->X()) continue;
-                    const double y = from->Y() + (x - from->X()) / (to->X() - from->X()) * (to->Y() - from->Y());
-                    low = std::min(low, y);
-                    high = std::max(high, y);
-                }
-                for (int j = line_from(1, low), stop = line_from(1, high); j < stop; ++j) {
-                    const double y = grid.start[1] + j * grid.step[1];
-                    const double u = ((p[1].X() - x) * (p[2].Y() - y) - (p[2].X() - x) * (p[1].Y() - y)) / area;
-                    const double v = ((p[2].X() - x) * (p[0].Y() - y) - (p[0].X() - x) * (p[2].Y() - y)) / area;
-                    visit(static_cast<std::size_t>(i) * grid.count + j,
-                          Crossing{u * p[0].Z() + v * p[1].Z() + (1 - u - v) * p[2].Z(), area > 0 ? -1 : 1});
-                }
+// Visits where the mesh crosses the lines in rows `first` to `last` of the grid.
+template <class Visit>
+void each_crossing(const Mesh& mesh, const Grid& grid, int first, int last, const Visit& visit) {
+    for (std::size_t t = 0; t < mesh.corners.size(); t += 3) {
+        const gp_Pnt* p = &mesh.corners[t];
+        const double area = (p[1].X() - p[0].X()) * (p[2].Y() - p[0].Y()) -
+                            (p[2].X() - p[0].X()) * (p[1].Y() - p[0].Y());
+        if (area == 0) continue;
+        const auto ends = std::minmax({p[0].X(), p[1].X(), p[2].X()});
+        const auto line_from = [&](int k, double at) {
+            return std::min(grid.count, std::max(0, static_cast<int>(std::ceil((at - grid.start[k]) / grid.step[k]))));
+        };
+        for (int i = std::max(first, line_from(0, ends.first)), end = std::min(last, line_from(0, ends.second)); i < end; ++i) {
+            const double x = grid.start[0] + i * grid.step[0];
+            // Where the row meets the two edges. Both triangles at an edge get the same
+            // number, so no line slips between them or counts twice.
+            double low = std::numeric_limits<double>::infinity(), high = -low;
+            for (int k = 0; k < 3; ++k) {
+                const gp_Pnt *from = &p[k], *to = &p[(k + 1) % 3];
+                if (from->X() > to->X()) std::swap(from, to);
+                if (x < from->X() || x >= to->X()) continue;
+                const double y = from->Y() + (x - from->X()) / (to->X() - from->X()) * (to->Y() - from->Y());
+                low = std::min(low, y);
+                high = std::max(high, y);
+            }
+            for (int j = line_from(1, low), stop = line_from(1, high); j < stop; ++j) {
+                const double y = grid.start[1] + j * grid.step[1];
+                const double u = ((p[1].X() - x) * (p[2].Y() - y) - (p[2].X() - x) * (p[1].Y() - y)) / area;
+                const double v = ((p[2].X() - x) * (p[0].Y() - y) - (p[0].X() - x) * (p[2].Y() - y)) / area;
+                visit(static_cast<std::size_t>(i) * grid.count + j,
+                      Crossing{u * p[0].Z() + v * p[1].Z() + (1 - u - v) * p[2].Z(), area > 0 ? -1 : 1});
             }
         }
-    };
-    // Count the crossings of each line, then store them line by line.
-    Crossings result;
-    result.end.assign(static_cast<std::size_t>(grid.count) * grid.count, 0);
-    each([&](std::size_t line, const Crossing&) { ++result.end[line]; });
-    std::size_t total = 0;
-    for (std::size_t& n : result.end) total += std::exchange(n, total);
-    result.all.resize(total);
-    each([&](std::size_t line, const Crossing& crossing) { result.all[result.end[line]++] = crossing; });
-    return result;
+    }
 }
+// Where one body crosses a few rows of lines, line by line.
+struct Crossings {
+    const Mesh& mesh;
+    std::vector<std::size_t> end;  // of each line; a line starts where the one before it ends
+    std::vector<Crossing> all;
+
+    Crossings(const Mesh& body, const Grid& grid)
+        : mesh(body), end(static_cast<std::size_t>(grid.count) * grid.count, 0) {
+        // For now only how many each line has.
+        each_crossing(mesh, grid, 0, grid.count, [&](std::size_t line, const Crossing&) { ++end[line]; });
+    }
+    void fill(const Grid& grid, int first, int last) {
+        std::size_t total = 0;
+        for (std::size_t line = static_cast<std::size_t>(first) * grid.count;
+             line < static_cast<std::size_t>(last) * grid.count; ++line)
+            total += std::exchange(end[line], total);
+        all.resize(total);
+        each_crossing(mesh, grid, first, last,
+                      [&](std::size_t line, const Crossing& crossing) { all[end[line]++] = crossing; });
+    }
+};
 
 struct Lengths {
     double common = 0, only_a = 0, only_b = 0, a = 0, b = 0;
 };
-// Walks every line through both bodies. `visit(line, low, high, in_a)` gets the stretches that
-// only one of them has. Returns the two interleaved halves of the grid, to show its spread.
+// Walks every line through both bodies; without `b`, through `a` and its mirror image.
+// `visit(line, low, high, in_a)` gets the stretches that only one of them has. Returns the two
+// interleaved halves of the grid, to show its spread.
 template <class Visit>
-std::array<Lengths, 2> walk(const Crossings& a, const Crossings& b, int count, double& bad_share, const Visit& visit) {
+std::array<Lengths, 2> walk(const Mesh& mesh_a, const Mesh* mesh_b, const Grid& grid, double& bad_share,
+                            const Visit& visit) {
     struct Turn { double height; int a, b; };
+    const std::size_t count = grid.count;
+    Crossings a(mesh_a, grid);
+    std::optional<Crossings> b;
+    if (mesh_b) b.emplace(*mesh_b, grid);
     std::array<Lengths, 2> halves;
     std::vector<Turn> turns;
-    std::size_t at_a = 0, at_b = 0, lines = 0, bad = 0;
-    for (std::size_t line = 0; line < a.end.size(); ++line) {
-        turns.clear();
-        int depth_a = 0, depth_b = 0;
-        double length_a = 0, length_b = 0;
-        for (; at_a < a.end[line]; ++at_a) {
-            const Crossing& c = a.all[at_a];
-            turns.push_back({c.height, c.turn, 0});
-            depth_a += c.turn;
-            length_a -= c.turn * c.height;
+    std::size_t lines = 0, bad = 0;
+    // Lines along thousands of holes cross tens of millions of times, so take a few rows at once.
+    constexpr std::size_t kAtOnce = 2'000'000;
+    for (int first = 0, last = 0; first < grid.count; first = last) {
+        for (std::size_t held = 0; last < grid.count; ++last) {
+            for (std::size_t line = last * count; line < (last + 1) * count; ++line)
+                held += a.end[line] + (b ? b->end[line] : 0);
+            if (held > kAtOnce && last > first) break;
         }
-        for (; at_b < b.end[line]; ++at_b) {
-            const Crossing& c = b.all[at_b];
-            turns.push_back({c.height, 0, c.turn});
-            depth_b += c.turn;
-            length_b -= c.turn * c.height;
-        }
-        if (turns.empty()) continue;
-        ++lines;
-        if (depth_a != 0 || depth_b != 0) { ++bad; continue; }
-        std::sort(turns.begin(), turns.end(), [](const Turn& x, const Turn& y) { return x.height < y.height; });
-        Lengths& half = halves[(line / count + line % count) % 2];
-        half.a += length_a;
-        half.b += length_b;
-        int in_a = 0, in_b = 0;
-        for (std::size_t k = 0; k < turns.size(); ++k) {
-            if (k > 0 && (in_a != 0 || in_b != 0)) {
-                const double low = turns[k - 1].height, high = turns[k].height;
-                if (in_a != 0 && in_b != 0) half.common += high - low;
-                else {
-                    (in_a != 0 ? half.only_a : half.only_b) += high - low;
-                    visit(line, low, high, in_a != 0);
-                }
+        a.fill(grid, first, last);
+        if (b) b->fill(grid, first, last);
+        std::size_t at_a = 0, at_b = 0;
+        for (std::size_t line = first * count; line < last * count; ++line) {
+            turns.clear();
+            int depth_a = 0, depth_b = 0;
+            double length_a = 0, length_b = 0;
+            const auto add_b = [&](const Crossing& c) {
+                turns.push_back({c.height, 0, c.turn});
+                depth_b += c.turn;
+                length_b -= c.turn * c.height;
+            };
+            const std::size_t start = at_a;
+            for (; at_a < a.end[line]; ++at_a) {
+                const Crossing& c = a.all[at_a];
+                turns.push_back({c.height, c.turn, 0});
+                depth_a += c.turn;
+                length_a -= c.turn * c.height;
             }
-            in_a += turns[k].a;
-            in_b += turns[k].b;
+            if (b)
+                for (; at_b < b->end[line]; ++at_b) add_b(b->all[at_b]);
+            else
+                for (std::size_t k = start; k < at_a; ++k) add_b({-a.all[k].height, -a.all[k].turn});
+            if (turns.empty()) continue;
+            ++lines;
+            if (depth_a != 0 || depth_b != 0) { ++bad; continue; }
+            std::sort(turns.begin(), turns.end(), [](const Turn& x, const Turn& y) { return x.height < y.height; });
+            Lengths& half = halves[(line / count + line % count) % 2];
+            half.a += length_a;
+            half.b += length_b;
+            int in_a = 0, in_b = 0;
+            for (std::size_t k = 0; k < turns.size(); ++k) {
+                if (k > 0 && (in_a != 0 || in_b != 0)) {
+                    const double low = turns[k - 1].height, high = turns[k].height;
+                    if (in_a != 0 && in_b != 0) half.common += high - low;
+                    else {
+                        (in_a != 0 ? half.only_a : half.only_b) += high - low;
+                        visit(line, low, high, in_a != 0);
+                    }
+                }
+                in_a += turns[k].a;
+                in_b += turns[k].b;
+            }
         }
     }
     bad_share = lines ? static_cast<double>(bad) / lines : 1;
@@ -222,11 +260,8 @@ MirrorLines mirror_lines(const TopoDS_Shape& body, const gp_Ax2& plane, int coun
                          double deflection, bool parallel) {
     const Mesh mesh = mesh_of(body, plane, deflection, parallel);
     const Grid grid = grid_over(count, {&mesh});
-    const Crossings crossings = cross(mesh, grid);
-    Crossings image = crossings;
-    for (Crossing& c : image.all) c = {-c.height, -c.turn};
     MirrorLines result;
-    const auto halves = walk(crossings, image, count, result.bad, [](auto&&...) {});
+    const auto halves = walk(mesh, nullptr, grid, result.bad, [](auto&&...) {});
     const double cell = grid.cell();
     const double first = (halves[0].only_a + halves[0].only_b) * cell,
                  second = (halves[1].only_a + halves[1].only_b) * cell;
@@ -249,7 +284,7 @@ PairLines pair_lines(const TopoDS_Shape& a, const TopoDS_Shape& b, int count, do
     // the volumes, but would join separate regions and widen them.
     const double sliver = mesh_a.usual + mesh_b.usual + 1e-6 * std::max(mesh_a.diagonal, mesh_b.diagonal);
     PairLines result;
-    const auto halves = walk(cross(mesh_a, grid), cross(mesh_b, grid), count, result.bad,
+    const auto halves = walk(mesh_a, &mesh_b, grid, result.bad,
         [&](std::size_t line, double low, double high, bool only_a) {
             if (high - low > 4 * sliver) stretches.push_back({line, low, high, only_a});
         });

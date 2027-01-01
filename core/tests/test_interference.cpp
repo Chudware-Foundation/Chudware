@@ -24,6 +24,7 @@
 #include <vector>
 #include <set>
 #include <map>
+#include <fstream>
 #include <sstream>
 
 #include <nlohmann/json.hpp>
@@ -3716,6 +3717,36 @@ TEST_CASE("lines measure how far a body is from its mirror image") {
     // An open shell has lines that enter and do not leave.
     TopExp_Explorer face(plate, TopAbs_FACE);
     CHECK(mirror_lines(face.Current(), gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)), 100, 1e-4, false).bad == 1);
+}
+
+TEST_CASE("measuring along lines that cross a body very often takes little memory") {
+    // 250,000 lines through 60 slabs meet them 30 million times. The last slab is 1 mm short.
+    BRep_Builder builder;
+    TopoDS_Compound comb;
+    builder.MakeCompound(comb);
+    for (int i = 0; i < 60; ++i)
+        builder.Add(comb, BRepPrimAPI_MakeBox(gp_Pnt(10 * i, 0, 0), i == 59 ? 4 : 5, 30, 20).Shape());
+    const gp_Ax2 middle(gp_Pnt(297.5, 0, 0), gp_Dir(1, 0, 0));
+#ifdef __linux__
+    const auto peak_mb = [] {
+        std::ifstream status("/proc/self/status");
+        for (std::string line; std::getline(status, line);)
+            if (line.rfind("VmHWM:", 0) == 0) return std::stod(line.substr(6)) / 1024;
+        return 0.0;
+    };
+    std::ofstream("/proc/self/clear_refs") << 5;  // forget the peak so far
+    const double before = peak_mb();
+#endif
+    const auto lines = chudware::geom::mirror_lines(comb, middle, 500, 1e-4, false);
+    const auto pair = chudware::geom::pair_lines(comb, comb, 500, 1e-4, false);
+#ifdef __linux__
+    CHECK(peak_mb() - before < 200);
+#endif
+    CHECK(lines.bad == 0);
+    CHECK(lines.volume == doctest::Approx(600 * (59 * 5 + 4)).epsilon(1e-9));
+    CHECK(lines.deviation == doctest::Approx(2 * 600).epsilon(1e-9));
+    CHECK(pair.only_a + pair.only_b == 0);
+    CHECK(pair.common == doctest::Approx(600 * (59 * 5 + 4)).epsilon(0.002));
 }
 
 TEST_CASE("lines measure what two bodies share and where they differ") {

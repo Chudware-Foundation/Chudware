@@ -22,8 +22,10 @@ import numpy as np
 MAX_INSTANCED_BYTES = 4 << 30
 
 
-def read_aicm(data: bytes) -> dict:
+def read_aicm(data: bytes, *, copy: bool = True) -> dict:
     """Parse AICM binary, returning a structured dict.
+
+    With ``copy=False`` the arrays are read-only views of ``data``.
 
     Returns::
 
@@ -72,18 +74,18 @@ def read_aicm(data: bytes) -> dict:
         return _read(blen).decode("utf-8")
 
     def _floats(n: int) -> np.ndarray:
-        # Keep the result writable and independent of the packet. Slicing bytes
+        # A copy is writable and independent of the packet. Slicing bytes
         # here used to allocate another complete array before the copy.
         nonlocal offset
         values = np.frombuffer(data, dtype="<f4", count=n, offset=offset)
         offset += n * 4
-        return values.astype(np.float32)
+        return values.astype(np.float32, copy=copy)
 
     def _uints(n: int) -> np.ndarray:
         nonlocal offset
         values = np.frombuffer(data, dtype="<u4", count=n, offset=offset)
         offset += n * 4
-        return values.astype(np.uint32)
+        return values.astype(np.uint32, copy=copy)
 
     # File header
     magic = _read(4)

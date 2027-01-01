@@ -258,6 +258,13 @@ instead of 2,681 s. Rings gain the least: the worst one takes 9% longer.
 The thicknesses, the points across and the order of the samples are the same to the last bit. A change to this search has
 to keep that: `test_wall_thickness` compares it with a ball that looks at every sample in each step.
 
+The mesh is refined until its samples are close enough together. The refined mesh was a second copy beside the first, in
+buffers that had grown to twice their size. The number of samples is known by then, so the mesh is now refined in
+place, in buffers of the right size. A study is found again by the hash of the display body instead of by a second
+packet of it (34 MB for a plate with 1,600 holes), and Python reads the field from the packet without copying it. On that plate
+`wall_thickness` peaks 225 MB above its start instead of 250 MB, and 30 MB less stay afterwards. Most of the peak is the
+mesh of the samples and the search index.
+
 ### Long feature history
 
 On the same machine, a single 1,000-body run compared the original build
@@ -2460,6 +2467,13 @@ tolerance or above three times the tolerance), and to check the Boolean otherwis
 Cutting the body at the plane first and comparing one half with the image of the other saves only
 20% and is no more reliable.
 
+The lines of the whole grid were measured first and added up afterwards, for the body and again for its mirror image. On a
+plate with 1,600 holes that was 1.5 GB. The grid is now walked a band of rows at a time, with about two million crossings
+at once, and the image uses the crossings of the body. `check_symmetry` peaks 330 MB above its start instead of 1,487 MB
+on that plate, and 137 MB instead of 739 MB with 400 holes, where it takes 1.2 s instead of 1.9 s. What is left is
+the meshing of the flat faces. The sums are added in the same order, so the volumes are the same to the last bit. That was
+compared on 432 random pairs of meshes and on 16 imported parts.
+
 ### Comparing two parts
 
 `eval_compare` and `render_diff` split two bodies with Booleans. When the bodies nearly coincide the
@@ -2480,6 +2494,9 @@ wrong. Each of its two Booleans now stops after 60 s, as in the clash check. The
 volumes of the lines and a grey picture of the newer part. The limit is wall time: at 0.1 mm the
 same part takes 41 s in all on a quiet computer, but on a very busy one it ran into the limit.
 A comparison of two revisions asks for four pictures, and now stops at the first that fails.
+
+The lines are measured a band at a time here too (see "Symmetry check"). Comparing two revisions of a plate with 400 holes
+peaks 69 MB above its start instead of 688 MB.
 
 ### Rebuilding a part from its shape
 
