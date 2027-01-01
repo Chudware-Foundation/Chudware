@@ -55,6 +55,12 @@ probes. Related tools: `measure_part` (mass, volume, centre of mass, inertia),
   failed pair. An `UnableToOrientTheShape` alert whose shapes are all degenerated edges (sphere
   pole, cone apex, fillet corner patch) is not a failure; an exact attempt that raises
   `AcquiredSelfIntersection` is, because OCCT moved one operand's boundary.
+- A Common of bodies that nearly coincide can lose the shared material without an error or a
+  warning. `geom/common_check` looks for a point that lies in both bodies but not in the Common;
+  if it finds one and a grid of lines confirms it, the pair gets the volume of the lines
+  (`method="lines"`, `approximate`). The same happens when every Common failed or the exact one
+  took longer than 60 s. OCCT tests that limit only between two pairs of faces, so a single slow
+  pair can exceed it.
 - `clearance_mode="threshold"` classifies against the requested clearance without exact gap
   work; its clearances carry `distance_status="lower_bound"`, never a measured gap.
 - `members=[...]` restricts checking to pairs within an exact-name selection (unknown names are
