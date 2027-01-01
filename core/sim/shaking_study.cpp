@@ -28,19 +28,11 @@ std::vector<double> band(double low, double high) {
     return out;
 }
 
-// What throws the peak off, in percent: the elements at the highest stresses differ by so much.
-double mesh_error_percent(const ShakenStress& r, const std::vector<std::uint8_t>& marked) {
-    double peak = 0.0, squares = 0.0;
-    int high = 0;
-    const auto counts = [&](std::size_t i) { return r.counted[i] && !marked[i]; };
-    for (std::size_t i = 0; i < r.von_mises.size(); ++i)
-        if (counts(i)) peak = std::max(peak, r.von_mises[i]);
-    for (std::size_t i = 0; i < r.von_mises.size(); ++i)
-        if (counts(i) && r.von_mises[i] >= 0.9 * peak && std::isfinite(r.scatter[i])) squares += r.scatter[i] * r.scatter[i], ++high;
-    if (high == 0 || !(peak > 0.0)) return std::nan("");
-    const double error = 100.0 * std::sqrt(squares / high) / peak;
-    constexpr double kReadingAtFace = 5.0;  // as in a static study
-    return r.held_mpa > peak ? error * r.held_error_gain + kReadingAtFace + curve_error(r.held_curve) + std::max(r.held_forces_error, 0.0) : error;
+// How far the mesh can throw the peak off, in percent.
+double mesh_error_percent(const ShakenStress& r, const std::vector<double>& points, const std::vector<std::uint8_t>& marked) {
+    return peak_error_percent(points, [&](std::size_t i) { return r.counted[i] && !marked[i]; }, [&](std::size_t i) { return r.von_mises[i]; },
+                              [&](std::size_t i) { return r.scatter[i]; },
+                              {r.held_mpa, r.held_from, r.held_curve, std::max(r.held_forces_error, 0.0)});
 }
 
 std::string time_text(double s) {
@@ -143,7 +135,7 @@ json block(const ShakenStress& r, const ShakenPart& part, const std::vector<cons
     if (const std::string text = mark_inner_corner(out, corner, inner_edges, part.points, extremes); !text.empty()) notes.push_back(text);
     if (!notes.empty()) out["mesh_notes"] = std::move(notes);
 
-    const double error = mesh_error_percent(r, marked);
+    const double error = mesh_error_percent(r, part.points, marked);
     const bool coarse = r.held_too_coarse && r.held_mpa >= r.peak_mpa;
     out["peak_stress_mesh_error_percent"] = coarse || !std::isfinite(error) ? json() : json(rounded(error));
     const auto factor = [&](const char* key) {

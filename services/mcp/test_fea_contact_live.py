@@ -1171,13 +1171,13 @@ def test_a_welded_rib_is_checked_with_its_softened_metal(tools, tmp_path):
     assert out["reactions"]["equilibrium_error_pct"] < 1.0, out["reactions"]
 
 
-def _drilled(tools, name, boxes, holes, radius=4.5):
-    """Centred boxes (length, width, height, middle height), each drilled at every hole."""
+def _drilled(tools, name, boxes, holes, radius=4.5, at=None):
+    """Boxes (length, width, height, middle height), centred or `at` these x and y, each drilled at every hole."""
     doc = json.loads(tools["new_part"](name=name))["doc_id"]
     ops = []
     for i, (length, width, height, z) in enumerate(boxes):
         ops.append({"op": "add_feature", "feature": {
-            "type": "box", "name": f"Box {i}", "at": [0, 0, z], "centered": True, "merge": i == 0,
+            "type": "box", "name": f"Box {i}", "at": [*(at[i] if at else (0, 0)), z], "centered": True, "merge": i == 0,
             "params": {"length": length, "width": width, "height": height}}})
         ops += [{"op": "add_feature", "feature": {
             "type": "cylinder", "name": f"Hole {i} {j}", "mode": "cut", "centered": True, "at": [x, y, 0],
@@ -1213,6 +1213,27 @@ def test_overloaded_metal_between_two_bolt_holes_is_not_passed(tools, tmp_path):
     assert peaks[36000.0]["max_von_mises_mpa"] > 36000.0 / 110, peaks
     assert peaks[36000.0]["min_fos"] < 1.0, peaks
     assert (loose_elements.elsewhere(peaks[36000.0], "min_fos") or 0.0) < 1.0, peaks
+
+
+def test_the_edge_that_a_bolted_plate_bends_over_is_set_aside(tools):
+    """A plate bolted down at one end bends over the sharp end of the plate below. The stress there has no limit: 193, 112 and 408 MPa with
+    elements of 2.4, 1.6 and 1.2 mm where the plates touch. The bolt presses 20 times as hard, and the edge has to be found beside it."""
+    doc = _drilled(tools, "over_the_edge_live", [(61.5, 40, 10, -5), (121.5, 40, 10, 5)], [(0, 0)], at=[(9.25, 0), (39.25, 0)])
+    rest = {}
+    for size in (2.4, None):
+        out = _contact_result(tools, json.loads(tools["run_fea_contact"](
+            fixtures=[{"near": [-21.5, 0, -5]}], load={"face": {"near": [100, 0, 5]}, "force": [0, 0, -300]},
+            material={"name": "steel_a36", "E_mpa": 200000, "nu": 0.3, "yield_mpa": 250}, interface_size_mm=size, doc_id=doc,
+            bolts=[{"head": [0, 0, 10], "nut": [0, 0, -10], "size": "M8", "grade": "8.8"}])))
+        assert out.get("ok"), out.get("error")
+        summary = out["summary"]
+        assert any(w.startswith("contact_edge_") for w in out["warnings"]), out["warnings"]
+        assert out["contact"]["edge_force_fraction"] < 0.2
+        block = summary["bolt_squeeze" if size is None else "contact_edges"]
+        assert abs(block["elsewhere_at_mm"]["max_von_mises_mpa"][0] - 40) > 4, block
+        rest[size] = block["elsewhere"]["max_von_mises_mpa"]
+        assert summary["peak_stress_mesh_error_percent"] < 35, summary
+    assert rest[2.4] == pytest.approx(rest[None], rel=0.15)
 
 
 # Linear elements read bending too low: 32 MPa here at 4 mm, 46 at 2 mm. Quadratic ones read 49 at 4 mm.

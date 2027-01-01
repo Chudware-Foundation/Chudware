@@ -150,6 +150,20 @@ struct TightJoint {
 // free or let them slide. Real faces are never quite flat, so a joint is stiffer than `springs` and softer than this.
 std::vector<RowSpring> joined_all_over(const TightJoint& joint);
 
+// Around the solves of one study at several loads: the joint is as tight at each of them, so it is tightened once. A load also starts from
+// what touches at the nearest load before it. That changes the way to the answer and not the answer. solve_bolted finds it on its own
+// thread. One inside another does nothing.
+class SameJoint {
+public:
+    SameJoint();
+    ~SameJoint();
+    SameJoint(const SameJoint&) = delete;
+    SameJoint& operator=(const SameJoint&) = delete;
+
+private:
+    bool first_;
+};
+
 // Tighten, then load. `report` gets the result's "bolts" block; `tightened` the contact state
 // before the working loads. With no working load the tightened state is the answer.
 FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vector<int>& tets, double E_mpa,

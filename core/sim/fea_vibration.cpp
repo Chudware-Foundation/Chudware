@@ -238,7 +238,8 @@ public:
         if (face.forces_mpa > face.von_mises_mpa) {
             face.von_mises_mpa = face.forces_mpa;
             face.node = face.forces_node;
-            face.error_gain = face.curve = 1.0;
+            face.from.clear();
+            face.curve = 1.0;
             face.astray = false;
         } else {
             face.forces_error_percent = -1.0;
@@ -248,7 +249,7 @@ public:
     static void read_from(const FixedFaceStress& face, ShakenStress& out) {
         out.held_node = face.node;
         out.held_read = face.read;
-        out.held_error_gain = face.error_gain;
+        out.held_from = face.from;
         out.held_curve = face.curve;
         out.held_too_coarse = face.too_coarse;
         out.held_astray = face.astray;

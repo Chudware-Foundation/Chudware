@@ -165,7 +165,9 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /134: studies with contact or bolts also find the load at which the parts buckle.
 // /135: a bolted study counts the pull of a cover that stretches, and a contact study takes up to 100 steps.
 // /136: studies with yielding metal also find the load at which the part buckles.
-constexpr const char* kCacheSchema = "chudware-simcache/136";
+// /137: in bolted studies an edge that the load bends a part over is found beside the push of the bolts, and the mesh error of a stress at a
+// fixed face comes from the nodes it was read from.
+constexpr const char* kCacheSchema = "chudware-simcache/137";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

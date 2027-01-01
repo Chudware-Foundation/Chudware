@@ -4809,6 +4809,7 @@ static void report_higher_before(const json& study, const SimCancelToken& token,
 static nlohmann::json fea_run_static_impl(
     const nlohmann::json& study, const SimCancelToken& inherited_token, const MeshLocalRefine* finer, TightenedParts* tightened) {
     SimJobScope job(study, inherited_token);
+    const SameJoint same_joint;
     if (!study.is_object())
         return json{{"ok", false}, {"error", "fea_static: study must be an object"}};
     if (!has_mesh_source(study))
@@ -7374,7 +7375,7 @@ static nlohmann::json fea_run_static_impl(
         at_fixture.von_mises_mpa = at_fixture.forces_mpa;
         at_fixture.node = at_fixture.forces_node;
         at_fixture.curve = 1.0;
-        at_fixture.error_gain = 1.0;  // not read from stresses
+        at_fixture.from.clear();
     }
     at_fixture.min_fos = std::min(at_fixture.min_fos, at_fixture.forces_min_fos);
     const bool peak_at_fixture = at_fixture.von_mises_mpa > masked_peak;
@@ -7691,6 +7692,7 @@ static nlohmann::json fea_run_static_impl(
         double pushed = 0.0, on_edges = 0.0, area = 0.0, edge_area = 0.0;
         std::vector<int> bites;
         std::vector<char> pressed(r.von_mises.size());  // nodes of the element faces in those places
+        std::vector<std::pair<std::size_t, double>> pushes;  // pairs that press, and how hard
         for (size_t p = 0; p < contact_set.springs.size(); ++p) {
             const ContactSpring& s = contact_set.springs[p];
             area += s.area_mm2;
@@ -7704,6 +7706,7 @@ static nlohmann::json fea_run_static_impl(
             for (const auto& [node, weight] : s.opening) move(node, weight);
             if (gap >= 0.0) continue;
             pushed -= s.k * gap;
+            pushes.emplace_back(p, -s.k * gap);
             const bool edge = contact_set.edge_node[p] >= 0;
             if (few_points_error >= 0.0) bites.push_back(s.a);
             if (edge) {
@@ -7738,8 +7741,43 @@ static nlohmann::json fea_run_static_impl(
         out["contact"]["edge_force_fraction"] = round_nd(fraction, 4);
         // Half the force is enough where the edges are a small part of the contact; on a flat pad
         // with a coarse mesh they are most of it.
-        if (few_points_error >= 0.0 || fraction > kEdgeBiteFraction ||
-            (fraction > 0.5 && fraction * area > 2.0 * edge_area)) {
+        bool bitten = few_points_error >= 0.0 || fraction > kEdgeBiteFraction || (fraction > 0.5 && fraction * area > 2.0 * edge_area);
+        // Tight bolts press the parts together so hard that an edge the load bends a part over holds a small share of the whole. There the
+        // share of the force within three elements of it tells. It only matters where the stress is near the peak.
+        if (!bitten && !bolts.empty() && contact_set.interface_h_mm > 0.0) {
+            const double near = 3.0 * contact_set.interface_h_mm;
+            std::vector<int> there;
+            std::vector<char> under(r.von_mises.size());
+            for (const auto& [p, push] : pushes) {
+                const ContactSpring& s = contact_set.springs[p];
+                if (contact_set.edge_node[p] < 0 || !s.at) continue;
+                double all = 0.0, on_edge = 0.0;
+                for (const auto& [q, other] : pushes) {
+                    const ContactSpring& o = contact_set.springs[q];
+                    if (o.group != s.group || !o.at ||
+                        std::hypot((*o.at)[0] - (*s.at)[0], (*o.at)[1] - (*s.at)[1], (*o.at)[2] - (*s.at)[2]) > near) continue;
+                    all += other;
+                    if (contact_set.edge_node[q] >= 0) on_edge += other;
+                }
+                if (on_edge <= kEdgeBiteFraction * all) continue;
+                there.push_back(contact_set.edge_node[p]);
+                for (const auto& [node, weight] : s.opening) under[static_cast<std::size_t>(node)] = 1;
+            }
+            const chudware::sim::LoadState state = chudware::sim::load_state_of(r);
+            double peak = 0.0, at_edges = 0.0;
+            for (std::size_t i = 0; i < under.size(); ++i)
+                if (r.summary_node[i]) peak = std::max(peak, state.judged(i));
+            for (std::size_t i = 0; i < under.size(); ++i)
+                if (under[i] && r.summary_node[i]) at_edges = std::max(at_edges, state.judged(i));
+            if (at_edges >= 0.9 * peak && peak > 0.0) {
+                std::sort(there.begin(), there.end());
+                there.erase(std::unique(there.begin(), there.end()), there.end());
+                bites = std::move(there);
+                pressed = std::move(under);
+                bitten = true;
+            }
+        }
+        if (bitten) {
             // Averaging to the nodes spreads that stress over every element that touches such an edge.
             std::vector<std::uint8_t> beside(r.von_mises.size());
             const auto stride = static_cast<size_t>(nodes_per_elem);
@@ -7989,30 +8027,21 @@ static nlohmann::json fea_run_static_impl(
             out["warnings"].push_back(text);
         }
     }
-    // How far the mesh can throw the peak stress off: the scatter of the stress where it is within a tenth of the peak.
-    // At one node alone it can vanish by symmetry. Not with yielding, which levels the stress out and with it the scatter.
+    // How far the mesh can throw the peak stress off. Not with yielding, which levels the stress out and with it the scatter.
     if (nodes_per_elem == 10 && !plastic_enabled && r.stress_scatter.size() == r.von_mises.size()) {
         const chudware::sim::LoadState state = chudware::sim::load_state_of(r);
-        std::vector<std::pair<double, std::size_t>> counted;
+        const auto counts = [&](std::size_t i) { return r.summary_node[i] && (marked_nodes.empty() || !(marked_nodes[i] & ~kBoltSqueeze)); };
+        const auto judged = [&](std::size_t i) { return state.judged(i); };
+        // Where the squeeze of a bolt is set aside, its share of the scatter is too.
+        const auto scatter = [&](std::size_t i) { return r.stress_scatter[i] * (r.von_mises[i] > 0.0 ? std::min(1.0, state.judged(i) / r.von_mises[i]) : 1.0); };
         double peak = 0.0;
-        for (std::size_t i = 0; i < r.von_mises.size(); ++i) {
-            if (!r.summary_node[i] || (!marked_nodes.empty() && (marked_nodes[i] & ~kBoltSqueeze))) continue;
-            counted.push_back({state.judged(i), i});
-            peak = std::max(peak, counted.back().first);
-        }
-        double squares = 0.0;
-        std::size_t high = 0;
-        for (const auto& [stress, i] : counted)
-            if (stress >= 0.9 * peak && std::isfinite(r.stress_scatter[i])) {
-                // Where the squeeze of a bolt is set aside, its share of the scatter is too.
-                const double scatter = r.stress_scatter[i] * (r.von_mises[i] > 0.0 ? std::min(1.0, stress / r.von_mises[i]) : 1.0);
-                squares += scatter * scatter;
-                ++high;
-            }
-        // A peak at a fixed face is read from stresses further in. That multiplies their error, and the reading itself
-        // is up to about 5 % off theory (docs/simulation/SOLVER_VERIFICATION.md, "The stress at a fixed face").
-        constexpr double kReadingAtFace = 5.0;
+        for (std::size_t i = 0; i < r.von_mises.size(); ++i)
+            if (counts(i)) peak = std::max(peak, judged(i));
         const bool read_at_face = at_fixture.node >= 0 && at_fixture.von_mises_mpa > peak;
+        const double error = chudware::sim::peak_error_percent(
+            points, counts, judged, scatter,
+            {at_fixture.node < 0 ? 0.0 : at_fixture.von_mises_mpa, at_fixture.from, at_fixture.curve,
+             at_fixture.node == at_fixture.forces_node && at_fixture.curve == 1.0 ? at_fixture.forces_error_percent : 0.0});
         // The safety factor that decides: a marked one is judged by the rest of the part.
         double decides = gives_factor ? r.min_fos : 0.0;
         for (const char* name : chudware::sim::kMarkBlocks)
@@ -8024,10 +8053,7 @@ static nlohmann::json fea_run_static_impl(
             out["summary"]["peak_stress_mesh_error_percent"] = nullptr;
             texts.push_back("peak_stress_coarse: the peak stress is at a fixed face where the elements are larger than "
                             "the part is thick, so it can be far off. Use smaller elements, at most half the thickness");
-        } else if (high > 0 && peak > 0.0) {
-            double error = 100.0 * std::sqrt(squares / high) / peak;
-            if (read_at_face) error = error * at_fixture.error_gain + kReadingAtFace + chudware::sim::curve_error(at_fixture.curve) +
-                                            (at_fixture.node == at_fixture.forces_node && at_fixture.curve == 1.0 ? at_fixture.forces_error_percent : 0.0);
+        } else if (std::isfinite(error)) {
             out["summary"]["peak_stress_mesh_error_percent"] = round_nd(error, 2);
             if (error > 10.0)
                 texts.push_back("peak_stress_coarse: the mesh can throw the peak stress and the safety factor off by more "

@@ -1874,7 +1874,20 @@ The peak is marked in the same way when more than three quarters of the contact 
 where the edges are a small part of the contact. The rest leaves out the elements that touch the edge. When the peak lies
 elsewhere, the result says so and its safety factor stands.
 
-To run it again: `test_fatigue`, "an arm bent over a sharp edge is judged by the stress beside it".
+Tight bolts press the parts together many times as hard as the load does, so in a bolted joint such an edge holds only a small share of the force. There an
+edge counts where it takes more than three quarters of the force within three elements of it and the stress is within a tenth of the peak. A plate of
+10 mm, bolted down at one end with an M8 bolt, that 300 N bend over the sharp end of an equal plate below:
+
+| Elements where the plates touch | Stress at the edge | Highest stress of the rest | Stated mesh error before | Now |
+|---|---|---|---|---|
+| 2.4 mm | 193 MPa | 99 MPa | | 28 % |
+| 1.6 mm (automatic) | 112 MPa | 108 MPa | 37 % | 18 % |
+| 1.2 mm | 408 MPa | 121 MPa | | 15 % |
+
+The rest is the metal just outside the bolt, and its stress still rises with a finer mesh, as the stated error says.
+
+To run it again: `test_fatigue`, "an arm bent over a sharp edge is judged by the stress beside it", and
+`services/mcp/test_fea_contact_live.py::test_the_edge_that_a_bolted_plate_bends_over_is_set_aside`.
 
 ### The metal under a tight bolt
 
@@ -2008,8 +2021,9 @@ every head and nut, within a budget"; and
 
 An elastic static study says so in `summary.peak_stress_mesh_error_percent`, and the app shows it as "Mesh error". It is
 the spread of the stress between the elements that meet at a node, over all places within a tenth of the peak. The exact
-stress has no such spread inside one material. A peak at a fixed face is read from the stress further in, so its spread
-counts more, and 5 % is added for the reading.
+stress has no such spread inside one material. A peak at a fixed face is read from the stress at two depths further in. There the spread
+of the nodes that it was read from counts, as often as their stress does in the reading, and 5 % is added for the reading itself. On five clamped bars with five
+meshes each that covers the real error in all 19 cases that get a figure. In the other six the elements are too large for one.
 
 Measured on 21 shapes (holes, cross holes, grooves, fillets of 0.5 to 5 mm, a lug, a tube, a ring, beams and a plate)
 with 103 meshes, each against the finest mesh of its shape:

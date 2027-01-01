@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <utility>
 #include <vector>
 
 namespace chudware::sim {
@@ -18,7 +19,7 @@ struct FixedFaceStress {
     int node = -1;               // where, on a fixed face
     double tension_mpa = 0.0;    // the largest pull in any direction there or elsewhere on a fixed face (tension_of)
     double min_fos = 15.0;       // lowest yield over stress, 0 to 15
-    double error_gain = 1.0;     // how often an error of the stresses it was read from counts in von_mises_mpa
+    std::vector<std::pair<int, double>> from;  // the nodes it was read from, and how often an error of the stress there counts in it
     double curve = 1.0;          // the stress there on a curve through a third distance over von_mises_mpa, 1 at least
     // The stress at the edge of a fixed face that the forces of the clamp give, 0 where they give none, with its node, pull
     // and lowest safety factor. See clamp_force_stress in the .cpp.
@@ -54,8 +55,21 @@ inline double believed_at_face(double read, double highest, bool at_clamp, bool 
     const double limit = (at_clamp ? 1.2 : too_coarse ? 1.05 : 1.0) * highest;
     return read > limit ? highest : std::max(read, std::min(read * curve, limit));
 }
-// Half of what the curve added counts as uncertain, percent of the stress.
-inline double curve_error(double curve) { return 50.0 * (curve - 1.0); }
+
+// The highest stress at the fixed faces, for the mesh error of a peak.
+struct HeldPeak {
+    double mpa = 0.0;
+    const std::vector<std::pair<int, double>>& from;  // FixedFaceStress::from, empty where the forces of the clamp gave it
+    double curve = 1.0;
+    double forces_error_percent = 0.0;
+};
+// How far the mesh can throw the highest stress of a part off, in percent of it: the scatter of the stress where it is within a tenth
+// of the peak. At one node alone it can vanish by symmetry. NaN where nothing counts. `counts`: whether a node does, `stress` and
+// `scatter` in MPa. A peak at a fixed face is read from the stress further in. That multiplies the error there, and the reading itself
+// is up to about 5 % off theory (docs/simulation/SOLVER_VERIFICATION.md, "The stress at a fixed face").
+double peak_error_percent(const std::vector<double>& points, const std::function<bool(std::size_t)>& counts,
+                          const std::function<double(std::size_t)>& stress, const std::function<double(std::size_t)>& scatter,
+                          const HeldPeak& held);
 
 // Whether the stress at the clamp nearest to `node` was read, no farther than one element `edge_mm` past the nearest
 // fixed node, which goes to `nearest`. Where it was not, nobody can tell how much of the stress in the left-out rows is

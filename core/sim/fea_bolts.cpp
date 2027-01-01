@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <utility>
@@ -481,6 +482,30 @@ static TightJoint tight_joint(const std::vector<double>& points, const std::vect
     return out;
 }
 
+namespace {
+
+struct TightenedOnce {
+    std::vector<double> points;
+    std::vector<int> fixed_nodes;
+    std::vector<double> springs, preloads;
+    FeaStaticResult result;
+    FeaContactReport report;
+    std::vector<std::pair<double, std::vector<char>>> touching;  // for the size of each load
+};
+thread_local std::unique_ptr<TightenedOnce> tightened_once;
+thread_local bool same_joint = false;
+
+double size_of(const std::vector<double>& forces) { return Eigen::Map<const Eigen::VectorXd>(forces.data(), static_cast<Eigen::Index>(forces.size())).norm(); }
+
+}  // namespace
+
+SameJoint::SameJoint() : first_(!same_joint) { same_joint = true; }
+SameJoint::~SameJoint() {
+    if (!first_) return;
+    same_joint = false;
+    tightened_once.reset();
+}
+
 FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vector<int>& tets, double E_mpa, double nu,
                              double yield_mpa, const std::vector<int>& fixed_nodes,
                              const std::vector<double>& nodal_forces, int nodes_per_elem,
@@ -525,9 +550,15 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
     const bool has_load = std::any_of(nodal_forces.begin(), nodal_forces.end(), [](double f) { return f != 0.0; });
     const std::vector<double> none(nodal_forces.size(), 0.0);
     FeaStaticResult first;
+    std::vector<double> spring_sizes, preloads;
+    for (const ContactSpring& s : contact_springs) spring_sizes.insert(spring_sizes.end(), {s.k, s.gap0_mm});
+    for (const BoltSpec& s : specs) preloads.insert(preloads.end(), {s.preload, s.k_axial});
+    const bool known = has_load && tightened_once && tightened_once->points == points && tightened_once->fixed_nodes == fixed_nodes &&
+                       tightened_once->springs == spring_sizes && tightened_once->preloads == preloads;
+    if (known) first = tightened_once->result, tightened = tightened_once->report;
     // Tight bolts add their stiffness to the matrix and nothing else but the contact changes, so both solves share one
     // factorization. Each bolt costs one more solution per round, which many bolts do not earn back.
-    if (has_load && !solved_friction && bolts.size() <= 12) {
+    if (!known && has_load && !solved_friction && bolts.size() <= 12) {
         options.kept = make_kept_factor();
         for (std::size_t i = 0; i < bolts.size(); ++i) bolts[i].k_axial_next = specs[i].k_axial;
         first = solve(none, tightened);
@@ -555,6 +586,14 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
     const Contact tight = read_contact(contact_springs, first.displacement, options.tangential_stabilization, tightened);
     if (solved_friction) options.friction_start = {first.displacement, tightened.friction};
     for (double push : tight.press) options.touching_start.push_back(push > 0.0);  // a load changes few of them
+    const double load = size_of(nodal_forces);
+    if (known) {
+        double nearest = load;  // tight without a load
+        for (const auto& [other, touching] : tightened_once->touching)
+            if (std::abs(other - load) < nearest) nearest = std::abs(other - load), options.touching_start = touching;
+    } else if (same_joint) {
+        tightened_once = std::make_unique<TightenedOnce>(TightenedOnce{points, fixed_nodes, spring_sizes, preloads, first, tightened, {}});
+    }
     FeaStaticResult last = has_load ? solve(nodal_forces, loaded) : first;
     if (!last.ok) {
         last.error += " (with the bolts tight and the working loads on: the load may have pulled the joint fully open. "
@@ -563,6 +602,11 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
     }
 
     const Contact service = read_contact(contact_springs, last.displacement, options.tangential_stabilization, loaded);
+    if (same_joint && has_load) {
+        std::vector<char> touching;
+        for (double push : service.press) touching.push_back(push > 0.0);
+        tightened_once->touching.emplace_back(load, std::move(touching));
+    }
     std::map<int, std::vector<std::array<double, 2>>> clamp_at_bolt;
     auto needed = friction_needed(points, contact_springs, specs, tight, service, clamp_at_bolt);
     // A thin cover that sags also pulls its edge inwards. Friction and bolts have to hold that too.
