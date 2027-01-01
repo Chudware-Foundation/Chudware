@@ -64,7 +64,8 @@ std::vector<int> nodes_in_faceset(const std::vector<double>& points,
 //   surface: {type:"cylinder"|"cone"|"sphere"|"torus", origin:[x,y,z], axis:[x,y,z],
 //             radius | semi_angle_rad | major_radius+minor_radius}
 // so node membership uses an EXACT distance-to-surface test (tight, perp_tol_mm) plus
-// the cylinder_trim bounds or proximity to the sample cloud (tol_mm) instead of
+// the outline of the face (cylinder_trim or trim), or proximity to the sample cloud
+// (tol_mm) where the faceset carries neither, instead of
 // relying on sparse CAD-triangulation samples with a small Euclidean tol — which missed
 // most mesh nodes on e.g. a long cylinder barrel (triangulation only puts vertices where
 // curvature demands; along a cylinder axis that is the two end rings).
@@ -86,6 +87,9 @@ struct FacesetSurface {
 // Parse faceset["surface"] into `out`. Returns true when a valid descriptor is present.
 bool faceset_surface(const nlohmann::json& fs, FacesetSurface& out);
 
+// Is the outline in faceset["surface"]["trim"] well formed?
+bool faceset_trim_valid(const nlohmann::json& fs);
+
 // Unsigned distance from point p to the (infinite/untrimmed) analytic surface.
 double faceset_surface_distance(const FacesetSurface& s, const double* p);
 
@@ -104,7 +108,9 @@ std::vector<int> nodes_in_faceset_surface(const std::vector<double>& points,
 //   fixtures: [faceset]
 //   loads:    [{faces:faceset, type:"force"|"pressure",
 //               vector:[x,y,z]|null, magnitude:<float>|null}]
-// A faceset is a terminal {points:[[x,y,z]...], tol_mm, normal?, surface?}
+// A faceset is a terminal {points:[[x,y,z]...], tol_mm, normal?, surface?, outward?}
+// (outward: 1 where the part's outside lies along the normal, away from the axis or centre
+// of a curved surface, or -1; it keeps the far side of a thin wall out)
 // or {facesets:[terminal,...]} with at least one child, no nesting and no parent
 // points/tol_mm/normal/surface. Nodes and facets are deduplicated; one force is
 // distributed over the union once. A facet must belong wholly to one child.

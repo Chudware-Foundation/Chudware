@@ -42,6 +42,8 @@
 //    The mesh is finer under the heads and nuts of bolts; before, the stress beside them read about 5 % too low.
 //    The elements beside sharp inner corners are finer; before, frequencies and buckling loads of parts with thin walls could
 //    read 1.6 % too high, movement 2.5 % and stress away from the corner 10 % too low.
+//    A load or support covers all of a large curved face with a hole in it, and stays on its own side of a thin wall; before,
+//    a fifth of the face could be left out, and a pressure could act on both sides and all but cancel.
 #pragma once
 
 namespace chudware::sim {
