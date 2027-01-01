@@ -932,7 +932,7 @@ int angle_drive_dof(const json& doc) {
 
 // The assembly ops-response (port of the assembly branch of session.py::_ops_response).
 json ops_response_assembly(Session& s, const json& id_map, bool with_tess,
-                           std::string* aicm_blob_out) {
+                           std::string* aicm_blob_out, bool with_tree) {
     const AssemblyResult* ares = s.asm_result.get();
     if (ares && !native_policy::recomputing_cache) {
         for (const auto& cs : ares->component_status)
@@ -1017,10 +1017,10 @@ json ops_response_assembly(Session& s, const json& id_map, bool with_tess,
         {"revision", s.revision},
         {"metadata_revision", s.metadata_revision},
         {"id_map", id_map},
-        {"tree", s.doc},
         {"rebuild", rebuild},
         {"owner_map", json::object()},
     };
+    if (with_tree) response["tree"] = s.doc;  // large with many mates
     cache_response_fields(s, response);
     if (with_tess) {
         auto [aicm_path, bodies_meta] = write_aicm_assembly(s, aicm_blob_out);

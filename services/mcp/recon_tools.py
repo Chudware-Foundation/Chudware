@@ -1968,7 +1968,8 @@ def register_recon_tools(mcp: FastMCP) -> None:
             new_doc = cb.call("doc_new", {"kind": "part",
                                           "name": name or f"{ref_name}-rebuilt"})["doc_id"]
 
-            state = {"match": 0.0, "degraded": False}
+            # "compare" is the comparison of the rebuilt body as it stands, None when unknown
+            state = {"match": 0.0, "degraded": False, "compare": None}
             rejected: list = []
             candidates: list = []
             applied: list = []
@@ -1993,7 +1994,8 @@ def register_recon_tools(mcp: FastMCP) -> None:
                     ck = None
 
                 def revert() -> None:
-                    cb.revert_own_batch(new_doc, ck, r.get("revision"))
+                    if not cb.revert_own_batch(new_doc, ck, r.get("revision")):
+                        state["compare"] = None
 
                 try:
                     r = cb.call("doc_apply_ops", {"doc_id": new_doc, "ops": ops})
@@ -2016,6 +2018,7 @@ def register_recon_tools(mcp: FastMCP) -> None:
                 m = cmp_res.get("match_pct")
                 if m is None:
                     state["degraded"] = True
+                    state["compare"] = cmp_res
                     notes.append(f"batch {label!r}: compare degraded to volume/bbox "
                                  "agreement — kept without a boolean verdict")
                     return r
@@ -2026,6 +2029,7 @@ def register_recon_tools(mcp: FastMCP) -> None:
                                      "match_after": round(m, 3)})
                     return None
                 state["match"] = m
+                state["compare"] = cmp_res
                 return r
 
             # ---------------- batch 1: the base (extrude or revolve)
@@ -2501,7 +2505,7 @@ def register_recon_tools(mcp: FastMCP) -> None:
                 cb.call("asm_world_bodies", {"doc_id": new_doc, "explode": False}).get("bodies"))
             if has_body:
                 try:
-                    final = _compare(ref_doc, new_doc)
+                    final = state["compare"] or _compare(ref_doc, new_doc)
                 except Exception as e:  # noqa: BLE001
                     final = {"match_pct": None, "summary": f"final compare failed: {e}"}
             else:

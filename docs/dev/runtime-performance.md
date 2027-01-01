@@ -1111,6 +1111,19 @@ The Python side around the pictures (`services/mcp/shot_planner.py`, `cad_common
 With the same engine, `render_views` goes from 4.6 to 3.4 s and `contact_sheet` from 3.3 to 2.6 s for the 240
 components. The replies are the same, pictures included.
 
+Every view asks the engine for the mesh handle and for the component names. Both replies used to carry the whole
+document, and a mate stores a hash of each feature of the parts it joins: 7 MB for 300 pins in one plate, read 26 times
+per `render_views`. `doc_activate` with `with_tree:false` and `doc_tree` with `keys` leave the rest out:
+
+| Pins, each with two mates | 75 | 150 | 300 |
+|---|---:|---:|---:|
+| `render_views`, before | 1.0 s | 1.6 s | 4.5 s |
+| `render_views`, after | 0.8 s | 1.2 s | 1.7 s |
+| `render_views` of two named views, before | 0.20 s | 0.30 s | 1.24 s |
+| `render_views` of two named views, after | 0.09 s | 0.13 s | 0.22 s |
+
+An assembly without mates has a small document and gains nothing; there the time goes into measuring the cameras.
+
 ### Exports of assemblies
 
 A STEP, IGES, BREP, DXF, DWG or SAT export checks every solid it writes and every solid it reads
@@ -1998,6 +2011,24 @@ and bodies with more than 1000 faces together go straight to them: a pair that d
 Flat faces with many holes are meshed as for display, because the kernel's mesher takes quadratic time
 on them: two plates with 900 holes each take 0.9 s instead of 19 s. The symmetry check uses the same
 lines.
+
+### Rebuilding a part from its shape
+
+`reverse_engineer` compares the rebuilt body with the source after every batch of features. The
+comparison took most of the time, and the one that found an exact match took longest, because a
+Boolean is slowest when all faces coincide. `geom/same_boundary` now recognizes two such bodies by
+their faces: the flat and round surfaces must pair up, and the outlines on each must cancel
+when one body's are followed backwards, however the faces are split. It answers only for planes,
+cylinders, cones, spheres and tori bounded by lines, circles and ellipses; for everything else the
+Boolean runs. The report also repeats the comparison of the last batch kept instead of making it again.
+
+| Plate with | before | after | CPU before | CPU after |
+|---|---:|---:|---:|---:|
+| 60 holes | 1.6 s | 0.7 s | 2.0 s | 1.0 s |
+| 120 holes | 3.1 s | 1.4 s | 3.9 s | 1.9 s |
+| 240 holes | 8.2 s | 3.3 s | 8.7 s | 3.5 s |
+
+Parts that cannot be rebuilt exactly gain only the last comparison.
 
 ### Overlaps of bodies that nearly coincide
 

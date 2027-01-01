@@ -5313,7 +5313,7 @@ def _target_feature_roster(doc_id: str) -> tuple:
     transport outage is not such a refusal and propagates.
     """
     try:
-        tree = cb.call("doc_tree", {"doc_id": doc_id}) or {}
+        tree = cb.call("doc_tree", {"doc_id": doc_id, "keys": ["features"]}) or {}
     except Exception as exc:  # noqa: BLE001
         _reraise_transport(exc)
         return [], {}
@@ -5595,14 +5595,14 @@ def _face_world_points(doc_id: str, match: dict) -> list:
 
 
 def _activate_tess(doc_id: str) -> tuple:
-    """(tessellation handle, doc_activate reply) for the document's CURRENT revision.
+    """(tessellation handle, doc_activate reply without the tree) for the document's CURRENT revision.
 
     The AICM handle carries the revision, so it keys every per-revision cache here. doc_activate
     serves the engine's warm compile (a JSON serialize); doc_rebuild would recompile and
     re-tessellate the whole part just to hand back the same token. ("", {}) when the engine
     has nothing to show; a transport outage propagates."""
     try:
-        rb = cb.call("doc_activate", {"doc_id": doc_id}) or {}
+        rb = cb.call("doc_activate", {"doc_id": doc_id, "with_tree": False}) or {}
     except Exception as exc:  # noqa: BLE001
         _reraise_transport(exc)
         return "", {}
@@ -8061,7 +8061,7 @@ def _cut_words(section: dict) -> str:
 def _component_names(doc_id: str) -> dict:
     """{component id: "k3 Scope"} of an assembly, {} for anything else."""
     try:
-        tree = (cb.call("doc_tree", {"doc_id": doc_id}) or {}).get("tree") or {}
+        tree = (cb.call("doc_tree", {"doc_id": doc_id, "keys": ["components"]}) or {}).get("tree") or {}
     except Exception as exc:  # noqa: BLE001 - a name never costs the picture
         _reraise_transport(exc)
         return {}
