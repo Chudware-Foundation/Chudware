@@ -352,6 +352,30 @@ TEST_CASE("buckling: a column whose metal softens gives way at Johnson's load") 
     }
 }
 
+TEST_CASE("buckling: a tube that yields under outside pressure collapses at Johnson's load, and sooner when the pressure turns with the wall") {
+    const double E = 200000, nu = 0.3, length = 400;
+    const Tube t = tube(25, 2, length, 32, 40);
+    const auto elastic = chudware::sim::fea_buckling_solve(t.points, t.tets, E, nu, t.fixed, {t.forces, t.outside}, 1, 10);
+    REQUIRE_MESSAGE(elastic.ok, elastic.error);
+    REQUIRE(elastic.pressure_turns);
+    double stress = 0.0;  // the average half way along the tube, away from the clamps
+    int count = 0;
+    for (std::size_t n = 0; n < elastic.reference_von_mises.size(); ++n)
+        if (std::abs(t.points[3 * n + 2] - 0.5 * length) < 1.0) stress += elastic.reference_von_mises[n], ++count;
+    REQUIRE(count > 0);
+    stress /= count;
+    const double yields = 1.2 * elastic.load_factors[0] * stress;  // so that yielding takes a fifth of the load
+    const auto softened = [&](bool turns) {
+        return chudware::sim::fea_buckling_softened_load(t.points, t.tets, E, nu, yields, t.fixed, {t.forces, t.outside}, elastic.reference_displacement, turns,
+                                                         2.0 * elastic.load_factors[0], 10);
+    };
+    const double turning = softened(true), keeping = softened(false), johnson = elastic.load_factors[0] * 1.2 * (1.0 - 1.2 / 4.0);
+    std::printf("tube that yields: elastic %.3f MPa, Johnson %.3f, softened %.3f, pressure that keeps its direction %.3f\n", elastic.load_factors[0], johnson, turning,
+                keeping);
+    CHECK(turning == doctest::Approx(johnson).epsilon(0.03));
+    CHECK(turning < 0.97 * keeping);
+}
+
 TEST_CASE("buckling: a stocky post that yields is found beside a slender one that buckles first") {
     const Column slender = thicker(column(true, -100.0), 1.0, 2.0);
     Column both = slender, stocky = thicker(column(true, -100.0), 3.0, 9.0 * 10.0);

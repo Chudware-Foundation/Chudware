@@ -811,6 +811,7 @@ of step 1: a dent above the shapes that were found, in a thin curved wall that a
 `buckling: a peak of stress lowers the load by how much the shape bends the part there`,
 `buckling: a column whose metal softens gives way at Johnson's load`,
 `buckling: a stocky post that yields is found beside a slender one that buckles first`,
+`buckling: a tube that yields under outside pressure collapses at Johnson's load, and sooner when the pressure turns with the wall`,
 `buckling: a thin round wall gets the lowest share that tests gave, a tube that bends as a whole does not`.
 Measured in [section 4](#buckling).
 
