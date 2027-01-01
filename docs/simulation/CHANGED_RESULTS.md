@@ -2,7 +2,7 @@
 
 Faults that gave a wrong number, or a pass that was not earned, in the structural, vibration, heat and flow solvers. If a
 decision rests on a study from an affected version, **run it again**. The app, the assistant and the report mark a result
-that comes from an older solver. "After 0.4.2" means that no release has the correction yet.
+that comes from an older solver. "After 0.4.2" means the first release after that one.
 
 This list starts with 0.4.0. Later corrections are added in the change that makes them, with what was wrong, by how much
 and on which side.
@@ -46,7 +46,7 @@ and on which side.
 | Modal, buckling | Parts of thin walls with sharp inner corners, on the default mesh. The stated mesh error covered it | Unsafe: frequencies up to 1.6 %, buckling loads up to 1.6 % too high | 0.4.2 and older | after 0.4.2 |
 | Buckling | Near yielding the result gave two limits, buckling and yield, as if each held alone. `design_load_factor` now joins them | Unsafe where the stress is even: up to a third too high where both limits are equal. Where the yield limit came from a small peak of stress, it was too low instead | 0.4.2 and older | after 0.4.2 |
 | Buckling | The load of a thin curved wall is that of a perfect one, and the result did not say so | Unsafe: at a radius of 100 walls tests went down to 0.58 of it for cylinders in compression and to a seventh for domes | 0.4.2 and older | after 0.4.2 |
-| Buckling | `design_load_factor` counted yielding only in the shapes that were found. A stocky limb that yields beside a slender one that buckles first was missed | Unsafe: 4.3 times too high for a thick and a thin post on one base. Up to 3.6 % higher than now for short columns that yield, where tests were above both | 0.4.2 and older | after 0.4.2 |
+| Buckling | `design_load_factor` counted yielding only in the shapes that were found. A stocky limb that yields beside a slender one that buckles first was missed | Unsafe: 4.3 times too high for a thick and a thin post on one base. Up to 3.6 % higher than now for short columns that yield, where tests were above both | 0.5.0 and older | after 0.5.0 |
 | Static, fatigue | Parts of thin walls with sharp inner corners, on the default mesh | Unsafe: movement up to 2.5 % and stress away from the corner up to 10 % too low. The marked stress in the corner itself has no limit and now reads higher | 0.4.2 and older | after 0.4.2 |
 | Modal | A mass was tied to 250 nodes of its face, and between them the metal gave way, more on a finer mesh. With 50 kg on a steel cube of 60 mm the frequency of its twist read 2325 Hz, not 2487 | Too low: up to 6.5 % for this cube, next to nothing on a small face. The same in a part that turns | 0.4.2 and older | after 0.4.2 |
 | Bolts | What a load adds to a bolt went through 150 nodes under its head, and the metal gave way between them | Unsafe: the swing of the stress in the thread 4 % and the bending of the bolt 5 to 11 % too low, so the thread lasts up to a fifth less. Strength changes by 0.1 % | 0.4.2 and older | after 0.4.2 |
