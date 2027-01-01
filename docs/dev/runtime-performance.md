@@ -584,6 +584,25 @@ drawing, on a Windows laptop busy with other work, best of two alternating runs:
 The 330 views and sections of 30 random assemblies with tilted parts are the same to the last byte, and so
 are those of 90 random parts.
 
+#### Memory
+
+Every view that was projected is kept for the next time its sheet is read. It was kept as the JSON of the
+reply, where a point takes a hundred bytes and the source of a line six hundred. `PackedView` keeps the
+points as plain numbers and the rest as CBOR. On the way to the reply a view is now moved, not copied
+four times. Four views, MB above the start, with tcmalloc as in the releases:
+
+| | 300 components before | after | 600 components before | after |
+| --- | ---: | ---: | ---: | ---: |
+| Peak in the engine service | 484 | 319 | 1,046 | 1,046 |
+| Kept by the open drawing, free memory released | 331 | 194 | 609 | 351 |
+
+The peak at 600 components is set while the kernel projects the last view: it keeps two bits for every pair of
+edges, 500 MB there, and this part grows with the square of the edges.
+
+The time is the same within 4% for reading a sheet and 5% shorter for adding the views. 140 random parts and assemblies, real parts and plates with many holes,
+in 1 to 4 views with sections, details, other scales and positions, gave the same replies and the same
+SVG, DXF and PDF files.
+
 ### Exporting a drawing of a large assembly
 
 Before it wrote anything, an export looked for stale annotations through `json::value()`, which copied
