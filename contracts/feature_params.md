@@ -1269,6 +1269,11 @@ place of `tree` and `owner_map`. It includes `body_count` and replaces `tess.bod
 with `tess.bodies_omitted` (a count) above 64 display bodies. The flag never enters
 the feature parameters. Other formats and the default reply are unchanged.
 
+`compact_tree: true` (append-only) makes the same replacement of `tree` and `owner_map` in the
+reply of an import of any format, for a caller that only names the features: the tree of an
+imported mesh carries the whole solid as text, 30 MB for 60,000 triangles. It changes nothing
+else in the reply and never enters the feature parameters.
+
 While the compiler tessellates bodies, `prof_compile_progress` rows also report
 `phase: "tessellation"`, a one-based `body_index` and the current `body_key`.
 

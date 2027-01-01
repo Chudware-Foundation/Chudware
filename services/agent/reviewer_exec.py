@@ -118,7 +118,7 @@ def _resolve_fn(tool: str) -> Callable[..., Any] | None:
     return None
 
 
-# One private FastMCP per extra module_key, built once.
+# One private registry per extra module_key, built once.
 _EXTRA_MCP: dict[str, Any] = {}
 
 
@@ -127,8 +127,8 @@ def _resolve_extra(module_key: str, fn_name: str) -> Callable[..., Any] | None:
     (verify_tools, intake_tools).  Best-effort; returns None on any failure."""
     try:
         if module_key not in _EXTRA_MCP:
-            from services.mcp.lazy_tools import function_registry
-            mcp = function_registry(f"reviewer-{module_key}")
+            from services.mcp.function_registry import FunctionRegistry
+            mcp = FunctionRegistry()
             if module_key == "verify":
                 from services.mcp.verify_tools import register_verify_tools
                 register_verify_tools(mcp)
@@ -271,8 +271,7 @@ def _resolve_extra(module_key: str, fn_name: str) -> Callable[..., Any] | None:
             else:
                 return None
             _EXTRA_MCP[module_key] = mcp
-        tool = _EXTRA_MCP[module_key]._tool_manager._tools.get(fn_name)
-        return tool.fn if tool is not None else None
+        return _EXTRA_MCP[module_key].get(fn_name)
     except Exception:  # noqa: BLE001
         return None
 

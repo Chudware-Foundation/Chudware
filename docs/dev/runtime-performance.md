@@ -412,6 +412,46 @@ gave the same replies and display meshes as before, but for the last digit of on
 random sketches gave the same degrees of freedom, statuses and redundant constraints, except one that
 gets one joined corner more in some runs of either engine: its trial solves have a time limit.
 
+### Memory per edit of a plate with many holes
+
+Each edit of a plate with 900 holes kept 18 MB more, for undo and for edits further back. 85% of that was
+the display mesh of the old top and bottom. Their mesh follows exactly from the nodes along the edges, and
+those stay on the walls of the holes. So `PastMeshes` takes the mesh off flat faces that are no longer
+shown, within the limits under [What the caches retain](#what-the-caches-retain), and a compile that returns to such
+a body makes it again (`geom::FlatMesh`). A mesh that could not be made again bit for bit stays.
+
+Memory in use, and anonymous and shared memory after `malloc_trim`, of one engine process in MB:
+
+| Step | In use, before | In use, after | Process, before | Process, after |
+|---|---:|---:|---:|---:|
+| 900 holes in one batch | 399 | 264 | 432 | 300 |
+| 20 further holes, one by one | 757 | 330 | 875 | 540 |
+| Save | 757 | 331 | 876 | 540 |
+| 20 undos | 762 | 336 | 915 | 618 |
+
+The released Linux daemon uses tcmalloc. Anonymous and shared memory of such a daemon in MB, 24 at the start, with no
+trimming by hand:
+
+| Step | 324 holes, before | After | 900 holes, before | After |
+|---|---:|---:|---:|---:|
+| All holes in one batch | 114 | 96 | 425-428 | 285-287 |
+| Further holes, one by one (25 and 20) | 300 | 192 | 809-820 | 430-448 |
+| Save | 328 | 202-208 | 1,130 | 629 |
+| Back to the first state and forward again | 327 | 209-215 | 1,133 | 632-638 |
+
+The batch gained from the owner tables: each of the 900 states has one with a row for every face and edge.
+Most of what it still keeps is the topology of those states, which an edit in the middle starts from.
+
+An edit takes as long as before, 440 ms of CPU time. An undo or redo took 190 ms and now takes about 130 ms, though
+it may have to make a mesh again: it no longer integrates the volume of a body that an earlier build measured.
+
+Meshes are only taken off while nobody can read shapes without the document's lock (`UnlockedShapeUse`): a recovery
+save, a dry run, a drawing, or a build that was given up. 580 random histories of up to 40 steps (108 of them cut short
+by the test script) gave the same replies, display meshes and saved files as before, 420 of them with a budget of zero.
+
+Only flat faces with many edge nodes gain. Curved faces keep their meshes, which take the full meshing time to make
+again: an imported part with many rounded faces keeps 7 MB for each hole drilled through it, as before.
+
 ### Countersunk, counterbored and pointed holes
 
 A hole feature needs one cutting tool per hole, and all but plain flat ones are fused from two or
@@ -583,6 +623,25 @@ drawing, on a Windows laptop busy with other work, best of two alternating runs:
 
 The 330 views and sections of 30 random assemblies with tilted parts are the same to the last byte, and so
 are those of 90 random parts.
+
+#### Memory
+
+Every view that was projected is kept for the next time its sheet is read. It was kept as the JSON of the
+reply, where a point takes a hundred bytes and the source of a line six hundred. `PackedView` keeps the
+points as plain numbers and the rest as CBOR. On the way to the reply a view is now moved, not copied
+four times. Four views, MB above the start, with tcmalloc as in the releases:
+
+| | 300 components before | after | 600 components before | after |
+| --- | ---: | ---: | ---: | ---: |
+| Peak in the engine service | 484 | 319 | 1,046 | 1,046 |
+| Kept by the open drawing, free memory released | 331 | 194 | 609 | 351 |
+
+The peak at 600 components is set while the kernel projects the last view: it keeps two bits for every pair of
+edges, 500 MB there, and this part grows with the square of the edges.
+
+The time is the same within 4% for reading a sheet and 5% shorter for adding the views. 140 random parts and assemblies, real parts and plates with many holes,
+in 1 to 4 views with sections, details, other scales and positions, gave the same replies and the same
+SVG, DXF and PDF files.
 
 ### Exporting a drawing of a large assembly
 
@@ -815,6 +874,24 @@ of three alternating runs on a busy computer:
 The time was and is linear in the length of the file. All replies for these files and 660 generated
 programs are the same, and so is everything that is read from them. What is left is reading the lines, about 4 s for a
 million, and sampling the lines of each layer.
+
+### Clearing around many islands
+
+Pocket and adaptive clearing check every 0.2 mm of each move between two rings that the cutter stays out of the
+islands. Each point was tested against the outline of every island, 95% of the time of the operation. `RegionIndex`
+keeps a box around each island, sorted by height, and only runs the same exact test for islands whose box holds the
+point. Processor seconds for a plate with n holes and a 3 mm cutter, medians of three alternating runs (500: one run):
+
+| | Before | Now |
+| --- | ---: | ---: |
+| `pocket2d`, 125 islands | 1.53 | 0.08 |
+| `pocket2d`, 250 islands | 6.96 | 0.18 |
+| `pocket2d`, 500 islands | 28.0 | 0.25 |
+| `adaptive2d`, 125 islands | 1.67 | 0.08 |
+| `adaptive2d`, 250 islands | 7.30 | 0.17 |
+
+Every digit of the toolpaths (23 million moves) and of the G-code for four controllers is the same for 800 random
+operations and for 172 on sections of 15 imported parts.
 
 ### Stress risers around holes
 
@@ -1180,6 +1257,19 @@ The Python side around the pictures (`services/mcp/shot_planner.py`, `cad_common
 With the same engine, `render_views` goes from 4.6 to 3.4 s and `contact_sheet` from 3.3 to 2.6 s for the 240
 components. The replies are the same, pictures included.
 
+The score tables have a column per face or edge and a row per view, 250 MB for 600 components. They are
+now freed when the plan is made (`features.forget`); the last two plans used to stay. Five of the twelve tables
+served only to compute the others, and are no longer kept. Memory above the start in MB. The engine service
+takes up to 430 MB more for 600 components, as before:
+
+| Process that asks for the pictures | 300 components before | after | 600 components before | after |
+|---|---:|---:|---:|---:|
+| `render_views`, peak | 443 | 312 | 928 | 675 |
+| `render_views`, afterwards | 443 | 133 | 813 | 287 |
+| `contact_sheet`, peak | | | 926 | 644 |
+
+The pictures and captions of 60 parts and assemblies, whole and aimed at a feature or at faces, are the same.
+
 Every view asks the engine for the mesh handle and for the component names. Both replies used to carry the whole
 document, and a mate stores a hash of each feature of the parts it joins: 7 MB for 300 pins in one plate, read 26 times
 per `render_views`. `doc_activate` with `with_tree:false` and `doc_tree` with `keys` leave the rest out:
@@ -1343,6 +1433,34 @@ The elapsed time fell in the same way, for 250 holes from 31 to 9 s. 300 random 
 holes; also with noise, moved holes, flipped or missing triangles, other units and two bodies) and
 STL exports of 16 imported parts gave the same bodies, volumes, checks and messages as before.
 
+#### Memory
+
+An imported mesh became a face per triangle, or per flat side, and then took eleven kilobytes of memory
+per triangle at the peak. Most of it was spent on nothing:
+
+- The display mesh went through BRepMesh, which models every face and edge before it finds that the
+  face has its triangles already. `mesh_changed_faces` now leaves out a face that carries the triangles
+  of its import (`keeps_imported_mesh`), and passes it only as the neighbour of a face that is meshed.
+- The solid is stored in the document as text, and up to seven copies of that text were alive at once:
+  for the feature, the edit, the compiler, its normalized feature, the hash of the feature, the decoder
+  and the reply. The text is now moved, read in place, hashed while it is written, and written and read
+  in pieces. `import_part` asks for a reply without it (`compact_tree`).
+
+Plates with round holes, memory above the start in MB, in a new engine service with tcmalloc as in the
+releases, and in the process that asks it for the import:
+
+| | Triangles | | Peak before | Peak after | CPU seconds |
+| --- | ---: | --- | ---: | ---: | ---: |
+| 400 holes, STL | 59,212 | engine service | 572 | 292 | 10.1 → 8.8 |
+| | | caller | 93 | 0 | |
+| 1,600 holes, 3MF | 236,812 | engine service | 2,467 | 908 | 41.9 → 34.4 |
+| | | caller | 389 | 0 | |
+
+The service still holds its peak when the import ends, before and after this change.
+
+400 random STL, 3MF, OBJ, GLB and PLY meshes (holes, noise, missing triangles, two bodies) and the
+meshes of 15 imported parts, each then cut, exported in four formats, saved and opened again, gave the same replies, display meshes and files.
+
 ### Chamfers and fillets on plates with many holes
 
 OCCT's blend builder and its self-intersection check go through every edge of a flat face for each
@@ -1501,6 +1619,44 @@ and gave up to 0.8 mm too much. It also called six pairs touching that are up to
 the other nine differ by about 1e-6 mm. Dense samples of the surfaces agree with the new values.
 Gaps between spline edges and faces that no hull rules out are still slow.
 
+**Plates with many fasteners.** A Boolean goes through every face of both solids, also of those
+far from the other one. With 300 pins in one plate that was 300 times 300 holes. Before the
+Common of two solids, `core/geom/near_part.h` leaves out the holes, pockets and bosses of each
+that lie away from the other. It cuts the faces apart at the inner wires of flat faces; a group
+whose whole border is such wires can go, and the flat faces simply continue there. A group
+stays when anything else of the part passes through the space that would change. When the
+Boolean of what is left fails or has a warning, the whole parts are used as before.
+
+**Asking again.** The material that two parts share does not depend on the clearance asked for, so
+the document now keeps it when the request changes: `describe_assembly` and then
+`check_interference`, or two minimum clearances, intersect the parts once. The faces around an
+overlap are kept as well.
+
+Medians of three alternating runs on Linux while other work used the machine, in seconds (CPU
+seconds in brackets). "Asked again" is the same document asked with another clearance:
+
+| Assembly | | Before | After |
+|---|---|---:|---:|
+| plate with 75 seated pins | first check | 0.97 (1.4) | 0.46 (0.4) |
+| | asked again | 1.1 (1.5) | 0.11 (0.1) |
+| plate with 150 seated pins | first check | 3.1 (5.0) | 0.56 (0.9) |
+| | asked again | 2.5 (5.3) | 0.33 (0.2) |
+| plate with 300 seated pins | first check | 9.2 (19.1) | 1.5 (2.3) |
+| | asked again | 10.8 (19.4) | 1.2 (0.5) |
+| 300 brackets, 1,170 clashes | first check | 11.8 (19.3) | 11.7 (19.5) |
+| | asked again | 12.3 (18.8) | 0.75 (1.1) |
+| | the same check again | 1.1 (1.5) | 0.25 (0.1) |
+| 300 parts, 50 copies of one unit | first check | 1.7 (2.9) | 2.0 (3.0) |
+| | asked again | 2.3 (3.2) | 0.33 (0.4) |
+
+The replies of 500 random assemblies and of 136 pairs of imported parts are the same but for the
+last bit. In 34 of the assemblies the faces of an overlap come in another order, so their sum
+rounds differently, by at most 1e-14 of the value.
+
+A result is not reused for copies of the same two parts elsewhere in the assembly. It would be
+exact only where the relative placement agrees to the last bit, and the location of the overlap
+would be rounded differently. 300 parts made of 50 copies of one unit take about 1 s in all.
+
 ### Assembly edits and open documents
 
 Three Windows runs per build used `--assembly-copies 8`. These builds
@@ -1556,6 +1712,53 @@ project folder once per source file, in every parent folder, though only an asse
 need it. On an assembly of 240 components with 24 part files, `doc_resolve_pick` went from 12.6-13.7 ms to
 5.7-6.8 ms and `doc_solve_mates` from 36-42 ms to 23-28 ms.
 
+### Memory after the last document closes
+
+An engine that had closed everything kept hundreds of MB, for three reasons.
+
+* glibc gives each thread its own heap and keeps the free end of it, up to 64 MB a thread once a large
+  block was freed. `malloc_trim` returns free pages inside a heap but not that end. The daemon now keeps 2 MB
+  (`M_TRIM_THRESHOLD`), and maps blocks from 4 MB on their own. Fewer heaps (`M_ARENA_MAX`) saved less and cost
+  5% CPU on a clash check. These two settings cost none there, when drawing 24 parts or editing a plate.
+* Projected drawing views stayed in a cache of 48 entries after their source closed, though a document ID is never
+  used twice. Opening, drawing and closing an assembly of 50 pins ten times left 117 MB in use, now 21 MB.
+  An edit of the source also forgets the views of its older states.
+* Closing an assembly with a drawing open compiled it and hid its lines again, to show the drawing as it was. A
+  drawing that already shows the final state now keeps its lines. The other build also lost the folder of a saved
+  assembly, whose component paths are relative to it, so its drawing turned empty when the assembly closed.
+
+Anonymous and shared memory of one engine process in MB, 46 at the start, and after `malloc_trim`:
+
+| Workload | Open | Closed, before | Closed, after | Time to close |
+|---|---:|---:|---:|---:|
+| Plate with 900 holes, 20 edits | 859 | 192-382 | 35 | 0.4-0.5 s either way |
+| 300 pins, clash checks and a drawing | 307 | 280 | 63 | 6.7 s before, 0.14 s after |
+
+The released Linux daemon links tcmalloc, which `malloc_trim` did not reach: it gave back nothing at all.
+`core/hostd/tcmalloc_trim.cpp` now sends those calls to tcmalloc (the two settings above only matter to a daemon
+built without it). That daemon, 24 MB at the start, old and new in turns:
+
+| Workload | Open, before | Open, now | 18 s after closing, before | 3 s after closing, now |
+|---|---:|---:|---:|---:|
+| Plate with 324 holes, 25 edits | 268-270 | 192-194 | 300 | 77-78 |
+| 150 pins, a clash check and a drawing | 154 | 138 | 154 | 83 |
+
+The daemon returns free pages two seconds after the last close, edit, large reply or request of a second or more, and
+every 15 s in any case. It used to do so between two requests of the same client, and after a clash check or a drawing
+only on the timer. Returning them right after each edit cost 7-10 ms of 255 per edit, because the next one fetched
+them back; after two quiet seconds it costs nothing measurable.
+
+Parts of a closed assembly stay loaded within the limits under [What the caches retain](#what-the-caches-retain),
+so reopening it is quick. Two minutes after the last document or drawing closed, they go too, with the owner
+builds of picks, scaled copies and prepared studies.
+
+Ten rounds of opening, working and closing leave the memory in use level for parts, assemblies, drawings, boards,
+their 3D models, schematics and CAM jobs. Ten different assemblies add their parts to the cache (1.2 MB each
+here), up to its limit.
+
+Windows has no `malloc_trim`, and its heap returns large free blocks by itself. The drawing and cache changes apply
+there too.
+
 ### The 3D view with a form open
 
 The app keeps the finished picture of the 3D view and shows it again while nothing in it changed. It did
@@ -1589,6 +1792,36 @@ opening a board of 100, 200 and 400 parts went from 188, 404 and 826 ms to 19, 4
 the answer into the editor. Going back to the board of 400 parts took one frame of 82 to 85 ms and
 now none above 22 ms; an ordinary frame of that board takes 17 to 19 ms. `CHUDWARE_SHOT=docstall`
 checks both.
+
+### Motion studies of large assemblies
+
+`simulate_motion` and `sweep_envelope` already reuse the result of a pair that did not move
+relative to each other. In an assembly of 300 parts with one moving, that is nearly every pair in
+every frame, and what was left was bookkeeping:
+
+* Each frame wrote a row for all 45,000 pairs, though a study reads only overlaps and gaps that are
+  too small. The other pairs are now counted without a row.
+* Each solve copied the selectors of all mates, and compared every face of a part with every mate
+  on it, looking up the selector's fields again for each face. Selectors are read in place, and the
+  centre is compared first.
+
+A plate with seated pins, one of them driven through 24 steps. Medians of three alternating runs on
+Linux, in seconds (CPU seconds in brackets):
+
+| Parts | Check | Before | After |
+|---|---|---:|---:|
+| 76 | none | 0.37 (0.28) | 0.23 (0.15) |
+| | overlaps | 1.5 (2.2) | 1.3 (1.8) |
+| | 1 mm clearance | 1.8 (2.5) | 1.2 (2.0) |
+| 151 | none | 1.4 (0.86) | 0.42 (0.35) |
+| | overlaps | 3.8 (7.9) | 2.8 (6.7) |
+| | 1 mm clearance | 5.1 (8.8) | 3.1 (6.7) |
+| 301 | none | 2.0 (2.0) | 0.73 (0.73) |
+| | overlaps | 9.9 (41.8) | 6.0 (35.8) |
+| | 1 mm clearance | 10.9 (42.5) | 6.4 (39.3) |
+
+Most of the remaining time is the first frame, which intersects every pin with the plate. The
+complete replies of 160 random mechanisms, seven studies each, are identical.
 
 ### Large sketches and mate solves
 
@@ -1780,6 +2013,21 @@ A pour that was never filled is filled in Python for this check. That now tests 
 each pad, track and relief, and finds the seam to each hole with arrays: 7.6 s became 0.95 s for one
 plane of the 60-part board. 2,100 random boards gave the same outlines.
 
+The solver needs about a kilobyte for each cell of copper. The arrays that built its matrix, and two
+earlier copies of the matrix, stayed in memory beside it, and so did the 16 samples of every cell side.
+They are now freed before it starts. Generated four-layer board with 400 parts, ground net, memory
+above the start in a fresh process:
+
+| Cells of copper | Peak before | Peak after |
+|---:|---:|---:|
+| 343,000 (0.25 mm) | 657 MB | 503 MB |
+| 930,000 (0.15 mm) | 1,951 MB | 1,431 MB |
+| `ecad_run_pdn` at its own 0.1 mm | 4,621 MB | 3,457 MB |
+
+The rest is the factors of the solver, which keep growing faster than the board. Another order of elimination
+would take a fifth less, but changes the last digits of the result. The reports for 60 nets of a 100-part
+board and 80 nets of the 400-part board are the same as before.
+
 ### Filling copper pours
 
 Filling the pours of a board took longer with every pad, track and pour, although the
@@ -1871,6 +2119,37 @@ three repetitions per size interleaved with small requests. For the
 commit after the final small request fell from 110 to 29 MiB.
 Linux daemon RSS at the end fell from 337 to 41 MiB. These figures
 exclude the test client and child services.
+
+### Helper processes beside the app
+
+The app keeps a daemon, several Python workers and the agent runtime next to it, and every agent
+session adds an MCP server. Each worker has its own lane, because a call on one that runs an
+hour-long turn would wait for it. Memory each process holds alone (anonymous pages and swap, MB; median of
+two or three private runs on Linux, old and new in turns):
+
+| Process | Before | After |
+|---|---:|---:|
+| Agent runtime for the model list and sign-in, with the process it starts, unused for a minute | 205 | 0 |
+| Agent worker after it prepared its tools | 125 | 103 |
+| General worker after the parts, PLM and reverse-engineering panels | 96 | 49 |
+| MCP server after listing its tools, engine in the daemon | 139 | 101 |
+| Daemon after nine parts were edited and closed | 100 | 67 |
+
+- The service runtime ends after a minute without a call (`_SERVICE_IDLE_SECONDS`) and the next
+  call starts it again, which adds about 1.2 s to that call. The app keeps showing the lists it has
+  meanwhile. It reads the model list every five minutes while the composer is visible, so a longer
+  limit would never end it. The idle runtime also used about 1.4% of a core for its command poll.
+- `LazyTool` keeps a tool's argument model only once the tool is called. The list needs its schema.
+- Panels look up tool functions in a `FunctionRegistry`. A private MCP server for that loaded the
+  protocol library into a worker without clients. OpenCV loads with the first image that needs it.
+- A restored parts index is read from its mapped snapshot file. On Windows an open file cannot be
+  replaced, so each process still copies it into memory (12 MB).
+- The MCP server preloads tcmalloc only when the engine runs inside it.
+- The Linux daemon links tcmalloc, which `malloc_trim` does not reach. `core/hostd/tcmalloc_trim.cpp`
+  sends those calls to tcmalloc.
+
+A daemon that never opened a document holds 24 MB. Simulation jobs and isolated shape builds on
+Linux start for one task and end with it; on Windows one shape worker waits for the next task.
 
 ### Contours of a large terrain
 
@@ -2397,10 +2676,12 @@ can evict a cache or stop an ongoing study at its next checkpoint.
 |---|---|
 | Modeling and selection | A solved document owns measurements. Changing the solve invalidates them. Material, density, requested filters, ambiguity and ownership are evaluated for the current request. The faces that measurements look up are kept for up to 65,536 faces in all, and the descriptions of up to 64 planes. |
 | Undo | Each stack targets 256 MiB. Local edits can share the unchanged ends of an immutable JSON snapshot with one full copy. Older mechanical entries can spill to an ephemeral journal. The latest stays in RAM. Electronics keeps at least the most recent ten entries, subject to availability. |
-| Assembly displays | The previous result pins the local meshes and identifies byte ranges for unchanged components. Changed chunks are encoded separately. A save still needs a contiguous archive entry. Idle loaded components, parsed documents and local meshes each use at most 256 MiB or 1/16 of the engine budget, whichever is smaller, by estimate. Trimming under pressure discards idle entries. |
+| Assembly displays | The previous result pins the local meshes and identifies byte ranges for unchanged components. Changed chunks are encoded separately. A save still needs a contiguous archive entry. Idle loaded components, parsed documents and local meshes each use at most 128 MiB or 1/16 of the engine budget, whichever is smaller, by estimate. Trimming under pressure discards idle entries, and so does having no document open for two minutes. |
+| Drawings | Up to 48 projected views, for the current state of each open source. An edit or the close of the source drops the older ones. |
 | KiCad | Cached tables, symbol summaries and footprint lists have separate estimated budgets of 2, 32 and 16 MiB. A file stamp change invalidates a lookup. Active readers hold immutable entries. Symbol resolution loads the selected definition and its ancestors. |
 | Local IPC | Readers scan only new bytes and release excess input capacity after consuming large frames. Ordinary buffers can keep 64 KiB. A partial line or queued replies can still require more space. The Windows worker pipe uses 64 KiB buffers. |
-| Incremental builds | Adjacent checkpoints share unchanged blocks of up to 32 entries, individual entries and tool records. Lists of references and solid order can still grow quadratically up to the 1,024-feature limit. Current writers emit one snapshot at a time. The reader decodes integer columns directly into arrays. For older files it locates the snapshot array first, then restores it once the referenced tables are available. |
+| Incremental builds | Adjacent checkpoints share unchanged blocks of up to 32 entries, individual entries and tool records. The ordered lists of bodies, statuses and tools share their unchanged blocks too. A face or edge owner table takes eight bytes a row, and there is one for each state of a body. Current writers emit one snapshot at a time. The reader decodes integer columns directly into arrays. For older files it locates the snapshot array first, then restores it once the referenced tables are available. |
+| Meshes of earlier states | Large flat faces of bodies the document no longer shows keep their display mesh in 32 MiB, the last left first, and only its triangles in another 32 MiB. An undo makes the rest again exactly. With little memory left the next edit drops all of them. The volume of a body stays known for as long as the history holds the body. |
 | Repeated part saves | The session retains sizes and SHA-256 fingerprints. A repeat save can read the previous STEP and B-rep from the current file while the live solve and file stamp still match. Reusing checkpoints also requires the document hash and compile cache stamp to match. Missing or changed members are generated again. Archive entries are released at the end of the save. |
 | Serialized meshes | Immutable bytes are shared by the compile cache, live document and readers. Mutation detaches shared storage. A revision keeps its publication alive until released. Equal packets can share it after a full byte comparison in the same workspace. Document, field and diagnostic mappings share up to 256 slots and the smaller of 256 MiB and 1/8 of the engine budget. Further packets use files. |
 | Linux file fallback | A repeated activation of the same live packet can reuse its private file after checking the root, ownership, permissions, size and contents. A missing or changed file needs a new publication. |

@@ -318,6 +318,16 @@ def test_import_part_into_an_existing_part_still_imports(exchange_with_open_file
     assert [m for m, _ in calls if m == "import_file"], calls
 
 
+def test_import_part_asks_for_a_reply_without_the_imported_geometry(exchange, tmp_path):
+    """The tree of an imported mesh carries the solid as text, and the tool only names features."""
+    tools, calls = exchange
+    source = tmp_path / "scan.stl"
+    source.write_bytes(b"solid")
+
+    assert json.loads(tools["import_part"](path=str(source)))["ok"] is True
+    assert [p for m, p in calls if m == "import_file"][0]["compact_tree"] is True
+
+
 def test_import_part_does_not_adopt_an_unrelated_open_doc(exchange_with_open_file,
                                                           tmp_path):
     """A DIFFERENT file still opens normally — the guard is path equality, not a name guess."""

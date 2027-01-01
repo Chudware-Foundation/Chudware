@@ -26,11 +26,12 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
-from typing import Any
-
-from mcp.server.fastmcp import FastMCP
+from typing import TYPE_CHECKING, Any
 
 from services.plm.ecad_diff import ecad_diff as _ecad_semantic_diff, is_ecad_schema
+
+if TYPE_CHECKING:
+    from mcp.server.fastmcp import FastMCP
 
 
 # ---------------------------------------------------------------------------

@@ -13,7 +13,7 @@ import secrets as _secrets
 import threading as _threading
 import time as _time
 from pathlib import Path as _Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 import sqlite3 as _sqlite3
 import tempfile as _tempfile
 import hashlib as _hashlib
@@ -21,10 +21,11 @@ import hashlib as _hashlib
 from services.agent import request_context as _rc
 from services.reveng.gaussian_jobs import _read_record
 
-from mcp.server.fastmcp import FastMCP
+# ── helpers from cad_common ────────────────────────────────────────────────
+from services.mcp.cad_common import _dumps, _err as _cad_err
 
-# ── helpers from cad_tools (already loaded) ────────────────────────────────
-from services.mcp.cad_tools import _dumps, _err as _cad_err  # type: ignore[attr-defined]
+if TYPE_CHECKING:
+    from mcp.server.fastmcp import FastMCP
 
 
 def _err(exc: Exception) -> str:
@@ -824,25 +825,25 @@ def _call_reverse_engineer(
 ) -> dict:
     """Invoke the recon ``reverse_engineer`` MCP tool programmatically.
 
-    Registers tools on a throwaway FastMCP so the pipeline agent_fn does not
+    Registers tools on a throwaway registry so the pipeline agent_fn does not
     depend on a live server. Tests may monkeypatch this helper. ``native_hints`` is what the
     source CAD file recorded about its own features (an NX part's chudware.nx_hints/1).
     ``budget_s`` bounds the run: once it is spent, no further batch is tried.
     """
     try:
-        from services.mcp.lazy_tools import function_registry  # noqa: PLC0415
+        from services.mcp.function_registry import FunctionRegistry  # noqa: PLC0415
         from services.mcp.recon_tools import (  # noqa: PLC0415
             BATCH_BUDGET_S, NATIVE_HINTS, register_recon_tools)
 
-        mcp = function_registry("_reveng_internal")
+        mcp = FunctionRegistry()
         register_recon_tools(mcp)
-        tool = mcp._tool_manager.get_tool("reverse_engineer")
-        if tool is None or not getattr(tool, "fn", None):
+        reverse_engineer = mcp.get("reverse_engineer")
+        if reverse_engineer is None:
             return {"ok": False, "error": "reverse_engineer tool not registered"}
         token = NATIVE_HINTS.set(native_hints)
         budget = BATCH_BUDGET_S.set(budget_s)
         try:
-            raw = tool.fn(source=source, name=name, hints=hints)
+            raw = reverse_engineer(source=source, name=name, hints=hints)
         finally:
             BATCH_BUDGET_S.reset(budget)
             NATIVE_HINTS.reset(token)
@@ -1007,15 +1008,14 @@ def _autosolve_scale(session_id: str) -> dict:
     except (TypeError, ValueError):
         pass
     try:
-        from services.mcp.lazy_tools import function_registry  # noqa: PLC0415
+        from services.mcp.function_registry import FunctionRegistry  # noqa: PLC0415
         from .reveng_session_tools import (  # noqa: PLC0415
             register_reveng_session_tools,
         )
 
-        mcp = function_registry("_reveng_scale_internal")
+        mcp = FunctionRegistry()
         register_reveng_session_tools(mcp)
-        tool = mcp._tool_manager.get_tool("reveng_set_scale")
-        fn = getattr(tool, "fn", None) if tool is not None else None
+        fn = mcp.get("reveng_set_scale")
         if fn is None:
             return {"attempted": False, "reason": "reveng_set_scale not registered"}
         raw = fn(session_id=session_id, method="aruco_mat", params={})

@@ -8,7 +8,7 @@ so existing importers (services/dag, services/reveng/worker_rpc, tests) keep wor
 unchanged."""
 from __future__ import annotations
 
-from mcp.server.fastmcp import FastMCP  # noqa: F401 — register signature
+from typing import TYPE_CHECKING
 
 from .reveng_common import (  # noqa: F401 — re-export compat facade
     _DATASHEET_NODE_STAGE,
@@ -53,6 +53,9 @@ from .reveng_common import (  # noqa: F401 — re-export compat facade
 
 from .reveng_session_tools import register_reveng_session_tools  # noqa: F401
 from .reveng_build_tools import register_reveng_build_tools  # noqa: F401
+
+if TYPE_CHECKING:
+    from mcp.server.fastmcp import FastMCP
 
 
 def register_reveng_tools(mcp: FastMCP) -> None:

@@ -82,6 +82,9 @@ std::optional<BuildStop> run_watched(const std::shared_ptr<BuildWatch>& watch,
 // Stops the builds running for this document. {ok, stopped:[{doc_name, feature_id, ...}]}.
 nlohmann::json stop_builds(const std::string& doc_id);
 
+// Whether a build that was given up still runs, on shapes it shares with its document.
+bool abandoned_build_running();
+
 // The documents this thread holds locked (session.cpp).
 std::vector<std::string> held_doc_ids();
 // The documents this thread builds for: those it holds locked, and on a helper thread those

@@ -89,6 +89,41 @@ bool point_in_region(const Vec2& q, const Region& r) {
     for (auto& h : r.holes) if (point_in_polygon(q, h)) return false;
     return true;
 }
+RegionIndex::RegionIndex(const std::vector<Region>& regions) {
+    const auto boxed = [](const Path2& p) {
+        Loop l{&p, {}, {}};
+        bbox(p, l.lo, l.hi);
+        // point_in_polygon rounds where an edge crosses the point's height.
+        constexpr double kSlack = 1e-3;
+        l.lo = {l.lo.x - kSlack, l.lo.y - kSlack};
+        l.hi = {l.hi.x + kSlack, l.hi.y + kSlack};
+        return l;
+    };
+    for (const Region& r : regions) {
+        Entry& e = entries_.emplace_back();
+        e.outer = boxed(r.outer);
+        e.bands.resize(1 + r.holes.size() / 4);
+        for (const Path2& h : r.holes) {
+            e.holes.push_back(boxed(h));
+            const Loop& l = e.holes.back();
+            for (size_t b = band(e, l.lo.y); b <= band(e, l.hi.y); ++b) e.bands[b].push_back(e.holes.size() - 1);
+        }
+    }
+}
+size_t RegionIndex::band(const Entry& e, double y) {
+    const double t = (y - e.outer.lo.y) / (e.outer.hi.y - e.outer.lo.y) * static_cast<double>(e.bands.size());
+    return static_cast<size_t>(std::clamp(t, 0.0, static_cast<double>(e.bands.size() - 1)));
+}
+bool RegionIndex::Loop::contains(const Vec2& q) const {
+    return q.x >= lo.x && q.x <= hi.x && q.y >= lo.y && q.y <= hi.y && point_in_polygon(q, *path);
+}
+bool RegionIndex::contains(const Vec2& q) const {
+    return std::any_of(entries_.begin(), entries_.end(), [&](const Entry& e) {
+        if (!e.outer.contains(q)) return false;
+        const auto& near = e.bands[band(e, q.y)];
+        return std::none_of(near.begin(), near.end(), [&](size_t h) { return e.holes[h].contains(q); });
+    });
+}
 void bbox(const Path2& p, Vec2& lo, Vec2& hi) {
     lo = {1e300, 1e300};
     hi = {-1e300, -1e300};

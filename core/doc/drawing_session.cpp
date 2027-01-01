@@ -48,6 +48,7 @@
 #include "doc/assembly.h"  // compile_assembly / placed_world_shape (multi-body / asm sourcing)
 #include "doc/document.h"
 #include "doc/drawing.h"
+#include "doc/past_meshes.h"
 #include "doc/picks.h"
 #include "doc/selectors.h"
 #include "doc/session.h"  // OpError
@@ -162,6 +163,8 @@ struct DrawingSession {
     json doc;             // the aicad.drawing/1 document
     json source_doc;      // the source part tree (initial snapshot / inline fallback)
     json source_env;      // equation env for the source compile
+    std::string source_path;  // a closed source's file, for the link in the drawing's own file
+    std::string source_base;  // folder of a closed assembly's relative component paths
     long revision = 0;
     long source_revision = 0;
     long saved_revision = -1, saved_source_revision = -1;
@@ -208,7 +211,13 @@ struct DrawingSession {
 // one takes seconds on a filleted part, so a part with six drawings projected each view
 // two or three times on open.
 std::mutex g_projection_mtx;
-std::map<std::string, std::shared_ptr<const json>> g_projection_cache;
+// Packed: a view of a large assembly is a hundred megabytes as JSON, where a point alone takes a hundred bytes.
+struct PackedView {
+    std::array<std::vector<double>, 2> points;       // of the visible and the hidden lines
+    std::array<std::vector<std::uint32_t>, 2> ends;  // how many points each line has
+    std::vector<std::uint8_t> rest;                  // CBOR
+};
+std::map<std::string, std::shared_ptr<const PackedView>> g_projection_cache;
 constexpr std::size_t kProjectionCacheMax = 48;
 
 std::mutex g_mtx;
@@ -234,6 +243,9 @@ public:
     }
     DrawingLock(const DrawingLock&) = delete;
     DrawingLock& operator=(const DrawingLock&) = delete;
+
+private:
+    UnlockedShapeUse shapes_;  // the bodies of the source document
 };
 
 std::map<std::string, DrawingSession> g_drawings;
@@ -362,6 +374,16 @@ json blank_drawing(const std::string& name, const std::string& source_doc_id) {
     };
 }
 
+// Forget the projections of a source ("doc-a:") or of one state of it, apart from those of the
+// state `keep`.
+void forget_projections(const std::string& prefix, const std::string& keep = {}) {
+    std::lock_guard<std::mutex> lock(g_projection_mtx);
+    for (auto it = g_projection_cache.lower_bound(prefix);
+         it != g_projection_cache.end() && it->first.compare(0, prefix.size(), prefix) == 0;)
+        if (!keep.empty() && it->first.compare(0, keep.size(), keep) == 0) ++it;
+        else it = g_projection_cache.erase(it);
+}
+
 // ----------------------------------------------------------------- source geometry
 // Compile the source tree into its surviving solid bodies (drawing.py _source_shapes).
 // When the drawing references a LIVE source session (source_ref_id), re-pull that
@@ -384,7 +406,7 @@ std::vector<TopoDS_Shape> source_shapes(const DrawingSession& s,
     json env = s.source_env;
     long rev = s.source_revision;
     std::string ref = "inline";
-    std::string component_base;  // folder for relative component sources (live source only)
+    std::string component_base = s.source_base;  // folder for relative component sources
     if (!s.source_ref_id.empty()) {
         json live = doc_live_source(s.source_ref_id);
         if (live.is_object() && live.contains("tree")) {
@@ -392,13 +414,18 @@ std::vector<TopoDS_Shape> source_shapes(const DrawingSession& s,
             env = live.value("env", json::object());
             rev = live.value("revision", 0L);
             ref = s.source_ref_id;
+            component_base.clear();
             if (live.contains("component_source_base") &&
                 live["component_source_base"].is_string())
                 component_base = live["component_source_base"].get<std::string>();
         }
     }
-    const std::string key = ref + ":" + std::to_string(rev) + ":" +
-                            std::to_string(std::hash<std::string>{}(tree.dump() + env.dump()));
+    const std::string state = ":" + std::to_string(rev) + ":" +
+                              std::to_string(std::hash<std::string>{}(tree.dump() + env.dump()));
+    // A source that closed as the drawing last saw it: its bodies and lines still hold.
+    if (ref == "inline" && !s.source_ref_id.empty() && s.source_ref_id + state == s.shapes_key)
+        ref = s.source_ref_id;
+    const std::string key = ref + state;
     if (!components && key == s.shapes_key) return s.shapes_cache;
     std::vector<TopoDS_Shape> out;
     std::map<std::string, std::pair<int, gp_Trsf>> places;
@@ -468,6 +495,8 @@ std::vector<TopoDS_Shape> source_shapes(const DrawingSession& s,
                                 std::pair{entry[0].get<int>(), entry[1].get<int>()}, feature);
     s.shapes_key = key;
     s.shapes_cache = out;
+    // No drawing of this source asks for its older states again.
+    if (ref != "inline") forget_projections(ref + ":", key + "|");
     return out;
 }
 
@@ -617,11 +646,10 @@ const json& items(const json& object, const char* key) {
 
 // ----------------------------------------------------------------- _shift_to_position
 // Translate a cached (origin-centered) projection to a sheet position. Mirrors
-// drawing.py::_shift_to_position (cheap; no re-HLR). Operates on a copy.
-json shift_to_position(const json& proj, std::array<double, 2> pos) {
+// drawing.py::_shift_to_position (cheap; no re-HLR).
+void shift_to_position(json& out, std::array<double, 2> pos) {
     double dx = pos[0], dy = pos[1];
-    json out = proj;
-    if (dx == 0.0 && dy == 0.0) return out;
+    if (dx == 0.0 && dy == 0.0) return;
     auto shift_pls = [&](json& pls) {
         if (!pls.is_array()) return;
         for (json& pl : pls)
@@ -644,7 +672,6 @@ json shift_to_position(const json& proj, std::array<double, 2> pos) {
         out["bbox"][2] = out["bbox"][2].get<double>() + dx;
         out["bbox"][3] = out["bbox"][3].get<double>() + dy;
     }
-    return out;
 }
 
 // ----------------------------------------------------------- section cut-plane resolve
@@ -799,22 +826,71 @@ bool projection_cached(const std::string& key) {
     return g_projection_cache.count(key) > 0;
 }
 
+constexpr std::array<const char*, 2> kLineLayers = {"visible", "hidden"};
+
+PackedView pack_view(json& view) {
+    PackedView out;
+    std::array<json, 2> layers;
+    for (int k : {0, 1}) {
+        layers[k].swap(view[kLineLayers[k]]);
+        std::size_t count = 0;
+        for (const json& line : layers[k]) count += line.size();
+        out.points[k].reserve(2 * count);
+        out.ends[k].reserve(layers[k].size());
+        for (const json& line : layers[k]) {
+            out.ends[k].push_back(static_cast<std::uint32_t>(line.size()));
+            for (const json& p : line)
+                for (const json& v : p) out.points[k].push_back(v.get<double>());
+        }
+    }
+    out.rest = json::to_cbor(view);
+    out.rest.shrink_to_fit();
+    for (int k : {0, 1}) layers[k].swap(view[kLineLayers[k]]);
+    return out;
+}
+
+json unpack_view(const PackedView& packed) {
+    json view = json::from_cbor(packed.rest);
+    for (int k : {0, 1}) {
+        json::array_t lines;
+        lines.reserve(packed.ends[k].size());
+        const double* at = packed.points[k].data();
+        for (const std::uint32_t count : packed.ends[k]) {
+            json::array_t line;
+            line.reserve(count);
+            for (std::uint32_t i = 0; i < count; ++i, at += 2) {
+                json::array_t point;
+                point.reserve(2);
+                point.emplace_back(at[0]);
+                point.emplace_back(at[1]);
+                line.emplace_back(std::move(point));
+            }
+            lines.emplace_back(std::move(line));
+        }
+        view[kLineLayers[k]] = std::move(lines);
+    }
+    return view;
+}
+
 // The cached projection for `key`, else what `project` returns, kept unless it failed. A
 // section whose plane passes between the bodies reports that too, but has its lines.
 template <class Project>
-std::shared_ptr<const json> cached_projection(const std::string& key, Project project) {
+json cached_projection(const std::string& key, Project project) {
+    std::shared_ptr<const PackedView> kept;
     {
         std::lock_guard<std::mutex> lock(g_projection_mtx);
         auto hit = g_projection_cache.find(key);
-        if (hit != g_projection_cache.end()) return hit->second;
+        if (hit != g_projection_cache.end()) kept = hit->second;
     }
-    const auto proj = std::make_shared<const json>(project());
-    const json err = proj->value("error", json());
+    if (kept) return unpack_view(*kept);
+    json proj = project();
+    const json err = proj.value("error", json());
     if (err.is_null() || (err.is_string() && err.get<std::string>().empty()) ||
-        !proj->at("visible").empty()) {
+        !proj.at("visible").empty()) {
+        kept = std::make_shared<const PackedView>(pack_view(proj));
         std::lock_guard<std::mutex> lock(g_projection_mtx);
         if (g_projection_cache.size() >= kProjectionCacheMax) g_projection_cache.clear();
-        g_projection_cache[key] = proj;
+        g_projection_cache[key] = std::move(kept);
     }
     return proj;
 }
@@ -892,7 +968,7 @@ json project_one(DrawingSession& s, const json& view,
             // Every sheet read projects its sections again: cut and hide them once.
             const std::string key = s.shapes_key + "|section|" + plane.dump() +
                                     json::array({scale, pos, show_hidden}).dump();
-            proj = *cached_projection(key, [&] {
+            proj = cached_projection(key, [&] {
                 drop_old_lines(s);
                 const std::string kept = cut_key(plane);
                 if (s.cuts_cache.size() >= 8 && !s.cuts_cache.count(kept)) s.cuts_cache.clear();
@@ -929,12 +1005,12 @@ json project_one(DrawingSession& s, const json& view,
     } else {
         std::string orient = view.value("orientation", std::string("front"));
         // Project at origin then translate (mirrors the cache+_shift_to_position path).
-        const auto cached = cached_projection(projection_key(s, orient, scale, show_hidden), [&] {
+        proj = cached_projection(projection_key(s, orient, scale, show_hidden), [&] {
             find_lines(s, {orient}, src_shapes);
             return project_view(src_shapes, orient, scale, {0.0, 0.0}, show_hidden, vid,
                                 &source_topology(s), s.lines_cache[orient].get());
         });
-        proj = shift_to_position(*cached, pos);
+        shift_to_position(proj, pos);
         Vec3 d, sx, sy;
         orient_frame(orient, d, sx, sy);
         proj["sheet_axes"] = {sx, sy};
@@ -966,6 +1042,13 @@ json project_one(DrawingSession& s, const json& view,
                              : json::array();
     if (view.contains("label")) out["label"] = view["label"];
     if (view.contains("caption")) out["caption"] = view["caption"];
+    return out;
+}
+
+// The reply that carries one projected view, which an initializer list would copy.
+json view_reply(const json& view_id, long revision, json geom) {
+    json out = {{"view_id", view_id}, {"revision", revision}};
+    out["view"] = std::move(geom);
     return out;
 }
 
@@ -3269,6 +3352,8 @@ json drawing_set_source(const std::string& doc_id, const json& source_doc, const
         s.source_env = env.is_null() ? json::object() : env;
         s.doc["source"] = doc_id;
         s.source_ref_id.clear();
+        s.source_path.clear();
+        s.source_base.clear();
         s.owns_source = false;
         s.source_missing = false;
         s.source_state = "live";
@@ -3354,7 +3439,7 @@ json drawing_add_view(const std::string& doc_id, const std::string& type,
     sheet["views"].push_back(view);
     s.revision += 1;
     json geom = project_one(s, view, shapes);
-    return json{{"view_id", view["id"]}, {"revision", s.revision}, {"view", geom}};
+    return view_reply(view["id"], s.revision, std::move(geom));
 }
 
 json drawing_add_section(const std::string& doc_id, const std::string& parent_view_id,
@@ -3453,7 +3538,7 @@ json drawing_add_section(const std::string& doc_id, const std::string& parent_vi
     sheet["views"].push_back(view);
     s.revision += 1;
     json geom = project_one(s, view, shapes);
-    return json{{"view_id", view["id"]}, {"revision", s.revision}, {"view", geom}};
+    return view_reply(view["id"], s.revision, std::move(geom));
 }
 
 json drawing_add_detail(const std::string& doc_id, const std::string& parent_view_id,
@@ -3496,7 +3581,7 @@ json drawing_add_detail(const std::string& doc_id, const std::string& parent_vie
     sheet["views"].push_back(view);
     s.revision += 1;
     json geom = project_one(s, view, shapes);
-    return json{{"view_id", view["id"]}, {"revision", s.revision}, {"view", geom}};
+    return view_reply(view["id"], s.revision, std::move(geom));
 }
 
 json drawing_remove_view(const std::string& doc_id, const std::string& view_id) {
@@ -3682,7 +3767,7 @@ json drawing_set_view(const std::string& doc_id, const std::string& view_id, con
                 }
                 ann["draw"] = compile_annotation(ann, doc_units(s.doc));
             }
-    return json{{"view_id", view_id}, {"revision", s.revision}, {"view", geom}};
+    return view_reply(view_id, s.revision, std::move(geom));
 }
 
 namespace {
@@ -4226,6 +4311,11 @@ bool dirty_drawing_count(std::uint64_t& count) {
     return true;
 }
 
+bool drawings_open() {
+    std::unique_lock<std::mutex> lock(g_mtx, std::try_to_lock);
+    return !lock.owns_lock() || !g_drawings.empty();
+}
+
 void drawings_saved(const DrawingSaveRevisions& revisions) {
     DrawingLock lock;
     for (const auto& [id, revision] : revisions) {
@@ -4260,7 +4350,8 @@ void drawing_note_client_use(const std::string& doc_id) {
 }
 
 void drawings_source_closed(const std::string& source_doc_id, const json& source_doc,
-                            const json& source_env, long source_revision) {
+                            const json& source_env, long source_revision,
+                            const std::string& source_path, const std::string& source_base) {
     DrawingLock lk;
     for (auto it = g_drawings.begin(); it != g_drawings.end();) {
         auto& [id, s] = *it;
@@ -4280,11 +4371,14 @@ void drawings_source_closed(const std::string& source_doc_id, const json& source
         s.source_doc = source_doc;
         s.source_env = source_env;
         s.source_revision = source_revision;
+        s.source_path = source_path;
+        s.source_base = source_base;
         // Registration can observe the source already removed while this callback
         // is waiting for DrawingLock. Still capture and project its final tree.
         s.source_missing = false;
         // The registry no longer exposes the source. Project its final captured tree
-        // once, then freeze it as the existing stale-view path does for a missing file.
+        // once, then freeze it as the existing stale-view path does for a missing file. A
+        // drawing that already shows that state keeps its bodies and lines (source_shapes).
         try {
             s.cached_views = drawing_get_locked_unsafe(id);
         } catch (...) {
@@ -4295,8 +4389,17 @@ void drawings_source_closed(const std::string& source_doc_id, const json& source
         s.source_state = "closed";
         s.source_missing = true;
         ++s.revision;
+        // What only another projection would use. An edit works these out again.
+        s.lines_key.clear();
+        s.lines_cache.clear();
+        s.cuts_cache.clear();
+        s.topology_key.clear();
+        s.topology_cache = {};
+        s.body_edges.clear();
+        forget_projections(s.shapes_key + "|");
         ++it;
     }
+    forget_projections(source_doc_id + ":");  // an id is never given out again
 }
 
 
@@ -4359,6 +4462,26 @@ json register_restored_drawing(const json& drawing_doc, const std::string& sourc
     return response;
 }
 
+// A drawing file's link to its model, portable across machines and OSes
+// (contracts/doc_ops.md §45). A model without a file has none.
+static json drawing_source_ref(const std::string& schema, const std::string& source_path,
+                               const std::string& drawing_path) {
+    json source_ref = {{"kind", "embedded"}, {"source_doc_schema", schema}};
+    if (source_path.empty()) return source_ref;
+    namespace fs = std::filesystem;
+    const auto model = chudware::platform::onDiskSpelling(
+        fs::absolute(fs::u8path(source_path)).lexically_normal());
+    const auto folder = chudware::platform::onDiskSpelling(
+        fs::absolute(fs::u8path(drawing_path)).parent_path().lexically_normal());
+    source_ref["step_plus_rel_path"] = chudware::util::portableRef(model, folder);
+    const auto root = chudware::util::findProjectRoot(folder);
+    if (const auto in_project = chudware::util::projectRef(model, root); !in_project.empty()) {
+        source_ref["project_path"] = in_project;
+        source_ref["project_root"] = chudware::util::projectClimb(folder, root);
+    }
+    return source_ref;
+}
+
 json drawing_save_standalone(const std::string& drawing_id, const std::string& path) {
     if (path.empty())
         throw OpError("io_error", "drawing_save_standalone: path is required",
@@ -4373,7 +4496,7 @@ json drawing_save_standalone(const std::string& drawing_id, const std::string& p
         DrawingSession& s = require_session(drawing_id);
         std::map<std::string, std::string> extra = s.standalone_extra;
         json source, source_env, source_ref;
-        bool staged_source = false;
+        bool staged_ref = false, staged_source = false;
         bool archive_written = false;
 
         if (!s.source_missing) {
@@ -4391,35 +4514,26 @@ json drawing_save_standalone(const std::string& drawing_id, const std::string& p
                               "drawing_save_standalone: drawing has no serializable part/assembly source",
                               {{"drawing_id", drawing_id}, {"source_schema", schema}});
 
-            source_ref = {{"kind", "embedded"}, {"source_doc_schema", schema}};
-            if (live.is_object() && live.contains("path") && live["path"].is_string()) {
-                const std::string source_path = live["path"].get<std::string>();
-                if (!source_path.empty()) {
-                    // Portable across machines and OSes (contracts/doc_ops.md §45).
-                    namespace fs = std::filesystem;
-                    const auto model = chudware::platform::onDiskSpelling(
-                        fs::absolute(fs::u8path(source_path)).lexically_normal());
-                    const auto folder = chudware::platform::onDiskSpelling(
-                        fs::absolute(fs::u8path(path)).parent_path().lexically_normal());
-                    source_ref["step_plus_rel_path"] = chudware::util::portableRef(model, folder);
-                    const auto root = chudware::util::findProjectRoot(folder);
-                    if (const auto in_project = chudware::util::projectRef(model, root);
-                        !in_project.empty()) {
-                        source_ref["project_path"] = in_project;
-                        source_ref["project_root"] = chudware::util::projectClimb(folder, root);
-                    }
-                }
-            }
+            source_ref = drawing_source_ref(
+                schema, live.is_object() && live.contains("path") && live["path"].is_string()
+                            ? live["path"].get<std::string>() : std::string(), path);
             source_env = live.is_object() ? live.value("env", json::object()) : s.source_env;
             extra["source/document.json"] = editable_document_json(source);
             // Stage the captured tree for projection. Restore the prior drawing
             // state if serialization or the archive write fails.
-            s.doc.at("source").swap(source_ref);
             s.source_doc.swap(source);
             s.source_env.swap(source_env);
             staged_source = true;
         } else {
             extra.erase("source/document.json");
+            // First saved after its model closed: without the link it could never find it again.
+            if (!s.source_path.empty())
+                source_ref = drawing_source_ref(s.source_doc.value("schema", std::string()),
+                                                s.source_path, path);
+        }
+        if (!source_ref.is_null()) {
+            s.doc.at("source").swap(source_ref);
+            staged_ref = true;
         }
 
         try {
@@ -4437,8 +4551,8 @@ json drawing_save_standalone(const std::string& drawing_id, const std::string& p
                         {"path", written}, {"source_state", s.source_state},
                         {"saved_revision", s.saved_revision}};
         } catch (...) {
+            if (staged_ref && !archive_written) s.doc.at("source").swap(source_ref);
             if (staged_source && !archive_written) {
-                s.doc.at("source").swap(source_ref);
                 s.source_doc.swap(source);
                 s.source_env.swap(source_env);
             }
@@ -6262,7 +6376,14 @@ bool drawing_close(const std::string& doc_id) {
         auto it = g_drawings.find(doc_id);
         if (it == g_drawings.end()) return false;
         if (it->second.owns_source) owned_source = it->second.source_ref_id;
+        // An open source keeps its projections for its other drawings, and forgets them itself.
+        const bool source_open = !it->second.source_ref_id.empty() && !it->second.source_missing;
+        const std::string state = it->second.shapes_key;
         g_drawings.erase(it);
+        if (!source_open && !state.empty() &&
+            std::none_of(g_drawings.begin(), g_drawings.end(),
+                         [&](const auto& d) { return d.second.shapes_key == state; }))
+            forget_projections(state + "|");
         doc_dep_unregister(doc_id, "drawing");
     }
     if (!owned_source.empty()) {

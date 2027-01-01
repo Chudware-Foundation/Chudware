@@ -25,6 +25,7 @@
 #include <TopoDS_Vertex.hxx>
 #include <TopoDS_Wire.hxx>
 
+#include "doc/past_meshes.h"
 #include "doc/session.h"
 #include "geom/booleans.h"
 #include "materials/materials.h"
@@ -91,6 +92,7 @@ json to_json(const std::vector<Pt>& loop, double dx, double dy) {
 }  // namespace
 
 static json sheet_flat(const std::string& doc_id, const json& params) {
+    const doc::UnlockedShapeUse reading;
     TopoDS_Shape flat;
     json meta;
     json snap;

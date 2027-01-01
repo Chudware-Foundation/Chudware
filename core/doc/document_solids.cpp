@@ -896,7 +896,8 @@ void DocumentCompiler::build_primitive(const json& feat, const std::string& id, 
     st.ok = true;
 }
 
-void DocumentCompiler::build_import(const json& feat, const std::string& id, FeatureStatus& st) {
+void DocumentCompiler::build_import(const json& feat, const json& raw, const std::string& id,
+                                    FeatureStatus& st) {
     // Import a neutral B-rep file as frozen body/bodies (engine/doc/features/
     // import_feature.py). PREFER geometry BAKED into the feature itself
     // (`embedded_brep`, written by doc_import_file): that makes a saved .step+
@@ -916,7 +917,16 @@ void DocumentCompiler::build_import(const json& feat, const std::string& id, Fea
     const std::string source_reference = str_field(feat, "source_path", "");
     if (native_policy::rooted() && !source_reference.empty())
         native_policy::resolve_reference(source_reference);
-    const std::string embedded = str_field(feat, "embedded_brep", "");
+    // Read where the document keeps it: many megabytes for an imported mesh.
+    const auto params = raw.find("params");
+    const bool nested = params != raw.end() && params->is_object() && params->contains("embedded_brep");
+    const json& holder = nested ? *params : raw;
+    const auto stored = holder.find("embedded_brep");
+    if (stored != holder.end() && !stored->is_string())
+        throw std::runtime_error("field 'embedded_brep' must be a string");
+    static const std::string none;
+    const std::string& embedded =
+        stored != holder.end() ? stored->get_ref<const std::string&>() : none;
     std::string embedded_error;
     if (!embedded.empty()) {
         src_desc = "embedded geometry";

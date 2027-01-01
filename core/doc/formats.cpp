@@ -85,10 +85,12 @@
 #include <limits>
 #include <cctype>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <chrono>
 #include <fstream>
 #include <sstream>
+#include <streambuf>
 #include <unordered_set>
 #include <random>
 
@@ -5580,9 +5582,55 @@ namespace {
 
 const char* kB64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-std::string b64_encode(const std::string& in) {
-    std::string out;
-    out.reserve(((in.size() + 2) / 3) * 4);
+// Keeps what is written to it in pieces: a string stream doubles its buffer as it grows, and
+// hands it out as another copy.
+class PiecewiseText : public std::streambuf {
+public:
+    static constexpr std::size_t kPiece = 3 << 18;  // whole groups of three bytes for base64
+    std::deque<std::string> pieces;
+
+protected:
+    std::streamsize xsputn(const char* text, std::streamsize size) override {
+        for (std::streamsize done = 0; done < size;) {
+            if (pieces.empty() || pieces.back().size() == kPiece) {
+                pieces.emplace_back();
+                pieces.back().reserve(kPiece);
+            }
+            const auto part = std::min<std::streamsize>(
+                size - done, static_cast<std::streamsize>(kPiece - pieces.back().size()));
+            pieces.back().append(text + done, static_cast<std::size_t>(part));
+            done += part;
+        }
+        return size;
+    }
+    int_type overflow(int_type c) override {
+        if (traits_type::eq_int_type(c, traits_type::eof())) return traits_type::not_eof(c);
+        const char one = traits_type::to_char_type(c);
+        xsputn(&one, 1);
+        return c;
+    }
+};
+
+// Reads a string in place, which a string stream would copy.
+class TextInPlace : public std::streambuf {
+public:
+    explicit TextInPlace(std::string& text) { setg(&text[0], &text[0], &text[0] + text.size()); }
+
+protected:
+    pos_type seekoff(off_type off, std::ios_base::seekdir from, std::ios_base::openmode) override {
+        const off_type base = from == std::ios_base::beg   ? 0
+                              : from == std::ios_base::cur ? gptr() - eback()
+                                                           : egptr() - eback();
+        if (base + off < 0 || base + off > egptr() - eback()) return pos_type(off_type(-1));
+        setg(eback(), eback() + base + off, egptr());
+        return pos_type(base + off);
+    }
+    pos_type seekpos(pos_type at, std::ios_base::openmode which) override {
+        return seekoff(off_type(at), std::ios_base::beg, which);
+    }
+};
+
+void b64_encode(const std::string& in, std::string& out) {
     std::size_t i = 0;
     for (; i + 2 < in.size(); i += 3) {
         unsigned n = (static_cast<unsigned char>(in[i]) << 16) |
@@ -5601,7 +5649,6 @@ std::string b64_encode(const std::string& in) {
         out += (i + 1 < in.size()) ? kB64[(n >> 6) & 63] : '=';
         out += '=';
     }
-    return out;
 }
 
 std::string b64_decode(const std::string& in) {
@@ -5635,15 +5682,20 @@ std::string b64_decode(const std::string& in) {
 
 std::string shape_to_brep_b64(const TopoDS_Shape& shape) {
     if (shape.IsNull()) return std::string();
-    std::ostringstream oss;
+    PiecewiseText text;
+    std::ostream out(&text);
     // Explicit flags, because the 2-argument alias writes triangulation but NOT normals
     // (theWithNormals defaults to FALSE) — and the triangulation is what carries the
     // SolidWorks per-vertex normals that make an imported part shade smoothly. Without
     // normals here the smoothing survived the import but not a .step+ save/reopen, since
     // the embedded blob is what document.cpp rebuilds the import feature from.
-    BRepTools::Write(shape, oss, /*theWithTriangles=*/Standard_True,
+    BRepTools::Write(shape, out, /*theWithTriangles=*/Standard_True,
                      /*theWithNormals=*/Standard_True, TopTools_FormatVersion_CURRENT);
-    std::string blob = b64_encode(oss.str());
+    std::size_t size = 0;
+    for (const std::string& piece : text.pieces) size += piece.size();
+    std::string blob;
+    blob.reserve((size + 2) / 3 * 4);
+    for (; !text.pieces.empty(); text.pieces.pop_front()) b64_encode(text.pieces.front(), blob);
     trust_embedded_geometry(cache_member_sha256(blob));
     return blob;
 }
@@ -5656,11 +5708,13 @@ TopoDS_Shape brep_b64_to_shape(const std::string& b64, std::string* why) {
         if (why) *why = std::move(reason);
         return shape;
     }
-    std::istringstream iss(b64_decode(b64));
+    std::string text = b64_decode(b64);
+    TextInPlace buffer(text);
+    std::istream in(&buffer);
     TopoDS_Shape shape;
     BRep_Builder builder;
     try {
-        BRepTools::Read(shape, iss, builder);
+        BRepTools::Read(shape, in, builder);
     } catch (...) {
         return TopoDS_Shape();
     }

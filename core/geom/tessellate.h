@@ -7,11 +7,16 @@
 // is the round-trip consumer.
 #pragma once
 
+#include <cstddef>
 #include <functional>
+#include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "geom/aicm.h"
 
+class TopoDS_Face;
 class TopoDS_Shape;
 class gp_Trsf;
 
@@ -69,6 +74,29 @@ DisplayQuality default_display_quality();
 // This affects display triangulation only, never the underlying B-rep.
 DisplayDeflections mesh_body(const TopoDS_Shape& shape, double lin_deflection = 0.0,
                               double ang_deflection = 0.35);
+
+// How to make a large flat face's display mesh again, to the last bit, once it was taken off the
+// face to save memory. Its edges keep their nodes on the faces next to it, and the triangles are
+// an eighth of the mesh; without those it takes a few times longer.
+class FlatMesh {
+public:
+    // What the mesh of such a face takes, about. 0 for any other face or mesh.
+    static std::size_t bytes(const TopoDS_Face& face);
+    // Nothing when the face's mesh could not be made again exactly.
+    static std::optional<FlatMesh> describe(const TopoDS_Face& face);
+    // Whether the mesh described is on the face.
+    bool on() const;
+    void take_off();
+    // Faces that were meshed again in the meantime are left as they are.
+    static void put_back(const std::vector<FlatMesh*>& meshes);
+    // The triangles kept of a mesh that is off.
+    std::size_t triangle_bytes() const;
+    void drop_triangles();
+
+private:
+    struct Recipe;
+    std::shared_ptr<const Recipe> recipe_;
+};
 
 // Tessellate one OCCT shape into an AICM body.
 //   lin_deflection / ang_deflection : BRepMesh tolerances (mm, radians).

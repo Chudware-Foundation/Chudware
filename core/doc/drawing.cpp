@@ -783,12 +783,9 @@ void draw_lines(const ViewLines& lines, double scale, std::array<double, 2> posi
         for (std::size_t i = 0; i < pieces.size(); ++i) {
             const HlrPiece& p = pieces[i];
             const json& src = lines.src[static_cast<std::size_t>(p.ie)];
-            const auto& raw = points[i];
-            if (raw.size() >= 2) {
-                std::vector<std::array<double, 2>> pl;
-                pl.reserve(raw.size());
-                for (const auto& q : raw)
-                    pl.push_back({q[0] * scale + position[0], q[1] * scale + position[1]});
+            auto& pl = points[i];
+            if (pl.size() >= 2) {
+                for (auto& q : pl) q = {q[0] * scale + position[0], q[1] * scale + position[1]};
                 pls.push_back(std::move(pl));
                 srcs.push_back(src);
             }
@@ -870,12 +867,17 @@ void expand_bbox_with_arcs(json& bbox, const json& arcs) {
     if (any) bbox = json::array({minx, miny, maxx, maxy});
 }
 
-json polylines_to_json(const std::vector<std::vector<std::array<double, 2>>>& pls) {
+// Takes the lines and lets each one go once it is written: the JSON is six times as large, and
+// the lines of an assembly run to tens of megabytes.
+json polylines_to_json(std::vector<std::vector<std::array<double, 2>>> pls) {
     json arr = json::array();
-    for (const auto& pl : pls) {
+    arr.get_ref<json::array_t&>().reserve(pls.size());
+    for (auto& pl : pls) {
         json j = json::array();
+        j.get_ref<json::array_t&>().reserve(pl.size());
         for (const auto& p : pl) j.push_back(json::array({p[0], p[1]}));
         arr.push_back(std::move(j));
+        pl = {};
     }
     return arr;
 }
@@ -1019,17 +1021,16 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
                               visible, hidden);
         pad_sources(layers);
 
-        base["visible"] = polylines_to_json(visible);
-        base["hidden"] = polylines_to_json(hidden);
-        base["visible_src"] = layers.visible_src;
-        base["hidden_src"] = layers.hidden_src;
-        const json& arcs = layers.arcs;
-        base["arcs"] = arcs;
         json bbox = bbox_of(visible, hidden);
         // Use the exact arc extents (not the tessellated polyline points) so round-face
         // dimensions come out clean — e.g. a cylinder height reads 80, not 79.90 (D6).
-        expand_bbox_with_arcs(bbox, arcs);
-        base["bbox"] = bbox;
+        expand_bbox_with_arcs(bbox, layers.arcs);
+        base["bbox"] = std::move(bbox);
+        base["visible"] = polylines_to_json(std::move(visible));
+        base["hidden"] = polylines_to_json(std::move(hidden));
+        base["visible_src"] = std::move(layers.visible_src);
+        base["hidden_src"] = std::move(layers.hidden_src);
+        base["arcs"] = std::move(layers.arcs);
     } catch (const std::exception& exc) {
         base["error"] = std::string("exception: ") + exc.what();
     } catch (...) {
@@ -1525,11 +1526,11 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
             }
         }
 
-        base["visible"] = polylines_to_json(visible);
-        base["hidden"] = polylines_to_json(hidden);
-        base["visible_src"] = layers.visible_src;
-        base["hidden_src"] = layers.hidden_src;
-        base["arcs"] = layers.arcs;
+        base["visible"] = polylines_to_json(std::move(visible));
+        base["hidden"] = polylines_to_json(std::move(hidden));
+        base["visible_src"] = std::move(layers.visible_src);
+        base["hidden_src"] = std::move(layers.hidden_src);
+        base["arcs"] = std::move(layers.arcs);
         base["section_faces"] = polylines_to_json(section_faces);
         base["section_bodies"] = section_bodies;
         base["bbox"] = bbox;
