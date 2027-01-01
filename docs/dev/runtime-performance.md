@@ -2604,6 +2604,30 @@ Best time in seconds on a 22-thread Windows laptop, three alternating rounds of 
 
 82 exports had the same files and replies both ways, and 83 imports stored byte-identical geometry.
 
+### IGES and flat patterns of parts with many holes
+
+An IGES export reads its file back, repairs the part and checks it twice. Developing the flat pattern
+of a sheet metal part ends with the same check. Both asked `BRepCheck_Analyzer`, which compares every
+two loops of a face, only for a yes or no. They now ask `geom::brep_valid`, which checks a face with
+many holes in parts and leaves the last word on a "no" to the kernel. The repair now uses
+`RememberedReplacements`, as for STEP.
+
+Seconds elapsed on a 12-thread Linux laptop busy with other work:
+
+| | 400 holes | 1,024 holes | 1,600 holes |
+| --- | ---: | ---: | ---: |
+| IGES export, before | 2.9 | 16.5 | 41 |
+| after | 0.8 | 3.1 | 6.7 |
+| `cam_sheet_metal`, before | 0.9 | 4.1 | 6.7 |
+| after | 0.7 | 1.6 | 2.9 |
+
+The peak of the export at 1,600 holes is 60 MB above the start instead of 98.
+
+`geom::brep_valid` and the full check agreed on 9,700 shapes, 7,000 of them not valid: faces and loops
+left out, doubled, reversed or moved, corners and edges shifted, and all of that after a round trip
+through IGES. 429 IGES exports and imports of generated parts, real models and damaged files gave the
+same files, bodies and errors as before.
+
 ### SAT files with many solids
 
 Every SAT export is read back too, and the reader healed and checked the bodies one after another.

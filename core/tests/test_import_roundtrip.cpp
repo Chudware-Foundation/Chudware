@@ -37,9 +37,12 @@
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepBuilderAPI_Sewing.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepTools.hxx>
+#include <BRepTools_ReShape.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <TopoDS_Solid.hxx>
 #include <TopoDS_Wire.hxx>
@@ -55,12 +58,15 @@
 #include <BRep_Tool.hxx>
 #include <DESTEP_Parameters.hxx>
 #include <GProp_GProps.hxx>
+#include <IGESControl_Reader.hxx>
 #include <IGESControl_Writer.hxx>
 #include <Poly_Triangulation.hxx>
 #include <STEPCAFControl_Writer.hxx>
 #include <STEPControl_Reader.hxx>
 #include <STEPControl_Writer.hxx>
 #include <ShapeProcess.hxx>
+#include <ShapeFix_Shape.hxx>
+#include <ShapeFix_Solid.hxx>
 #include <TDataStd_Name.hxx>
 #include <TDocStd_Document.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
@@ -1180,6 +1186,71 @@ TEST_CASE("every solid of a large IGES file comes back valid and in order") {
         GProp_GProps props;
         BRepGProp::VolumeProperties(bodies[i].second, props);
         CHECK(props.Mass() == doctest::Approx(5.0 * (10.0 * (12.0 + i) - 4.0 * M_PI)).epsilon(1e-6));
+    }
+    fs::remove(path);
+}
+
+TEST_CASE("an IGES file of a plate with very many holes is read like the kernel's, and quicker") {
+    const fs::path path = tmp("many_holes.iges");
+    const auto spoiled = [](const TopoDS_Shape& plate) {
+        // One more loop inside the second hole of both flat faces.
+        BRepTools_ReShape change;
+        for (TopExp_Explorer ex(plate, TopAbs_FACE); ex.More(); ex.Next()) {
+            if (ex.Current().NbChildren() < 100) continue;
+            const TopoDS_Face face = TopoDS::Face(ex.Current().Oriented(TopAbs_FORWARD));
+            TopoDS_Iterator loop(face);
+            loop.Next();
+            gp_Trsf shrink;
+            shrink.SetScale(BRepAdaptor_Curve(TopoDS::Edge(
+                TopExp_Explorer(loop.Value(), TopAbs_EDGE).Current())).Circle().Location(), 0.5);
+            TopoDS_Shape changed = face.EmptyCopied();
+            BRep_Builder builder;
+            for (TopoDS_Iterator it(face); it.More(); it.Next()) builder.Add(changed, it.Value());
+            builder.Add(changed, BRepBuilderAPI_Transform(loop.Value(), shrink, true).Shape());
+            change.Replace(face, changed);
+        }
+        return change.Apply(plate);
+    };
+    const TopoDS_Shape good = drilled_plate(24);
+    for (const bool sound : {true, false}) {
+        CAPTURE(sound);
+        IGESControl_Writer writer("MM", 1);
+        REQUIRE(writer.AddShape(sound ? good : spoiled(good)));
+        writer.ComputeModel();
+        REQUIRE(writer.Write(path.string().c_str()));
+        const auto bodies = chudware::doc::import_bodies(path.string(), "iges");
+        std::clock_t start = std::clock();
+        IGESControl_Reader reader;
+        REQUIRE(reader.ReadFile(path.string().c_str()) == IFSelect_RetDone);
+        reader.TransferRoots();
+        BRepBuilderAPI_Sewing sewing(0.01);
+        sewing.Add(reader.OneShape());
+        sewing.Perform();
+        ShapeFix_Shape fix(sewing.SewedShape());
+        fix.Perform();
+        TopExp_Explorer shell(fix.Shape(), TopAbs_SHELL);
+        REQUIRE(shell.More());
+        const TopoDS_Shape solid = ShapeFix_Solid().SolidFromShell(TopoDS::Shell(shell.Current()));
+        const bool valid = BRepCheck_Analyzer(solid).IsValid();
+        const double kernel = double(std::clock() - start) / CLOCKS_PER_SEC;
+        CHECK(valid == sound);
+        REQUIRE(bodies.size() == 1);
+        // A solid that is not valid stays the shell that it was read as.
+        CHECK(TopExp_Explorer(bodies[0].second, TopAbs_SOLID).More() == valid);
+        if (!sound) continue;
+        CHECK(BRepCheck_Analyzer(bodies[0].second).IsValid());
+        GProp_GProps ours_volume, volume;
+        BRepGProp::VolumeProperties(bodies[0].second, ours_volume);
+        BRepGProp::VolumeProperties(good, volume);
+        CHECK(ours_volume.Mass() == doctest::Approx(volume.Mass()).epsilon(1e-9));
+        // An export reads its file back, repairs it and checks it twice.
+        start = std::clock();
+        chudware::doc::export_bodies({good}, path.string(), "iges");
+        const double ours = double(std::clock() - start) / CLOCKS_PER_SEC;
+        MESSAGE("processor time " << ours << " s, reading it once with the kernel " << kernel << " s");
+#ifndef _WIN32  // std::clock is wall time there
+        CHECK(ours < 0.8 * kernel);
+#endif
     }
     fs::remove(path);
 }

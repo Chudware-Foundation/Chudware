@@ -354,7 +354,7 @@ bool iges_reread_has_closed_solid(const TopoDS_Shape& shape) {
     bool any = false;
     for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) {
         const TopoDS_Shape solid = ex.Current();
-        if (!BRepCheck_Analyzer(solid).IsValid()) continue;
+        if (!::geom::brep_valid(solid)) continue;
         GProp_GProps props;
         BRepGProp::VolumeProperties(solid, props);
         if (std::abs(props.Mass()) > 1e-9) { any = true; break; }
@@ -5088,38 +5088,6 @@ bool add_own_parts(const TopoDS_Shape& shape, std::unordered_set<const TopoDS_TS
     return true;
 }
 
-// ShapeFix_Shape on `shape`. The kernel repairs the shells and solids of a compound one after
-// another; here they are repaired at the same time when they have nothing in common.
-TopoDS_Shape repaired_parts(const TopoDS_Shape& shape) {
-    std::vector<TopoDS_Shape> parts;
-    std::unordered_set<const TopoDS_TShape*> seen;
-    bool separate = shape.ShapeType() == TopAbs_COMPOUND && shape.Location().IsIdentity() &&
-                    shape.Orientation() == TopAbs_FORWARD && !chudware::pool::in_forked_child();
-    for (TopoDS_Iterator it(shape); separate && it.More(); it.Next()) {
-        const TopoDS_Shape& part = it.Value();
-        // The kernel skips a step for a shape of one face, so such a part stays with the others.
-        TopExp_Explorer face(part, TopAbs_FACE);
-        if (face.More()) face.Next();
-        separate = (part.ShapeType() == TopAbs_SHELL || part.ShapeType() == TopAbs_SOLID) &&
-                   face.More() && add_own_parts(part, seen);
-        parts.push_back(part);
-    }
-    const auto repair = [](const TopoDS_Shape& part) {
-        ShapeFix_Shape fix(part);
-        fix.Perform();
-        return fix.Shape();
-    };
-    if (!separate || parts.size() < 2) return repair(shape);
-    chudware::pool::shared().parallel_for(static_cast<int>(parts.size()),
-                                          [&](int i) { parts[i] = repair(parts[i]); });
-    TopoDS_Compound out;
-    BRep_Builder builder;
-    builder.MakeCompound(out);
-    for (const TopoDS_Shape& part : parts)
-        if (!part.IsNull()) builder.Add(out, part);
-    return out;
-}
-
 // The kernel's list of the parts a repair replaces. The repair of a face asks it once per wire for
 // the face with those parts replaced, which walks every wire of the face again, so a board with
 // thousands of holes took the square of their number. Here a face in which nothing is replaced is
@@ -5159,6 +5127,42 @@ private:
     TopAbs_ShapeEnum until_ = TopAbs_SHAPE;
     int wires_ = 0;
 };
+
+// ShapeFix_Shape on `shape`. The kernel repairs the shells and solids of a compound one after
+// another; here they are repaired at the same time when they have nothing in common.
+TopoDS_Shape repaired_parts(const TopoDS_Shape& shape) {
+    std::vector<TopoDS_Shape> parts;
+    std::unordered_set<const TopoDS_TShape*> seen;
+    bool separate = shape.ShapeType() == TopAbs_COMPOUND && shape.Location().IsIdentity() &&
+                    shape.Orientation() == TopAbs_FORWARD && !chudware::pool::in_forked_child();
+    for (TopoDS_Iterator it(shape); separate && it.More(); it.Next()) {
+        const TopoDS_Shape& part = it.Value();
+        // The kernel skips a step for a shape of one face, so such a part stays with the others.
+        TopExp_Explorer face(part, TopAbs_FACE);
+        if (face.More()) face.Next();
+        separate = (part.ShapeType() == TopAbs_SHELL || part.ShapeType() == TopAbs_SOLID) &&
+                   face.More() && add_own_parts(part, seen);
+        parts.push_back(part);
+    }
+    const auto repair = [](const TopoDS_Shape& part) {
+        ShapeFix_Shape fix;
+        Handle(ShapeBuild_ReShape) replaced = new RememberedReplacements;
+        replaced->ModeConsiderLocation() = true;  // as ShapeFix_Shape(part) sets it
+        fix.SetContext(replaced);
+        fix.Init(part);
+        fix.Perform();
+        return fix.Shape();
+    };
+    if (!separate || parts.size() < 2) return repair(shape);
+    chudware::pool::shared().parallel_for(static_cast<int>(parts.size()),
+                                          [&](int i) { parts[i] = repair(parts[i]); });
+    TopoDS_Compound out;
+    BRep_Builder builder;
+    builder.MakeCompound(out);
+    for (const TopoDS_Shape& part : parts)
+        if (!part.IsNull()) builder.Add(out, part);
+    return out;
+}
 
 // The repair the kernel's STEP reader makes (its "FixShape" step with the reader's defaults) on a
 // solid with very many wires in one face. As there, a solid whose repair fails is given back.
@@ -5379,7 +5383,7 @@ std::vector<std::pair<std::string, TopoDS_Shape>> read_kernel_bodies(
                 ShapeFix_Solid sfix;
                 const TopoDS_Shape solid = sfix.SolidFromShell(shells[i]);
                 if (!solid.IsNull() && solid.ShapeType() == TopAbs_SOLID &&
-                    BRepCheck_Analyzer(solid).IsValid())
+                    ::geom::brep_valid(solid))
                     recovered[i] = solid;
             } catch (const Standard_Failure&) {
                 // Preserve the original shell if promotion cannot recover a solid.

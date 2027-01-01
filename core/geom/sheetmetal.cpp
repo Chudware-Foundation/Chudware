@@ -1057,7 +1057,7 @@ FlatPattern sm_flat_pattern(const TopoDS_Shape& body, const TopoDS_Shape& base,
     flat = unify_same_domain(flat);
     int solids = 0;
     for (TopExp_Explorer sx(flat, TopAbs_SOLID); sx.More(); sx.Next()) ++solids;
-    if (solids != 1 || !BRepCheck_Analyzer(flat).IsValid())
+    if (solids != 1 || !brep_valid(flat))
         return fail("developed blank is not one valid connected solid");
     fp.solid = flat;
     return fp;
