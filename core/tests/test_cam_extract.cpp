@@ -52,10 +52,11 @@ TopoDS_Shape roundUprights(const TopoDS_Shape& s, double r) {
     }
     return f.Shape();
 }
-json extract(const TopoDS_Shape& s, const char* kind) {
+json extract(const TopoDS_Shape& s, const char* kind, double deflection = 0.1) {
     const auto path = std::filesystem::temp_directory_path() / "chudware_test_cam_extract.brep";
     REQUIRE(BRepTools::Write(s, path.string().c_str()));
-    json r = chudware::cam::cam_extract({{"path", path.string()}, {"kind", kind}});
+    json r = chudware::cam::cam_extract({{"path", path.string()}, {"kind", kind},
+                                            {"deflection", deflection}});
     std::filesystem::remove(path);
     INFO(r.dump().substr(0, 400));
     REQUIRE_FALSE(r.contains("error"));
@@ -200,6 +201,84 @@ TEST_CASE("cam extract: islands stay, steps and closed cavities are not pockets"
     CHECK(pockets[1]["z"].get<double>() == doctest::Approx(5));
     REQUIRE(pockets[1]["holes"].size() == 1);
     CHECK(extent(pockets[1]["holes"][0], 0) == doctest::Approx(12).epsilon(1e-2));
+}
+
+TEST_CASE("cam extract: every pocket is found, at any deflection") {
+    const auto cut = [](TopoDS_Shape& s, const TopoDS_Shape& tool) { s = BRepAlgoAPI_Cut(s, tool).Shape(); };
+    const auto join = [](TopoDS_Shape& s, const TopoDS_Shape& tool) { s = BRepAlgoAPI_Fuse(s, tool).Shape(); };
+    TopoDS_Shape s = box(-100, -60, 0, 100, 60, 20);
+    cut(s, box(-90, 30, 12, -60, 50, 30));                          // sharp corners
+    cut(s, roundUprights(box(-50, 30, 12, -20, 50, 30), 2));        // rounded corners
+    cut(s, cyl(0, 40, 12, 10, 20));                                 // round
+    cut(s, cyl(20, 40, 12, 1, 20));                                 // a small blind hole
+    cut(s, roundUprights(box(30, 38, 12, 60, 42, 30), 1.999));      // a slot
+    cut(s, cyl(80, 40, 10, 12, 20));                                // a narrow ring around a post
+    join(s, cyl(80, 40, 5, 11, 15));
+    cut(s, roundUprights(box(-90, -10, 14, -50, 15, 30), 3));       // a pocket within a pocket
+    cut(s, cyl(-70, 2, 9, 6, 20));
+    cut(s, roundUprights(box(-40, -10, 12, -10, 15, 30), 2));       // a hole through the floor
+    cut(s, cyl(-25, 2, -5, 5, 30));
+    join(s, cyl(20, 0, 15, 8, 9));                                  // a boss on the top is no pocket,
+    cut(s, cyl(45, 0, -5, 6, 40));                                  // nor is a through hole,
+    cut(s, box(-110, -40, 12, 110, -30, 30));                       // a channel open at both ends,
+    cut(s, box(60, -10, 8, 90, 10, 12));                            // or a floor partly under a roof
+    cut(s, box(68, -10, 11, 82, 10, 30));
+    // Two bodies that only stand on the plate: a ring closes off a pocket, a block does not.
+    const TopoDS_Shape ring = BRepAlgoAPI_Cut(cyl(-50, -50, 20, 8, 6), cyl(-50, -50, 19, 5, 8)).Shape();
+    BRep_Builder b;
+    TopoDS_Compound all;
+    b.MakeCompound(all);
+    for (const TopoDS_Shape& body : {s, ring, box(0, -55, 20, 10, -45, 24)}) b.Add(all, body);
+
+    const double pi = std::acos(-1.0);
+    struct Pocket { double z, x, y, outer, islands, around; };
+    const std::vector<Pocket> want = {
+        {12, -75, 40, 600, 0, 100},
+        {12, -35, 40, 600 - (4 - pi) * 4, 0, 100 - (8 - 2 * pi) * 2},
+        {12, 0, 40, pi * 100, 0, 20 * pi},
+        {12, 20, 40, pi, 0, 2 * pi},
+        {12, 45, 40, 120 - (4 - pi) * 1.999 * 1.999, 0, 68 - (8 - 2 * pi) * 1.999},
+        {10, 80, 40, pi * 144, pi * 121, 46 * pi},
+        {14, -70, 2.5, 1000 - (4 - pi) * 9, 0, 130 - (8 - 2 * pi) * 3},
+        {9, -70, 2, pi * 36, 0, 12 * pi},
+        {12, -25, 2.5, 750 - (4 - pi) * 4, 0, 110 - (8 - 2 * pi) * 2},
+        {20, -50, -50, pi * 25, 0, 10 * pi},
+    };
+    const auto area = [](const json& loop) {
+        double a = 0;
+        for (size_t i = 0, j = loop.size() - 1; i < loop.size(); j = i++)
+            a += 0.5 * (loop[j][0].get<double>() * loop[i][1].get<double>() -
+                        loop[i][0].get<double>() * loop[j][1].get<double>());
+        return std::fabs(a);
+    };
+    const auto middle = [](const json& loop, int axis) {
+        double lo = 1e30, hi = -1e30;
+        for (auto& p : loop) { lo = std::min(lo, p[axis].get<double>()); hi = std::max(hi, p[axis].get<double>()); }
+        return 0.5 * (lo + hi);
+    };
+    for (const double deflection : {0.005, 0.02, 0.1, 0.5, 1.0, 5.0}) {
+        CAPTURE(deflection);
+        const json got = extract(all, "pockets", deflection)["pockets"];
+        CHECK(got.size() == want.size());
+        for (const Pocket& w : want) {
+            CAPTURE(w.x);
+            CAPTURE(w.z);
+            int matches = 0;
+            for (const json& p : got) {
+                if (std::fabs(p["z"].get<double>() - w.z) > 1e-6 ||
+                    std::hypot(middle(p["outer"], 0) - w.x, middle(p["outer"], 1) - w.y) > 1.0 + deflection)
+                    continue;
+                ++matches;
+                double islands = 0;
+                for (const json& h : p["holes"]) islands += area(h);
+                CHECK(p["holes"].size() == (w.islands > 0 ? 1 : 0));
+                // An outline of chords may cut each corner by the deflection, but no more.
+                CHECK(std::fabs(area(p["outer"]) - w.outer) <= deflection * w.around + 1e-3);
+                CHECK(std::fabs(islands - w.islands) <= deflection * w.around + 1e-3);
+            }
+            CHECK(matches == 1);
+        }
+    }
 }
 
 TEST_CASE("cam extract: a plate with many pockets is read in seconds") {
