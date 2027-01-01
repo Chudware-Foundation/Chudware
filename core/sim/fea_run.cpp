@@ -7414,6 +7414,11 @@ static nlohmann::json fea_run_static_impl(
     }
     const std::optional<double> buckles_at = r.buckles_at;
     const bool buckled = buckles_at && *buckles_at <= 1.0;
+    // Up to a tenth of the buckling load the part bends about as if the load did not press on it sideways (EN 1993-1-1, 5.2.1).
+    constexpr double kFarFromBuckling = 10.0;
+    // Nearer to it the movement grows in another way, and the buckling check speaks.
+    const bool stretches = r.large && !r.large->held_force_n.empty() && std::fabs(r.large->share - 1.0) > 0.02 && buckles_at &&
+                           *buckles_at >= kFarFromBuckling;
     constexpr const char* kBuckles = "Not valid: the part buckles under this load";
     const bool gives_factor = !movement.no_margin() && !buckled && loose_at.no_verdict.empty() && no_yield.empty() &&
                               nodes_per_elem != 4;
@@ -8063,6 +8068,15 @@ static nlohmann::json fea_run_static_impl(
         out["reactions"]["supports"] = chudware::sim::supports_at_rest(
             places, chudware::sim::held_loads(ground.points(points), places, r.held_dofs,
                                               Eigen::Map<const Eigen::VectorXd>(r.held_force.data(), static_cast<Eigen::Index>(r.held_force.size()))));
+        if (stretches && ground.nodes.empty()) {
+            Eigen::VectorXd more(static_cast<Eigen::Index>(r.held_dofs.size()));
+            for (size_t i = 0; i < r.held_dofs.size(); ++i) more[static_cast<Eigen::Index>(i)] = r.large->held_force_n[static_cast<size_t>(r.held_dofs[i])];
+            const Eigen::MatrixXd each = chudware::sim::held_loads(points, places, r.held_dofs, more);
+            for (size_t p = 0; p < places.size(); ++p) {
+                json& force = out["reactions"]["supports"][p]["stretch_force_n"] = json::array();
+                for (int axis = 0; axis < 3; ++axis) force.push_back(round_nd(each(6 * static_cast<Eigen::Index>(p) + axis, 0), 3));
+            }
+        }
     }
     if (r.moment_error_pct > 5.0) {
         char text[320];
@@ -8181,8 +8195,6 @@ static nlohmann::json fea_run_static_impl(
     if (few_points_error >= 0.0)
         withhold_safety_factor(out, "Not valid: the parts touch at too few points of the mesh");
     if (!loose_at.no_verdict.empty()) withhold_safety_factor(out, loose_at.no_verdict);
-    // Up to a tenth of the buckling load the part bends about as if the load did not press on it sideways (EN 1993-1-1, 5.2.1).
-    constexpr double kFarFromBuckling = 10.0;
     if (buckles_at) out["summary"]["buckling_load_factor"] = *buckles_at < 100.0 ? json(round_nd(*buckles_at, 3)) : json();
     if (buckles_at && *buckles_at < kFarFromBuckling && !movement.no_margin()) {
         char text[640];
@@ -8220,7 +8232,21 @@ static nlohmann::json fea_run_static_impl(
             "too large, wrong material units, a thin wall meshed one element thick, or a region "
             "held by too few fixture nodes. Refine (h <= wall thickness), check "
             "mesh_quality.thin_wall_ratio, and confirm the fixture faces resolved.");
-    } else if (movement.large()) {
+    }
+    if (stretches) {
+        const double share = r.large->share;
+        out["summary"]["max_disp_large_movement_mm"] = round_nd(share * r.max_disp_mm, 6);
+        if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
+        char text[640];
+        std::snprintf(text, sizeof text,
+                      "large_movement: the part moves so far that it carries the load in another way than the solve assumes. With that counted it moves about "
+                      "%.3g mm, %.2g times the %.3g mm shown. %s",
+                      share * r.max_disp_mm, share, r.max_disp_mm,
+                      share > 1.0 ? "Its stress is higher than shown too."
+                                  : "Its stress is lower than shown too, except that a part that only begins to stretch can have a few percent more. Where the "
+                                    "supports hold it from moving inwards they are pulled as well: reactions.supports gives that as stretch_force_n.");
+        out["warnings"].push_back(text);
+    } else if (movement.large() && !movement.no_margin()) {
         if (!out.contains("warnings") || !out["warnings"].is_array())
             out["warnings"] = json::array();
         char text[400];

@@ -2639,15 +2639,21 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     std::vector<char> roller(static_cast<std::size_t>(n_dof), 0);
     for (int d : roller_dofs) roller[static_cast<std::size_t>(d)] = 1;
     // Once `uf` is known: the load factor at which the part buckles, with the factor or the coarser model that the solve just used.
-    const auto find_buckling = [&](const std::vector<int>& dofs, const auto&... by) {
+    // And what its own movement does to how it carries the load: `solve` gives K^-1 r.
+    const auto find_limits = [&](const std::vector<int>& dofs, const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& solve, const auto&... by) {
         if (!pressed || !tet10) return;
         std::vector<int> free = dofs;
         for (int d : roller_dofs) free[static_cast<std::size_t>(d)] = -1;
         std::vector<double> moved(static_cast<std::size_t>(n_dof), 0.0);
         for (int d = 0; d < n_dof; ++d)
             if (free[d] >= 0) moved[d] = uf(free[d]);
-        const PressedPart part(points, tets, std::move(free), n_free, *pressed, [&](int e) { return element_material(e).C; }, moved,
-                               fea_solver_threads(n_free));
+        const auto stiffness = [&](int e) { return element_material(e).C; };
+        const int nthreads = fea_solver_threads(n_free);
+        if (pressed->held_heat_mpa.empty())
+            res.large = large_movement(points, tets, free, n_free, pressed->nodal_forces, stiffness, moved, solve, nthreads);
+        prof.mark("large-movement check");
+        if (cancelled()) return;
+        const PressedPart part(points, tets, std::move(free), n_free, *pressed, stiffness, moved, nthreads);
         res.buckles_at = part.buckles_at(by..., cancelled);
         prof.mark("buckling check");
     };
@@ -2670,7 +2676,8 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         {
             std::lock_guard<std::mutex> solve_lock(prepared->solve_mtx);
             uf = prepared->solver->solve(ff);
-            if (uf.size() == n_free) find_buckling(dofs, [&](const Eigen::VectorXd& r) { return prepared->solver->solve(r); });
+            const auto again = [&](const Eigen::VectorXd& r) { return Eigen::VectorXd(prepared->solver->solve(r)); };
+            if (uf.size() == n_free) find_limits(dofs, again, again);
         }
         if (uf.size() == n_free) {
             solved = true;
@@ -5172,11 +5179,14 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 IccgSolver iccg(points, tets, nodes_per_elem, reduced, Kff);
                 if (!iccg.solve(Kff, ff, uf, cancel_token, res)) return res;
                 label = res.solver;
-                if (iccg.coarser())
-                    find_buckling(reduced, Kff, [&](const Eigen::MatrixXd& r, Eigen::MatrixXd& z) { iccg.coarser()->apply(Kff, r, z); });
+                if (iccg.coarser()) {
+                    const auto close = [&](const Eigen::MatrixXd& r, Eigen::MatrixXd& z) { iccg.coarser()->apply(Kff, r, z); };
+                    find_limits(reduced, [&](const Eigen::VectorXd& r) { return solve_by_steps(Kff, close, r, cancelled, nthreads); }, Kff, close);
+                }
             } else {
                 built = factor_and_solve(Kff, ff, uf, label, spd_rejected);
-                if (built && !spd_rejected) find_buckling(reduced, [&](const Eigen::VectorXd& r) { return built->solve(r); });
+                const auto again = [&](const Eigen::VectorXd& r) { return Eigen::VectorXd(built->solve(r)); };
+                if (built && !spd_rejected) find_limits(reduced, again, again);
             }
             prof.mark("analyze+factorize+solve");
             if (!iterative && !built) {

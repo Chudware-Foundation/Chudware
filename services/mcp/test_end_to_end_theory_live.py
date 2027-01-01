@@ -641,6 +641,34 @@ def test_pressure_in_a_thin_can_stays_on_its_inside(tools):
     assert moved[6] == pytest.approx(moved[3], rel=0.2)
 
 
+# Exact answers for large movements: von Karman's equations for the round plate and the strip, the elastica for the arm, each solved to five
+# digits. Linear theory gives 0.5332, 1.600, 1.422, 7.109 and 25.00 mm.
+@pytest.mark.parametrize("part, load, exact_mm, within, pull_n", [
+    ("plate", 0.1, 0.4745, 0.02, None), ("plate", 0.3, 1.0142, 0.05, None), ("strip", 0.1, 0.8969, 0.02, 863.4), ("strip", 0.5, 1.9271, 0.02, 4041.8),
+    ("arm", 5, 23.56, 0.02, None), ("arm", 1, None, None, None)])
+def test_a_thin_part_says_how_far_it_really_moves(tools, part, load, exact_mm, within, pull_n):
+    steel = {"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 15000}
+    if part == "plate":  # radius 50, 1 mm thick, held all around
+        doc = _part(tools, "round plate", _rod("Plate", 50, 1))
+        fixtures, loads = [{"near": [0, 50, 0.5]}, {"near": [0, -50, 0.5]}], [{"face": "+z", "pressure": load}]
+    elif part == "strip":  # 100 mm between two walls, 20 mm wide, 1 mm thick
+        doc = _part(tools, "strip", _box("Strip", (100, 20, 1), (0, 0, 0)))
+        fixtures, loads = ["-x", "+x", {"face": "-y", "dofs": [1]}, {"face": "+y", "dofs": [1]}], [{"face": "+z", "pressure": load}]
+    else:
+        doc = _part(tools, "arm", _box("Arm", (100, 4, 1), (0, 0, 0)))
+        fixtures, loads = ["-x"], [{"face": "+x", "force": [0, 0, -load]}]
+    out = _run(tools, "run_fea_static", doc_id=doc, material=steel, fixtures=fixtures, loads=loads)
+    warned = any(text.startswith("large_movement") for text in out.get("warnings") or [])
+    assert warned == (exact_mm is not None)
+    if exact_mm is None:
+        assert "max_disp_large_movement_mm" not in out["summary"]
+        return
+    assert out["summary"]["max_disp_large_movement_mm"] == pytest.approx(exact_mm, rel=within)
+    if pull_n:
+        ends = [support["stretch_force_n"][0] for support in out["reactions"]["supports"][:2]]
+        assert ends == pytest.approx([-pull_n, pull_n], rel=0.03)
+
+
 def test_pressure_finds_all_of_every_kind_of_curved_face(tools):
     """A bore, a cone, a dimple, a groove and two bosses, and their mirror image, where the CAD surfaces turn the other way round."""
     shapes = [("box", "Block", [80, 0, 0], "new", {"length": 100, "width": 60, "height": 60}), ("cylinder", "Bore", [50, 0, 0], "cut", {"radius": 10, "height": 90}),
