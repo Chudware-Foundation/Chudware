@@ -316,7 +316,8 @@ class _SessionFacade:
             raise OpError("kicad_locked", "KiCad has locked the document",
                           {"path": session.path, "applied": False})
         if state.get("file_changed"):
-            raise OpError("external_change", "The document changed on disk",
+            raise OpError("external_change", "The document changed on disk"
+                          if os.path.exists(session.path) else "The document's file is gone from disk",
                           {"path": session.path, "applied": False})
         return state
 
