@@ -1422,6 +1422,23 @@ A pour that was never filled is filled in Python for this check. That now tests 
 each pad, track and relief, and finds the seam to each hole with arrays: 7.6 s became 0.95 s for one
 plane of the 60-part board. 2,100 random boards gave the same outlines.
 
+### Cleaning up the traces of a large board
+
+For each corner and teardrop `ecad_optimize_traces` went through all tracks several times: for the copper
+near it, for the next free track number and to sort the list. `_Guard` now keeps the bounds of all copper in
+arrays and compares a change with them at once, and its checks leave out the airwires, which are not errors.
+The teardrops are numbered by counting and sorted together at the end. Processor time without the KiCad
+check that follows, in alternating runs on a busy Linux laptop:
+
+| Board | Before | After |
+|---|---:|---:|
+| 241 parts, 1,140 tracks | 3.1 s | 0.8 s |
+| 485 parts, 2,332 tracks | 11.9 s | 1.9 s |
+| 993 parts, 4,898 tracks | 62.9 s | 4.7 s |
+
+1,000 generated boards (arcs, locked tracks, differential pairs, impedance targets, 978 with errors before the
+start) gave the same tracks in the same order and the same report, also in a second pass.
+
 ### KiCad catalog
 
 Three fresh processes per build ran `--kicad-catalog` in alternating
@@ -1654,23 +1671,6 @@ occurrence, as saved assemblies already did. For 240 components of 12 parts, on 
 
 The file reads back as the same 3,840 faces in the same places, with the same names, and simulations of repeated
 parts give the same mesh, deflection and stress from either file.
-
-### Cleaning up the traces of a large board
-
-For each corner and teardrop `ecad_optimize_traces` went through all tracks several times: for the copper
-near it, for the next free track number and to sort the list. `_Guard` now keeps the bounds of all copper in
-arrays and compares a change with them at once, and its checks leave out the airwires, which are not errors.
-The teardrops are numbered by counting and sorted together at the end. Processor time without the KiCad
-check that follows, in alternating runs on a busy Linux laptop:
-
-| Board | Before | After |
-|---|---:|---:|
-| 241 parts, 1,140 tracks | 3.1 s | 0.8 s |
-| 485 parts, 2,332 tracks | 11.9 s | 1.9 s |
-| 993 parts, 4,898 tracks | 62.9 s | 4.7 s |
-
-1,000 generated boards (arcs, locked tracks, differential pairs, impedance targets, 978 with errors before the
-start) gave the same tracks in the same order and the same report, also in a second pass.
 
 ### Symmetry check
 
