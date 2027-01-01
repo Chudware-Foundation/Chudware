@@ -128,7 +128,7 @@ json eval_overlap_mesh(const TopoDS_Shape& common_shape) {
             // copy without a mesh instead of clearing and re-meshing those in place.
             const TopoDS_Shape meshed =
                 BRepBuilderAPI_Copy(common_shape, Standard_False, Standard_False).Shape();
-            mesh_for_analysis(meshed, defl);
+            mesh_new_faces_for_analysis(meshed, defl);
             json positions = json::array();
             json indices = json::array();
             std::size_t n_tris = 0;
