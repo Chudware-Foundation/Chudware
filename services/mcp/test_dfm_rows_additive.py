@@ -22,10 +22,10 @@ def test_concave_corner_reports_located_fillet_proposal(monkeypatch):
     monkeypatch.setattr(cad_eval_tools, "_eval_thickness_all_bodies",
                         lambda *a: ({"measurement_basis": {"spacing_mm": 0.1}}, []))
     monkeypatch.setattr(dfm_fix_tools, "_local_field_min", lambda *a: (2.0, 8))
-    monkeypatch.setattr(dfm_fix_verify.FixTrials, "verify", lambda *a: {
+    monkeypatch.setattr(dfm_fix_verify.FixTrials, "builds", lambda self, batches: [{
         "builds": True, "side_effects": {"feature_status": [
             {"data": {"fillet": {"effective": {"radius": 2},
-             "selected_edges": 1, "covered_edges": 1}}}]}})
+             "selected_edges": 1, "covered_edges": 1}}}]}} for _ in batches])
     result = additive.rows(ctx, ["sharp_internal_corners"])[0]
     assert result["status"] == "warn"  # a recommendation, not a limit
     assert result["regions"][0]["faces"] == ["F1", "F2"]
@@ -46,7 +46,7 @@ def test_corner_verification_can_be_disabled_without_proposing_ops(monkeypatch):
     monkeypatch.setattr(dfm_fix_tools, "_local_field_min", lambda *a: (1, 4))
     def should_not_verify(*args):
         raise AssertionError("verification must not run")
-    monkeypatch.setattr(dfm_fix_verify.FixTrials, "verify", should_not_verify)
+    monkeypatch.setattr(dfm_fix_verify, "_dry_runs", lambda doc, batches, s: should_not_verify() if batches else [])
     result = additive.rows(ctx, ["sharp_internal_corners"])[0]
     assert result["status"] == "warn"
     assert result["fix_ops"] == []

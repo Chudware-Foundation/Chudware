@@ -429,6 +429,11 @@ def _boss_wall(ctx):
 
 def _corner(ctx):
     ratio, source = _rule(ctx, "internal_corner_radius_wall_ratio")
+    if ctx.options.get("status_only") and any(
+            e.get("kind") == "concave" and e.get("mid") is not None
+            for e in ctx.edge_analysis(kinds=("concave",))["edges"]):
+        return make_row("corner_radius_molded", "warn", "A sharp internal corner is below any radius.",
+                        basis="concave B-rep edges", confidence="geometry_heuristic")
     nominal, assumed = _nominal_wall(ctx)
     minimum = nominal * ratio
     analysis = ctx.edge_analysis(kinds=("concave",))

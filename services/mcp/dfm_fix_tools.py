@@ -371,6 +371,7 @@ def reinforce(doc_id: str, process: Optional[str] = None, target_wall_mm: Option
             rib_evidence_error = str(exc)
     trials = trials or FixTrials(doc_id)
     source_part: dict = {}
+    source_sections: dict = {}
 
     def whole_part(which_doc):
         """The part-wide measurements, taken once for the source whatever the region."""
@@ -418,9 +419,13 @@ def reinforce(doc_id: str, process: Optional[str] = None, target_wall_mm: Option
             value, samples = _local_field_min(fields, original, padding)
             section = None
             if candidate.get("kind") == "reinforce":
-                section = cb.call("eval_section_props", {"doc_id": which_doc, "plane": {
-                    "origin": candidate["section_origin"], "normal": candidate["section_axis"],
-                    "xdir": candidate["bending_axis"]}})
+                plane = {"origin": candidate["section_origin"], "normal": candidate["section_axis"],
+                         "xdir": candidate["bending_axis"]}
+                known = source_sections if which_doc == doc_id else {}
+                # A rib and a fillet at one root are judged on the same section of the source.
+                section = known.get(repr(plane)) or cb.call("eval_section_props",
+                                                            {"doc_id": which_doc, "plane": plane})
+                known[repr(plane)] = section
                 if not isinstance(section, dict) or num(section.get("Ixx")) is None:
                     raise ValueError("Bending-axis section inertia unavailable for rib verification")
             return {"thickness_mm": value, "samples": samples,

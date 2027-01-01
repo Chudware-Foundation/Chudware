@@ -1129,6 +1129,43 @@ TEST_CASE("a dry run reports like the edit does and meshes nothing") {
     CHECK(doc_close(id));
 }
 
+TEST_CASE("dry runs in one call answer like one call each") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "DryRunBatches").at("doc_id");
+    REQUIRE(doc_apply_ops(id, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", "Stock"},
+            {"params", {{"length", 40}, {"width", 30}, {"height", 20}}}}}},
+    }), false).at("rebuild").at("ok").get<bool>());
+    const json before = doc_tree(id);
+    json batches = json::array();
+    for (const double radius : {2.0, 60.0, 3.0})  // the middle one cannot build
+        batches.push_back(json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", "fillet"}, {"name", "Corner"},
+                {"params", {{"radius", radius}, {"exact", true}}},
+                {"refs", {{"edges", {{"of", "edge"}, {"parallel", "z"}, {"count", 1}}}}}}}}}));
+    batches.push_back(json::array({{{"op", "no_such_op"}}}));
+    const auto untimed = [](json dry) {
+        if (!dry.contains("rebuild")) return dry;
+        dry["rebuild"]["doc_status"].erase("phase_ms");
+        for (json& row : dry["rebuild"]["feature_status"]) {
+            row.erase("ms");
+            if (row["data"].is_object() && row["data"].contains("fillet")) row["data"]["fillet"].erase("ms");
+        }
+        return dry;
+    };
+    const json together = doc_dry_run_batches(id, batches, 60'000);
+    REQUIRE(together.at("results").size() == batches.size());
+    for (std::size_t i = 0; i < batches.size(); ++i) {
+        INFO(i);
+        const json alone = doc_dry_run_ops(id, batches[i], 60'000);
+        CHECK(untimed(together["results"][i]) == untimed(alone));
+    }
+    CHECK(doc_dry_run_batches(id, json::array(), 1000).at("results").empty());
+    CHECK_THROWS_AS(doc_dry_run_batches(id, batches, 0), OpError);
+    CHECK(doc_tree(id) == before);
+    CHECK(doc_close(id));
+}
+
 TEST_CASE("a rib between two supports is refused as ambiguous") {
     using namespace chudware::doc;
     const std::string id = doc_new("part", "AmbiguousRib").at("doc_id");

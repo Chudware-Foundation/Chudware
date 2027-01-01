@@ -5794,3 +5794,12 @@ grid of lines through a fine mesh, used when the body has more than 150 faces an
 clear, or when the Boolean fails or is plainly wrong. Its `deviation_mm3` is an estimate, usually
 within 1%. When the Boolean contradicts the lines and the lines cannot settle it, the call fails
 with `symmetry_failed` instead of returning a verdict.
+
+## Several dry runs in one call (append-only, 2027-01-01)
+
+`doc_dry_run_ops {doc_id, batches:[[op, ...], ...], budget_ms}` tries each list of ops on its own,
+against the same unchanged document, and replies `{ok:true, source_revision, results:[...]}`.
+`results[i]` is the reply that `{doc_id, ops: batches[i], budget_ms}` gets. The trials run at the
+same time, each in its own process, and share one deadline, so `budget_ms` must be positive. Where
+processes cannot be isolated, every entry is `skipped:"isolation_unavailable"`. `ops` is ignored
+beside `batches`.
