@@ -223,3 +223,43 @@ def test_idle_limit_parsing(monkeypatch):
                           ("0", 0.0), ("-5", 0.0), ("inf", 0.0)):
         monkeypatch.setenv("CHUDWARE_OMP_IDLE_SECONDS", raw)
         assert omp_host_module._idle_limit_from_env() == expected
+
+
+def test_the_idle_service_runtime_is_stopped_and_the_next_call_starts_it_again(host):
+    host.transient_call("get_available_models")
+    first = host.test_factory.clients[0]
+    host.test_clock.now += omp_host_module._SERVICE_IDLE_SECONDS - 1
+    host._stop_idle_service()
+    assert first.stop_count == 0
+    host.transient_call("get_available_models")
+    host.test_clock.now += omp_host_module._SERVICE_IDLE_SECONDS - 1
+    host._stop_idle_service()
+    assert first.stop_count == 0 and len(host.test_factory.clients) == 1  # counted from the last call
+
+    host.test_clock.now += 1
+    with host._service_lock:  # a call is running on it, such as an open sign-in
+        host._stop_idle_service()
+    assert first.stop_count == 0
+    host._stop_idle_service()
+    assert first.stop_count == 1
+    assert host.transient_call("get_available_models")
+    assert len(host.test_factory.clients) == 2 and host.test_factory.clients[1].stop_count == 0
+
+
+def test_starting_the_service_runtime_starts_the_idle_reaper(host, monkeypatch):
+    monkeypatch.setattr(omp_host_module, "_SERVICE_IDLE_SECONDS", 0.04)
+    host.warm_service()
+    host.test_clock.now += 1
+    deadline = time.monotonic() + 5
+    while not host.test_factory.clients[0].stop_count and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert host.test_factory.clients[0].stop_count == 1
+
+
+def test_zero_keeps_the_service_runtime(monkeypatch):
+    monkeypatch.setenv("CHUDWARE_OMP_IDLE_SECONDS", "0")
+    clock, factory = Clock(), AttestingFactory()
+    host = OmpSessionHost(client_factory=factory, clock=clock)
+    host.warm_service()
+    assert host._reaper is None
+    host.shutdown()

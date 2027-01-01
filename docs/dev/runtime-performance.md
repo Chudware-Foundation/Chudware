@@ -1872,6 +1872,37 @@ commit after the final small request fell from 110 to 29 MiB.
 Linux daemon RSS at the end fell from 337 to 41 MiB. These figures
 exclude the test client and child services.
 
+### Helper processes beside the app
+
+The app keeps a daemon, several Python workers and the agent runtime next to it, and every agent
+session adds an MCP server. Each worker has its own lane, because a call on one that runs an
+hour-long turn would wait for it. Memory each process holds alone (anonymous pages and swap, MB; median of
+two or three private runs on Linux, old and new in turns):
+
+| Process | Before | After |
+|---|---:|---:|
+| Agent runtime for the model list and sign-in, with the process it starts, unused for a minute | 205 | 0 |
+| Agent worker after it prepared its tools | 125 | 103 |
+| General worker after the parts, PLM and reverse-engineering panels | 96 | 49 |
+| MCP server after listing its tools, engine in the daemon | 139 | 101 |
+| Daemon after nine parts were edited and closed | 100 | 67 |
+
+- The service runtime ends after a minute without a call (`_SERVICE_IDLE_SECONDS`) and the next
+  call starts it again, which adds about 1.2 s to that call. The app keeps showing the lists it has
+  meanwhile. It reads the model list every five minutes while the composer is visible, so a longer
+  limit would never end it. The idle runtime also used about 1.4% of a core for its command poll.
+- `LazyTool` keeps a tool's argument model only once the tool is called. The list needs its schema.
+- Panels look up tool functions in a `FunctionRegistry`. A private MCP server for that loaded the
+  protocol library into a worker without clients. OpenCV loads with the first image that needs it.
+- A restored parts index is read from its mapped snapshot file. On Windows an open file cannot be
+  replaced, so each process still copies it into memory (12 MB).
+- The MCP server preloads tcmalloc only when the engine runs inside it.
+- The Linux daemon links tcmalloc, which `malloc_trim` does not reach. `core/hostd/tcmalloc_trim.cpp`
+  sends those calls to tcmalloc, at most every five seconds.
+
+A daemon that never opened a document holds 24 MB. Simulation jobs and isolated shape builds on
+Linux start for one task and end with it; on Windows one shape worker waits for the next task.
+
 ### Contours of a large terrain
 
 Joining the segments of a contour searched a growing list for every point of it, so the time rose

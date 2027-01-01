@@ -2773,6 +2773,11 @@ if(CHUDWARE_WITH_OCCT)
       if(CHUDWARE_TCMALLOC_MINIMAL_LIBRARY)
         target_link_libraries(chudware-hostd PRIVATE
           "$<$<CONFIG:Release>:${CHUDWARE_TCMALLOC_MINIMAL_LIBRARY}>")
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+          target_sources(chudware-hostd PRIVATE "$<$<CONFIG:Release>:hostd/tcmalloc_trim.cpp>")
+          target_link_options(chudware-hostd PRIVATE
+            "$<$<CONFIG:Release>:LINKER:--export-dynamic-symbol=malloc_trim>")
+        endif()
         message(STATUS "chudware-hostd: Release tcmalloc_minimal enabled")
       else()
         message(STATUS "chudware-hostd: tcmalloc_minimal not found")
