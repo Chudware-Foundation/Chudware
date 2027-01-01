@@ -318,6 +318,22 @@ def test_pour_board_solves_inside_budget():
     assert all(d["within_tolerance"] for d in r["drops"] if d["v_min"] is not None)
 
 
+def test_a_pour_with_thousands_of_corners_is_solved_in_seconds():
+    """A filled pour has a few corners around every pad it clears: 8,000 on a small dense board."""
+    b = _board()
+    teeth = [[0.0, 50.0], [0.0, 0.0], [50.0, 0.0], [50.0, 50.0]]
+    for k in range(2000, 0, -1):
+        x = k * 0.025
+        teeth += [[x, 50.0], [x, 49.9], [x - 0.0125, 49.9], [x - 0.0125, 50.0]]
+    b["zones"].append({"id": "z1", "layer": "F.Cu", "net": "+5V", "polygon": teeth,
+                       "filled_polys": [teeth], "fill": "solid"})
+    b["footprints"] = [_fp("J1", 2.0, 2.0, "+5V"), _fp("U1", 40.0, 25.0, "+5V", eng=_rail_eng(1.0))]
+    t0 = time.process_time()
+    r = pdn.solve_pdn(b, "+5V", vsrc=5.0, source_refs=["J1"], resolution_mm=0.25)
+    assert r["ok"] and r["load_a"] == pytest.approx(1.0), r
+    assert time.process_time() - t0 < 15.0
+
+
 def test_a_net_nobody_loads_and_tracks_the_grid_cannot_hold_are_reported():
     board = schema.new_board("idle")
     board["nets"].append({"name": "V", "class": "default"})
