@@ -1339,6 +1339,29 @@ comes from a pivoted QR; singular values are only computed when a pivot is near 
 That sketch now solves in 0.25 s instead of 1.0 s. All 2,626 distinct sketches from local parts
 and the test corpus gave the same diagnostics, and coordinates within 3e-14.
 
+### Defining a new sketch
+
+`add_features` adds relations and dimensions to every new sketch until it is fully defined, once in
+the dry run and once for real. In a grid of plates only one line in each row and column gets its own
+horizontal or vertical; the others are collinear with it. Each of those was still given an angle to
+the axis. No such angle can be kept, and a solve with one of 0 or 180 degrees does not converge, so
+the batch was halved again and again, with a failed solve each time. A line that is exactly
+horizontal or vertical no longer gets one. `sketch_fully_define` on plates with a hole each,
+processor time on a busy machine:
+
+| Lines and circles | Before | After |
+|---:|---:|---:|
+| 25 | 0.6 s | 0.03 s |
+| 50 | 2.1 s | 0.05 s |
+| 100 | 20 s | 0.13 s |
+| 200 | not finished after 7 minutes | 0.35 s |
+
+2,000 random sketches (plates, slots, chains, circles; square, turned, mirrored and slightly crooked)
+were defined by both builds. None kept a different number of degrees of freedom and 1,981 gave
+identical constraints. In 13 only label positions or a rounded angle moved, by at most 0.006 mm and
+0.13 degrees. In 6 crooked ones an angle of 0, 90 or 180 degrees became another dimension that fixes
+the same line.
+
 ### Undo and electronics edits
 
 The following single Windows runs used the same changes, edit order and
