@@ -1655,6 +1655,40 @@ occurrence, as saved assemblies already did. For 240 components of 12 parts, on 
 The file reads back as the same 3,840 faces in the same places, with the same names, and simulations of repeated
 parts give the same mesh, deflection and stress from either file.
 
+### 3D models of circuit boards
+
+`ecad_to_3d` drills the board, writes it to STEP with a box for each component and imports that file.
+In both steps the kernel took the square of the number of holes in the board:
+
+* Reading, the repair of a face asks the list of replaced parts for the whole face once per wire.
+  `RememberedReplacements` answers from memory until something is replaced. It is used for a solid
+  with more than 32 wires in one face, in any STEP file.
+* Writing, `SplitCommonVertex` compares every two loops of a face. `write_board_step` leaves it out
+  when no two loops of the board share a corner. The kernel keeps these steps in one controller for
+  all STEP writers of the process, so the board's writer has its own.
+
+The import also measured every body exactly, for values the reply does not contain.
+
+Middle time of three alternating runs on a 20-thread Linux laptop busy with other work, processor time
+including the process that reads the file:
+
+| Board | Before | After | Processor time before | After |
+|---|---:|---:|---:|---:|
+| 241 parts, 390 vias | 2.25 s | 1.95 s | 4.4 s | 3.9 s |
+| 485 parts, 792 vias | 6.7 s | 4.8 s | 10.2 s | 8.1 s |
+| 993 parts, 1,643 vias | 19.7 s | 14.0 s | 26.8 s | 19.5 s |
+| 932 parts, 2,040 pad holes | 23.8 s | 16.1 s | 34.0 s | 24.2 s |
+| 1,000 resistors, no holes | 6.7 s | 5.6 s | 7.9 s | 7.1 s |
+
+239 generated boards (cutouts, slots, both sides, open and round outlines, no parts) gave the same
+document, bodies, names, colours, mass properties and STEP geometry both ways. A component without a
+reference gets a product name with a running number, which now starts again in each file. 390 pairs of
+plates with crossing, touching and damaged loops read the same as with the kernel's own reader.
+
+Most of the rest is the kernel's Boolean cut (a quarter), its STEP parser and its search for crossing
+loops. The cut cannot be replaced by building the drilled board directly, because the order of its
+faces and holes would change.
+
 ### Symmetry check
 
 `eval_symmetry` intersected the body with its mirror image. Such a pair has many near-coincident
