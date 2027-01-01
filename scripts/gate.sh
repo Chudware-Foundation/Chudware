@@ -30,7 +30,8 @@
 # Then a PASS/SKIP/FAIL summary; exit 1 on any fatal stage failure.
 #
 # CHUDWARE_GATE_PART=core|python|mcp|app runs one part of the stages, so linux-gate.yml can run
-# them at once on separate machines. Unset (or `all`) runs everything.
+# them at once on separate machines. Unset (or `all`) runs everything. The split keeps the four
+# about equally long; `python` and `mcp` build only the programs their tests run.
 #
 # SKIP semantics: OCCT-absent, emsdk-absent and venv-absent are environment SKIPs, not
 # failures — the gate stays green on a box that simply hasn't provisioned those optional
@@ -251,7 +252,13 @@ stage_core_build() {
         fail_fatal=1
         return 0
     fi
-    if ! cmake --build "$build_dir" --config Release > ${GATE_TMP}/build.out 2>&1; then
+    # More than half of the compile time is C++ test programs. The Python tests run two of them.
+    local targets=()
+    case "$GATE_PART" in
+        python|mcp) targets=(--target chudware chudware-hostd chudware-shape-build-worker
+                            test_config_secrets test_mfg_lane) ;;
+    esac
+    if ! cmake --build "$build_dir" --config Release "${targets[@]}" > ${GATE_TMP}/build.out 2>&1; then
         record "core build          FAIL    cmake build failed (see ${GATE_TMP}/build.out)"
         echo "  FAIL: build"; build_errors ${GATE_TMP}/build.out | sed 's/^/    /'
         fail_fatal=1
@@ -324,8 +331,12 @@ stage_wasm_smoke() {
 }
 
 # ---- ctest (core), segmented by suite -----------------------------------------
-stage_ctest() {
-    echo "=== ctest (core, per suite) ==="
+# mesh_fea takes longer than all other suites together, so it is a stage of its own.
+stage_ctest_mesh_fea() { ctest_suites mesh_fea; }
+stage_ctest() { ctest_suites others; }
+
+ctest_suites() {
+    echo "=== ctest (core, per suite: $1) ==="
     if [ "${CORE_BUILD_OK:-0}" -ne 1 ]; then
         skip_stage env "ctest" "core build did not succeed" "no core build"
         return 0
@@ -349,7 +360,7 @@ stage_ctest() {
         return 0
     fi
     local -a suites
-    read -r -a suites <<< "$suite_text"
+    if [ "$1" = mesh_fea ]; then suites=(mesh_fea); else read -r -a suites <<< "${suite_text/mesh_fea/}"; fi
     if [ "${#suites[@]}" -eq 0 ]; then
         record "ctest               FAIL    suite manifest contains no suites"
         echo "  FAIL: suite manifest contains no suites"
@@ -381,6 +392,7 @@ stage_ctest() {
             fail_fatal=1
         fi
     done
+    [ "$1" = others ] || return 0
 
     out_file="${GATE_TMP}/ctest_unlabeled.out"
     rc=0
@@ -544,14 +556,15 @@ stage_linux_packages() {
         skip_stage env "linux packages" "no venv with pytest found" "no venv with pytest available"
         return 0
     fi
-    if "$GATE_PY" -m pytest -q packaging \
+    if "$GATE_PY" -m pytest -q -rs packaging \
             > ${GATE_TMP}/linux_packages.out 2>&1; then
         record "linux packages     PASS    $(tail -n 1 ${GATE_TMP}/linux_packages.out)"
         echo "  PASS ($(tail -n 1 ${GATE_TMP}/linux_packages.out))"
+        grep -E '^SKIPPED \[' ${GATE_TMP}/linux_packages.out | sed 's/^/    /' || true
         return 0
     fi
     record "linux packages     FAIL    packaging suite failed (see ${GATE_TMP}/linux_packages.out)"
-    echo "  FAIL"; tail -n 20 ${GATE_TMP}/linux_packages.out | sed 's/^/    /'
+    echo "  FAIL"; sed 's/^/    /' ${GATE_TMP}/linux_packages.out
     fail_fatal=1
 }
 
@@ -572,7 +585,8 @@ stage_linux_packages() {
 # combined run (pytest's import ordering differs per-dir vs. combined).
 #
 # services/mcp takes longer than all other units together, so its test files are dealt out in
-# two halves: stage_pytest runs every other unit and the first, stage_pytest_mcp the second.
+# two halves. stage_pytest runs the first and the units outside services/, stage_pytest_mcp the
+# second and the rest of services/.
 stage_pytest() { pytest_sweep 0; }
 stage_pytest_mcp() { pytest_sweep 1; }
 
@@ -646,9 +660,6 @@ pytest_sweep() {
             [ -f "$f" ] && dirs+=("$f")
         done
     fi
-    # The rest of PYTEST_ROOTS in scripts/test_suites.py, except web: linux-gate.yml gives it its own venv.
-    dirs+=("tools" "scripts" "assets" "packaging" "testdata/samples" "benchmarks/artifact_validity")
-
     # Coverage guard: every test file under services/ must be reachable from exactly
     # one unit above. If the glob enumeration ever loses a suite (renamed subpackage,
     # tests parked in a directory the glob skips), that suite would stop running while
@@ -680,7 +691,9 @@ pytest_sweep() {
     # files gets a fresh process after its half instead of one that hundreds of other tests have
     # filled: the measured beams after the first half, the bolted plates after the second.
     local alone=("services/mcp/test_measured_live.py" "services/mcp/test_fea_contact_live.py")
-    [ "$half" -eq 0 ] || dirs=("services/mcp")
+    # The rest of PYTEST_ROOTS in scripts/test_suites.py, except packaging (stage_linux_packages)
+    # and web (linux-gate.yml gives it its own venv).
+    [ "$half" -eq 1 ] || dirs=("services/mcp" "tools" "scripts" "assets" "testdata/samples" "benchmarks/artifact_validity")
     dirs+=("${alone[$half]}")
 
     # Spread each unit's test files over pytest-xdist workers when the runner has it
@@ -1185,7 +1198,8 @@ run_stage every  stage_core_build
 run_stage core   stage_manual_gen
 run_stage app    stage_host_build
 run_stage app    stage_wasm_smoke
-run_stage core   stage_ctest
+run_stage core   stage_ctest_mesh_fea
+run_stage app    stage_ctest
 run_stage app    stage_hostd_smoke
 run_stage app    stage_web_parity
 run_stage app    stage_appimage_smoke
