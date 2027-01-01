@@ -30,6 +30,8 @@ class FixTrials:
                            "dfm_check(checks=[...]) to try it.")
         started = time.monotonic()
         try:
+            if measure is None:
+                return _dry_run(self.doc_id, ops, self._seconds - self._spent)
             return verify_fix_ops(self.doc_id, ops, measure, self._source.setdefault(key, {}),
                                   self.saved)
         finally:
@@ -41,6 +43,33 @@ def _result(error=None):
             "side_effects": {"volume_delta_mm3": None, "failed_features": [],
                              "fit_and_clearance": "not_evaluated",
                              "assembly_interference": "not_evaluated"}, "error": error}
+
+
+def _dry_run(doc_id, ops, seconds):
+    """Whether ``ops`` build, from the engine's dry run: no copy to open, mesh or measure."""
+    result = _result()
+    params = {"doc_id": doc_id, "ops": ops}
+    try:
+        revision = (cb.call("doc_tree", {"doc_id": doc_id}) or {}).get("revision")
+        dry = cb.call("doc_dry_run_ops", {**params, "budget_ms": max(1, int(seconds * 1000))}) or {}
+        if dry.get("skipped") == "isolation_unavailable":  # Windows
+            dry = cb.call("doc_dry_run_ops", params) or {}
+        rebuild = dry.get("rebuild") or {}
+        statuses = rebuild.get("feature_status") or []
+        failed = [s for s in statuses if s.get("ok") is False or s.get("rolled_back") is True]
+        result["side_effects"].update(failed_features=failed, feature_status=statuses)
+        if dry.get("skipped"):
+            result["error"] = dry.get("error")
+        elif revision is None or dry.get("source_revision", revision) != revision:
+            result["error"] = "Source revision changed during verification"
+        else:
+            result["builds"] = bool(dry.get("ok") and rebuild.get("ok") and statuses and not failed)
+            if not result["builds"]:
+                result["error"] = (next((s["error"] for s in failed if s.get("error")), None)
+                                   or dry.get("error") or "The dry run returned no feature status")
+    except Exception as exc:  # noqa: BLE001 -- a trial that did not run proves nothing
+        result["error"] = str(exc)
+    return result
 
 
 def _saved_copy(doc_id, revision, saved):

@@ -2215,16 +2215,17 @@ void DocumentCompiler::build_rib(const json& feat, const std::string& id, Featur
                 ++nsolids;
             GProp_GProps ga;
             BRepGProp::VolumeProperties(fused, ga);
-            if (nsolids == 1 && ga.Mass() > gb.Mass() + 1e-6)
-                candidates.emplace_back(piece, fused);
+            if (nsolids != 1 || !(ga.Mass() > gb.Mass() + 1e-6)) continue;
+            // A second web settles it. Each further one costs a fuse of the whole body.
+            if (!candidates.empty())
+                throw std::runtime_error(
+                    "rib: support is ambiguous in the two drop directions");
+            candidates.emplace_back(piece, fused);
         }
     }
     if (candidates.empty())
         throw std::runtime_error(
             "rib: no bounded, face-supported connected web reaches the contour");
-    if (candidates.size() != 1)
-        throw std::runtime_error(
-            "rib: support is ambiguous in the two drop directions");
     const TopoDS_Shape& trimmed = candidates.front().first;
     const TopoDS_Shape& out = candidates.front().second;
     record_tool(id, "add", trimmed);

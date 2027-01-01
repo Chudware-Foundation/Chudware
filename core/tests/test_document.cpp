@@ -1095,6 +1095,64 @@ TEST_CASE("doc_feature_edges says where a blend's size handle sits and which way
     CHECK(doc_close(id));
 }
 
+TEST_CASE("a dry run reports like the edit does and meshes nothing") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "DryRunReport").at("doc_id");
+    REQUIRE(doc_apply_ops(id, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", "Stock"},
+            {"params", {{"length", 40}, {"width", 30}, {"height", 20},
+                        {"centered", false}, {"at", {0, 0, 0}}}}}}},
+    }), false).at("rebuild").at("ok").get<bool>());
+    for (const double radius : {2.0, 60.0}) {  // one that builds and one that cannot
+        const json ops = json::array({
+            {{"op", "add_feature"}, {"feature", {{"type", "fillet"}, {"name", "Top edge"},
+                {"params", {{"radius", radius}, {"exact", true}}},
+                {"refs", {{"edges", json::array({{{"kind", "edge"}, {"centroid", {40, 15, 20}},
+                                                  {"surf", "line"}, {"axis", {0, 1, 0}}}})}}}}}}});
+        const auto meshed = compile_cache_stats().at("bodies_tessellated");
+        json dry = doc_dry_run_ops(id, ops);
+        CHECK(compile_cache_stats().at("bodies_tessellated") == meshed);
+        CHECK(dry.at("ok") == (radius < 10));
+        json real = doc_apply_ops(id, -1, ops, false);
+        json reports[] = {dry.at("rebuild").at("feature_status"), real.at("rebuild").at("feature_status")};
+        for (json& report : reports)
+            for (json& row : report) {
+                row.erase("ms");
+                if (row.at("data").is_object() && row["data"].contains("fillet")) row["data"]["fillet"].erase("ms");
+            }
+        CHECK(reports[0] == reports[1]);
+        if (radius < 10) {
+            CHECK(compile_cache_stats().at("bodies_tessellated") != meshed);
+            doc_undo(id);
+        }
+    }
+    CHECK(doc_close(id));
+}
+
+TEST_CASE("a rib between two supports is refused as ambiguous") {
+    using namespace chudware::doc;
+    const std::string id = doc_new("part", "AmbiguousRib").at("doc_id");
+    // A frame open along Y: a line across the middle can grow up or down.
+    const json built = doc_apply_ops(id, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", "Block"},
+            {"params", {{"length", 40}, {"width", 20}, {"height", 40}}}}}},
+        {{"op", "add_feature"}, {"feature", {{"type", "box"}, {"name", "Opening"},
+            {"params", {{"length", 20}, {"width", 30}, {"height", 20}, {"mode", "cut"}}}}}},
+        {{"op", "add_feature"}, {"feature", {{"type", "sketch"}, {"name", "Line"},
+            {"refs", {{"plane", "plane.front"}}},
+            {"params", {{"entities", json::array({{{"id", "e1"}, {"type", "line"},
+                {"p1", {-10, 0}}, {"p2", {10, 0}}}})}}}}}},
+    }), false);
+    REQUIRE(built.at("rebuild").at("ok").get<bool>());
+    const json rib = doc_apply_ops(id, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "rib"}, {"name", "Web"},
+            {"params", {{"thickness", 2}}}, {"refs", {{"profile", built["id_map"]["$2"]}}}}}}}), false);
+    REQUIRE(rib.contains("rejected_tree"));
+    CHECK(rib["rebuild"]["feature_status"].back()["error"] ==
+          "rib: support is ambiguous in the two drop directions");
+    CHECK(doc_close(id));
+}
+
 TEST_CASE("feature edits retain a successful prefix when old downstream history fails") {
     using namespace chudware::doc;
     const std::string id = doc_new("part", "AutoRollback").at("doc_id");

@@ -1239,13 +1239,14 @@ struct CacheLoan {
 
 CompileResult compile_document(const json& doc, const json& env_json, CompileCache* cache,
                                ::geom::DisplayQuality quality, bool with_display,
-                               bool with_owners) {
+                               bool with_owners, bool with_mesh) {
     // Every pass that has to be given up fails one more feature, so this ends.
     std::map<std::string, std::string> stopped;
     for (int timeouts = 0;;) {
         CacheLoan loan(cache);
         const auto compiler =
             std::make_shared<DocumentCompiler>(doc, env_json, loan.lent, stopped);
+        compiler->with_mesh = with_mesh;
         if (auto unchanged = compiler->prepare(quality, with_display, with_owners))
             return std::move(*unchanged);
         const json& features = compiler->effective_features();
@@ -2399,7 +2400,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
     // A build that is given up leaves its workers behind, and the next one starts from the same
     // cache. So they get only bodies that are not in it, and never mesh what that build meshes.
     std::vector<MeshAhead::Body> to_mesh;
-    if (with_display)
+    if (with_display && with_mesh)
         for (const std::string& sid : solid_order) {
             if (consumed.count(sid)) continue;
             const TopoDS_Shape& shape = std::get<SolidResult>(*results.at(sid)).shape;
@@ -2474,6 +2475,21 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
                 new_body_cache.emplace(ck, hit);
                 g_cc_bodies_reused.fetch_add(1, std::memory_order_relaxed);
                 ++body_num;
+                continue;
+            }
+
+            if (!with_mesh) {
+                aicm::AicmBody b;  // named for the owner map
+                b.body_id = body_num++;
+                b.name = sid;
+                bodies.push_back(std::move(b));
+                encoded_bodies.push_back(nullptr);
+                result.shapes.push_back(shape);
+                note_shape_owners(sid);
+                BodyInfo bi;
+                bi.name = sid;
+                bi.kind = kind;
+                result.bodies_info.push_back(std::move(bi));
                 continue;
             }
 
@@ -2605,7 +2621,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
 
     result.body_count = static_cast<int>(with_display ? bodies.size() : result.shapes.size());
     const auto _write_t0 = std::chrono::steady_clock::now();
-    if (with_display) {
+    if (with_display && with_mesh) {
         if (has_encoded_body) result.aicm = cc_write_bodies(bodies, encoded_bodies);
         else result.aicm = aicm::write_aicm(bodies);
     }
@@ -2782,7 +2798,7 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
         cache->snaps = std::move(new_snaps);
         cache->volumes = volumes.take();
         cache->corrected_fillets = std::move(corrected_fillets);
-        if (!truncated && bc) {
+        if (!truncated && bc && with_mesh) {
             // Rebase slices on this result so a few surviving bodies do not pin
             // an older, much larger AICM packet.
             try { cc_index_body_cache(*cache, doc, quality); }

@@ -383,6 +383,8 @@ struct Session {
     // doc_set_display_quality changes it, drops the compile + per-body mesh caches and
     // re-tessellates; it is a VIEW setting, so it never touches `doc` or the revision.
     ::geom::DisplayQuality display_quality = ::geom::default_display_quality();
+    // A dry run's scratch copy: only its report is read, so its bodies are not meshed.
+    bool report_only = false;
 
     bool is_assembly() const {
         return doc.is_object() && doc.value("schema", std::string()) == "aicad.asm/1";

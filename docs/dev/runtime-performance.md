@@ -693,6 +693,13 @@ A check tries each proposed fix on a copy of the part. It saved the unchanged pa
 five times. All trials now open the same saved copy until the part changes. On a plate with 196 holes, four
 bosses and rounded edges that takes about 1.2 s off a `dfm_check` of 7 to 11 s, with the same answers.
 
+A trial fillet only has to show whether it builds. It now uses the engine's dry run (`doc_dry_run_ops`) in place
+of opening a copy, and a dry run no longer meshes its bodies, because its reply is only the build report. On an
+imported part with 663 faces a trial fillet takes 0.4 s instead of 1.3 s. A refused one now names its reason. A rib
+that can grow in two directions is refused at the second web found; it used to fuse every further one into the
+whole body first. The two rib trials of that part take 5.4 s instead of 13.6 s, and the whole `dfm_check`
+13-14 s instead of 20-22 s. The reports of 32 trial edits and 59 random edits on imported parts are the same.
+
 The search for support that no tool can reach compared two full distance maps with a small radius. It now
 grows the occupied cells by that radius, on packed bits, which gives the same cells in a tenth of the time.
 Each reported cluster also worked out the bounds of every triangle again; they are now kept. For 240 components

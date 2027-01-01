@@ -325,11 +325,14 @@ nlohmann::json config_effective_features(const nlohmann::json& features,
 // (shape_face_owners/shape_edge_owners) — a component's owning feature for an assembly pick.
 // It meshes nothing and returns no display data; with_display then only selects the
 // checkpoints a display compile saved.
+// `with_mesh=false` is for a dry run, which reports on the features and is then dropped: bodies
+// that are not cached get no mesh and no volume or area, so never keep its result or its cache.
 CompileResult compile_document(const nlohmann::json& doc, const nlohmann::json& env,
                                CompileCache* cache = nullptr,
                                ::geom::DisplayQuality quality =
                                    ::geom::DisplayQuality::Fine,
-                               bool with_display = true, bool with_owners = false);
+                               bool with_display = true, bool with_owners = false,
+                               bool with_mesh = true);
 
 // Per-body appearance (C26 colour + C32-A RealView material) for AICM body ordinal `body_num`
 // (1-based). Reads doc["appearances"]["b<body_num>"] — a bare [r,g,b] (colour only) or

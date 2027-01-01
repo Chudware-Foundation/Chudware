@@ -227,6 +227,7 @@ public:
     std::optional<CompileResult> prepare(::geom::DisplayQuality quality, bool with_display,
                                          bool with_owners);
     CompileResult compile(::geom::DisplayQuality quality, bool with_display, bool with_owners);
+    bool with_mesh = true;  // false: see compile_document
 
     // The features as built (active configuration applied), and how many the rollback bar keeps.
     const json& effective_features() const { return *features_; }
