@@ -5802,3 +5802,16 @@ along a grid of lines through a fine mesh. If they are wrong or the Boolean fail
 with more than 1000 faces together, the volumes and `residual_regions` come from the lines; they are
 estimates then, usually within 0.1% of the volume. The reply is `degraded` only when neither can be
 trusted. `render_diff` reports `boolean_failed` when its volumes fail the same check.
+
+## Overlaps of bodies that nearly coincide (append-only, 2027-01-01)
+
+The Boolean behind `eval_interference`, `eval_model_integrity` and `eval_feature_overlap` can lose
+the material that two nearly coincident bodies share and still report success. It is now checked. An
+`eval_interference` pair whose Common lost material, failed, or took longer than 60 s has
+`method:"lines"`, `approximate:true` and `volume_approximate:true`: its volume is measured along a
+grid of lines through a fine mesh, usually within 0.1%. Such a pair has no `overlap_bbox` or
+`overlap_centroid` and an empty `overlap_mesh`. It stays in `pair_failures` when the lines cannot
+tell the overlap from zero. The limit is tested between two pairs of faces, so a single slow pair of
+faces can exceed it. Pairs of the other two calls carry `volume_approximate:true` when their
+volume comes from the lines. A `boolean` feature with `op:"cut"` fails when its cut left such
+material in the body.
