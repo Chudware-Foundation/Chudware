@@ -30,6 +30,7 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -258,4 +259,42 @@ TEST_CASE("a very thin tube with a flange gets rings of elements too") {
   }
   const double exact = M_PI * ((rim * rim - bore * bore) * thick + (std::pow(bore + wall, 2) - bore * bore) * (height - thick));
   CHECK(volume == doctest::Approx(exact).epsilon(5e-4));
+}
+
+TEST_CASE("finer elements beside a flange stay on a round wall") {
+  constexpr double wall = 2.0, bore = 100.0, height = 60.0, thick = 8.0;
+  const auto rod = [](double radius, double low, double high) {
+    return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, low), gp_Dir(0, 0, 1)), radius, high - low).Shape();
+  };
+  const TopoDS_Shape solid = BRepAlgoAPI_Cut(BRepAlgoAPI_Fuse(rod(bore + wall, 0, height), rod(bore + 12, 0, thick)).Shape(), rod(bore, -1, height + 1)).Shape();
+  const auto path = std::filesystem::temp_directory_path() / "chudware_flanged_tube.step";
+  STEPControl_Writer writer;
+  REQUIRE(writer.Transfer(solid, STEPControl_AsIs) == IFSelect_RetDone);
+  REQUIRE(writer.Write(path.string().c_str()) == IFSelect_RetDone);
+  MeshOptions options;
+  options.order = 2;
+  options.inner_corner_ratio = 4.0;
+  const MeshOut mesh = mesh_step(path.string(), options);
+  std::filesystem::remove(path);
+  REQUIRE_MESSAGE(mesh.ok, mesh.error);
+  CHECK(mesh.note.find("rings fitted") == std::string::npos);
+  CHECK_MESSAGE(mesh.note.find("times smaller beside sharp inner corners") != std::string::npos, mesh.note);
+  std::map<std::array<int, 3>, int> faces;
+  for (std::size_t e = 0; e < mesh.tets.size(); e += 10)
+    for (int skip = 0; skip < 4; ++skip) {
+      std::array<int, 3> face{};
+      for (int i = 0, j = 0; i < 4; ++i)
+        if (i != skip) face[j++] = mesh.tets[e + i];
+      std::sort(face.begin(), face.end());
+      ++faces[face];
+    }
+  double off = 0.0;
+  for (const auto& [face, count] : faces)
+    for (const int n : face) {
+      const double* p = &mesh.points[3 * n];
+      const double r = std::hypot(p[0], p[1]);
+      if (count == 1 && p[2] > thick + 1e-6 && p[2] < height - 1e-6) off = std::max(off, std::min(std::abs(r - bore), std::abs(r - bore - wall)));
+    }
+  MESSAGE("farthest node from the wall: " << off << " mm, " << mesh.tets.size() / 10 << " elements");
+  CHECK(off < 1e-3);
 }

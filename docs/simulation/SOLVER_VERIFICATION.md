@@ -2349,8 +2349,7 @@ above, a wall of 1/455 of the radius gives 1.01 of `0.605 E t/r`, and a design l
 Such a wall gets one row of quadratic elements, laid out in rings, with thinner layers beside a flange. Under pressure inside, the bend at a clamp follows
 shell theory within 2.2 % of the widening with elements of 3 mm on a wall of 0.5 mm, 1.0 % with 2 mm and 0.5 % with 1.4 mm. It works for parts made of
 full cylinders round one axis and flat faces across it. A hole in a flange or a cone leaves the part to the general mesher, which takes long over walls
-this thin, can refuse them, and can place elements beside sharp inner corners up to half such a wall off the surface
-(`test_end_to_end_theory_live.py`, `test_tet10_thin_wall`).
+this thin and can refuse them (`test_end_to_end_theory_live.py`, `test_tet10_thin_wall`).
 
 **Thin round walls** through `run_fea_buckling`, steel, radius 60 and wall 0.6 mm where nothing else is given:
 

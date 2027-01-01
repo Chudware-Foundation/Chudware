@@ -17,6 +17,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -4088,6 +4089,58 @@ void stop_if_cancelled() {
     throw MeshCancelled{};
 }
 
+// Nodes from `first` on halve an edge, so on a round wall those on its surface stand on a chord. Move them onto the surface of
+// the part itself. Its display triangles are no help: they can be further off than the chord, and elements beside a sharp
+// inner corner once stood 0.12 mm away from a wall of 0.25 mm. A node stays where an element would turn inside out or become worse than `sound`.
+void put_on_surface(const LoadedModel &loaded, double h, std::size_t first, double sound, const std::vector<Tet> &cells,
+                    std::vector<Eigen::Vector3d> &nodes) {
+  std::vector<pm::mesh::BoundarySupport> owners;
+  pm::mesh::BoundaryProjectionContext onto;
+  if (!pm::pipeline::make_boundary_projection(*loaded.model.cad, h, &onto, &owners)) return;
+  std::map<std::array<uint32_t, 3>, int> uses;
+  std::vector<std::vector<std::size_t>> star(nodes.size() - first);
+  for (std::size_t c = 0; c < cells.size(); ++c) {
+    bool fresh = false;
+    for (const uint32_t n : cells[c])
+      if (n >= first) star[n - first].push_back(c), fresh = true;
+    if (!fresh) continue;
+    for (int skip = 0; skip < 4; ++skip) {
+      std::array<uint32_t, 3> face{};
+      for (int i = 0, j = 0; i < 4; ++i)
+        if (i != skip) face[j++] = cells[c][i];
+      std::sort(face.begin(), face.end());
+      ++uses[face];
+    }
+  }
+  std::vector<char> outside(nodes.size() - first, 0);
+  for (const auto &[face, count] : uses)
+    if (count == 1)
+      for (const uint32_t n : face)
+        if (n >= first) outside[n - first] = 1;
+  for (std::size_t i = 0; i < outside.size(); ++i) {
+    if (!outside[i]) continue;
+    const Eigen::Vector3d before = nodes[first + i];
+    pm::mesh::BoundarySupport owner;
+    auto target = onto.target(before, owner);
+    if (!target || (target->point - before).norm() > 0.25 * h) continue;
+    const auto shape = [&](std::size_t c) {
+      const auto &t = cells[c];
+      return pm::mesh::validity::tet_shape_quality(nodes[t[0]], nodes[t[1]], nodes[t[2]], nodes[t[3]]);
+    };
+    for (const std::size_t c : star[i]) {
+      const double was = shape(c);
+      nodes[first + i] = target->point;
+      const double is = shape(c);
+      nodes[first + i] = before;
+      if (!(is * was > 0.0) || std::abs(is) < std::min(std::abs(was), std::abs(sound))) {
+        target.reset();
+        break;
+      }
+    }
+    if (target) nodes[first + i] = target->point;
+  }
+}
+
 // Where walls meet in a sharp inner corner the stress has no limit, and what elements miss there falls only about as fast as
 // they shrink. In a part of thin walls that is most of the error of a frequency or a buckling load. So the elements beside
 // such edges are halved until they are `options.inner_corner_ratio` times smaller than the rest, and widen with the distance.
@@ -4144,14 +4197,15 @@ void refine_inner_corners(const LoadedModel &loaded, const MeshOptions &options,
       }
       if ((done = marks.empty())) break;
       if (cells.size() + marks.size() > most) break;
-      auto split = pm::mesh::local_refine_tets(nodes, std::vector<Tet>(cells), marks, nullptr, &loaded.model.surface, nullptr,
-                                               kMaxProjectionSagFraction);
+      auto split = pm::mesh::local_refine_tets(nodes, std::vector<Tet>(cells), marks);
       if (split.tets.size() <= cells.size() || split.tets.size() > most || worst_shape(split.nodes, split.tets) < sound) break;
       nodes = std::move(split.nodes);
       cells.assign(split.tets.begin(), split.tets.end());
     }
     if (!done) break;
     reached = ratio;
+    put_on_surface(loaded, h, mesh.nodes.size(), sound, cells, nodes);
+    away.clear();
     mesh.nodes = nodes;
     mesh.elements.clear();
     mesh.elements.reserve(cells.size());
