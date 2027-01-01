@@ -1669,7 +1669,7 @@ In both steps the kernel took the square of the number of holes in the board:
 
 The import also measured every body exactly, for values the reply does not contain.
 
-Middle time of three alternating runs on a 20-thread Linux laptop busy with other work, processor time
+Middle time of three alternating runs on a 12-thread Linux laptop busy with other work, processor time
 including the process that reads the file:
 
 | Board | Before | After | Processor time before | After |
