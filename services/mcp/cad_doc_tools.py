@@ -22,6 +22,7 @@ from .tool_registry import context_doc_unless, result_contract
 
 from .cad_common import (
     _CUR,
+    close_own_doc,
     forget_scratch_doc,
     is_scratch_doc,
     MATERIAL_UNSET_HINT,
@@ -10807,7 +10808,7 @@ def register_cad_doc_tools(mcp: FastMCP) -> None:
                                    if isinstance(e, dict) and e.get("doc_id") == d), None)
             drawings_before = open_drawings(d)
             method = "doc_discard" if discard and cb.active_daemon_mode() else "doc_close"
-            r = cb.call(method, {"doc_id": d})
+            r = cb.call(method, {"doc_id": d}) if method == "doc_discard" else close_own_doc(d)
             if r.get("ok") is False:
                 return _dumps({**r, "doc_id": d})
             # A completed close (including daemon detach while another client keeps the

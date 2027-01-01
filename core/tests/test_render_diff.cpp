@@ -349,7 +349,15 @@ TEST_CASE("render_diff: both modes share one camera and volumes come from geomet
 
 // (6) The kernel loses the whole overlap of two nearly coincident eggs, so there are no pieces to
 // draw. The volumes are measured along lines instead of being left out.
-TEST_CASE("render_diff: volumes of a split that the kernel got wrong come from lines") {
+// A production build imports only through a worker verified against the signed install manifest,
+// which a build tree lacks (see the release DISABLED list in core/CMakeLists.txt).
+#if defined(CHUDWARE_DEVELOPER_BUILD)
+constexpr bool kImportsInBuildTree = true;
+#else
+constexpr bool kImportsInBuildTree = false;
+#endif
+TEST_CASE("render_diff: volumes of a split that the kernel got wrong come from lines" *
+          doctest::skip(!kImportsInBuildTree)) {
     gp_GTrsf stretch;
     stretch.SetValue(1, 1, 1.5);
     stretch.SetValue(2, 2, 1.1);

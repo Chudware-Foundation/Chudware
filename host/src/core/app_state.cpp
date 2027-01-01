@@ -2922,8 +2922,13 @@ static bool commitDocMeshFromParsed(AppState& st, render::DocMesh& doc, std::str
     }
 
 
-    if (!st.idPass->setDoc(doc, err)) return false;
-    if (!st.overlays->setDoc(doc, err)) return false;
+    // The highlights draw from the picking buffers, so both change together.
+    if (!st.idPass->setDoc(doc, err)) {
+        std::string discard;
+        st.overlays->setDoc(render::DocMesh(), discard);
+        return false;
+    }
+    if (!st.overlays->setDoc(doc, err, st.idPass)) return false;
 
     // Solid Bodies visibility: a rebuild with the SAME body-id list keeps the user's hidden set
     // (hide-by-ordinal is stable while the body set is unchanged); a different list — a feature

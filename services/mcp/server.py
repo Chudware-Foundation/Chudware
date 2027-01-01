@@ -2129,11 +2129,16 @@ def _install_threaded_dispatch(server) -> None:
     (Python threads cannot be interrupted) and keeps the gate until it does.
     """
     import anyio
+    from services.mcp import idle_memory
 
     manager = getattr(server, "_tool_manager", None)
     tools = getattr(manager, "_tools", None)
     if not tools or getattr(manager, "_chudware_threaded", False):
         return
+    idle = idle_memory.QuietTimer((
+        (idle_memory.TRIM_AFTER_S, idle_memory.return_free_pages),
+        (idle_memory.DROP_AFTER_S, idle_memory.drop_geometry)))
+    idle.start()
 
     def wrap(name, fn):
         gated = _tool_is_gated(name)
@@ -2143,6 +2148,7 @@ def _install_threaded_dispatch(server) -> None:
             await _default_project_dir_from_roots(server)
             abandoned = threading.Event()
 
+            @idle.call()
             def body():
                 if not gated:
                     return fn(**kwargs)
@@ -2528,6 +2534,8 @@ def _exit_now_after_engine_drain() -> None:
 
 def main() -> None:
     _reexec_with_fast_malloc()  # fast-allocator preload (best-effort, before any core alloc)
+    from services.mcp import idle_memory
+    idle_memory.limit_free_heap()
     from services.paths import use_private_temp_folder
     use_private_temp_folder()
     # Arm the sweeps AFTER the possible re-exec (execve does not run atexit handlers)

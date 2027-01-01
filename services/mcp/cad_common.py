@@ -2753,7 +2753,34 @@ def close_asm_query_docs(asm_doc: str) -> None:
     # if one close fails, after releasing the lease lock.
     with contextlib.ExitStack() as stack:
         for doc_id, _stamp in readers.values():
-            stack.callback(cb.call, "doc_close", {"doc_id": doc_id})
+            stack.callback(close_own_doc, doc_id)
+
+
+def close_own_doc(doc_id: str) -> dict:
+    """Close a document for every thread of this process. Each has its own daemon connection,
+    and a plain close only lets go of the one that the calling thread uses."""
+    return cb.call("doc_close", {"doc_id": doc_id, **({"own_process": True}
+                                                      if cb.active_daemon_mode() else {})})
+
+
+def release_asm_query_docs() -> None:
+    """Close the mate readers of every assembly; a later mate opens the ones it needs again."""
+    from .daemon_bridge import client
+
+    if not _ASM_QUERY_DOCS:
+        return
+    daemon = cb.active_daemon_mode()
+    try:
+        if daemon and not client().connected():
+            client().connect(spawn=False)  # never start an engine only to close documents
+        here = (owner_key(), cb._engine_start_id())
+        with _ASM_QUERY_LOCK:
+            assemblies = [key[2] for key in _ASM_QUERY_DOCS if key[:2] == here]
+        for asm_doc in assemblies:
+            close_asm_query_docs(asm_doc)
+    finally:
+        if daemon:
+            client().close()
 
 
 def forget_touched_doc(doc_id: str, run_id=None) -> None:
@@ -2764,6 +2791,12 @@ def forget_touched_doc(doc_id: str, run_id=None) -> None:
     # Release the closed document's geometry as soon as it is forgotten.
     for cache in (_MESH_CACHE, _TOPO_CACHE, _FACE_CLOUD_CACHE):
         cache.pop(doc_id, None)
+
+
+def drop_geometry_caches() -> None:
+    """Forget the mesh, topology and face points of the last document that was read."""
+    for cache in (_MESH_CACHE, _TOPO_CACHE, _FACE_CLOUD_CACHE):
+        cache.clear()
 
 
 def rollback_hidden_features(tree: Any) -> list[str]:
@@ -5595,30 +5628,32 @@ def _face_world_points(doc_id: str, match: dict) -> list:
 
 
 def _activate_tess(doc_id: str) -> tuple:
-    """(tessellation handle, doc_activate reply without the tree) for the document's CURRENT revision.
+    """(token, doc_activate reply without the tree) for the document's CURRENT revision.
 
-    The AICM handle carries the revision, so it keys every per-revision cache here. doc_activate
-    serves the engine's warm compile (a JSON serialize); doc_rebuild would recompile and
-    re-tessellate the whole part just to hand back the same token. ("", {}) when the engine
-    has nothing to show; a transport outage propagates."""
+    The token is (tessellation handle, revision) and keys every per-revision cache here. The
+    handle alone does not: revisions with the same mesh share one, although their faces can
+    belong to other features. doc_activate serves the engine's warm compile (a JSON serialize);
+    doc_rebuild would recompile and re-tessellate the whole part just to hand back the same
+    token. (None, {}) when the engine has nothing to show; a transport outage propagates."""
     try:
         rb = cb.call("doc_activate", {"doc_id": doc_id, "with_tree": False}) or {}
     except Exception as exc:  # noqa: BLE001
         _reraise_transport(exc)
-        return "", {}
-    return ((rb.get("tess") or {}).get("aicm_path")) or "", rb
+        return None, {}
+    handle = (rb.get("tess") or {}).get("aicm_path")
+    return ((handle, rb.get("revision")) if handle else None), rb
 
 
-_FACE_CLOUD_CACHE: dict = {}      # doc_id -> (revision token, {sid: [(x,y,z), ...]})
+_FACE_CLOUD_CACHE: dict = {}      # doc_id -> (_activate_tess token, {sid: [(x,y,z), ...]})
 
 
 def _face_cloud_memo(doc_id: str) -> dict:
     """The {sid: world points} memo for `doc_id`, emptied whenever the model changes.
 
     doc_face_points costs ~3.5 ms a face (it re-samples the triangulation), and a whole-document
-    attribution asks for several. The engine's tessellation handle carries the revision — the
-    same invalidation trick _doc_mesh uses — so an edit empties this by itself and a describe/
-    inspect/render burst over one unchanged model pays for each face exactly once."""
+    attribution asks for several. _activate_tess's token names the revision, as for _doc_mesh,
+    so an edit empties this by itself and a describe/inspect/render burst over one unchanged
+    model pays for each face exactly once."""
     token, _ = _activate_tess(doc_id)
     if not token:
         return {}                 # no revision to key on — never serve a stale cloud
@@ -6470,7 +6505,7 @@ _MAX_CALLOUTS = 5                 # legibility cap; omitted ones are named in th
 _CALLOUT_MIN_PIXEL_FRAC = 0.003   # a feature must hold >=0.3% of the frame to earn a callout
 _HLR_TRI_BUDGET = 2_000_000       # above this the depth pass is skipped (caption says so)
 _RASTER_BATCH_PX = 1 << 17        # candidate pixels per vectorised raster batch (cache-sized)
-_MESH_CACHE: dict = {}            # doc_id -> (aicm_handle, mesh)
+_MESH_CACHE: dict = {}            # doc_id -> (_activate_tess token, mesh)
 
 
 def _annot_font(size: int = 13):
@@ -6534,28 +6569,31 @@ def _doc_mesh(doc_id: str) -> Optional[dict]:
     `face_id`/`edge_id` are the OCCT topo ids, which are exactly the
     1-based doc_query enumeration index on that body (the same join doc_tree.owner_map and
     _feature_owned_matches use), so a sid or a feature id maps straight onto mesh geometry.
-    Cached per (doc_id, aicm handle) — the handle carries the revision, so an edit
-    invalidates it automatically."""
+    Cached per (doc_id, _activate_tess token), so an edit invalidates it automatically."""
     try:
         import numpy as np  # noqa: PLC0415
     except Exception:  # noqa: BLE001
         return None
-    handle, rb = _activate_tess(doc_id)
-    if not handle:
+    token, rb = _activate_tess(doc_id)
+    if not token:
         return None
     selection = _render_selection(doc_id)
     # Hiding a component can leave the original AICM handle unchanged.
-    cache_key = (handle, selection["ids"]) if selection else handle
+    cache_key = (token, selection["ids"]) if selection else token
     cached = _MESH_CACHE.get(doc_id)
     if cached and cached[0] == cache_key:
         return cached[1]
+    # One document's mesh at a time, and not the old one beside the next while that is read:
+    # these arrays are the big allocation.
+    cached = None
+    _MESH_CACHE.clear()
     try:
         from services.aicm_handoff import read_handoff  # noqa: PLC0415
         from services.sim.aicm_read import read_aicm  # noqa: PLC0415
     except Exception:  # noqa: BLE001
         return None
     try:
-        parsed = read_aicm(read_handoff(handle))
+        parsed = read_aicm(read_handoff(token[0]), copy=False, normals=False)
     except Exception:  # noqa: BLE001
         return None
 
@@ -6564,44 +6602,42 @@ def _doc_mesh(doc_id: str) -> Optional[dict]:
         ids = set(selection["ids"])
         bodies = [b for b in bodies if b.get("body_id") in ids]
     vertices = sum(len(b["pos"]) for b in bodies)
-    index_type = np.int32 if vertices <= np.iinfo(np.int32).max else np.int64
-    pos_parts, idx_parts, faces, edges = [], [], [], []
-    vbase = 0
-    tbase = 0
-    last_body = 0
+    bodies = [b for b in bodies if len(b["pos"]) and len(b["idx"])]
+    if not bodies:
+        return None
+    # The parsed arrays are views of the packet. Each goes straight to its place in the
+    # result, so the packet and the result are all there is at the peak.
+    pos = np.empty((sum(len(b["pos"]) for b in bodies), 3), dtype=np.float64)
+    idx = np.empty((sum(len(b["idx"]) for b in bodies), 3),
+                   dtype=np.int32 if vertices <= np.iinfo(np.int32).max else np.int64)
+    points = np.empty((sum(len(b["edge_pts"]) for b in bodies), 3), dtype=np.float64)
+    faces, edges = [], []
+    vbase = tbase = pbase = last_body = 0
     for b in bodies:
-        p = np.asarray(b.get("pos"), dtype=np.float64).reshape(-1, 3)
-        t = np.asarray(b.get("idx")).reshape(-1, 3)
-        if p.size == 0 or t.size == 0:
-            continue
-        if int(t.max()) >= len(p) or int(t.min()) < 0:
+        p, t, epts = b["pos"], b["idx"], b["edge_pts"]
+        if int(t.max()) >= len(p):
             return None
-        bid = int(b.get("body_id") or 0)
+        bid = int(b["body_id"])
         last_body = max(last_body, bid)
-        pos_parts.append(p)
-        idx_parts.append(t.astype(index_type))
-        if vbase:
-            idx_parts[-1] += vbase
-        for fr in (b.get("faces") or []):
+        pos[vbase:vbase + len(p)] = p
+        tris = idx[tbase:tbase + len(t)]
+        tris[:] = t
+        tris += vbase
+        points[pbase:pbase + len(epts)] = epts
+        for fr in b["faces"]:
             faces.append({"body": bid, "face_id": int(fr["face_id"]),
                           "first_tri": int(fr["first_tri"]) + tbase,
                           "tri_count": int(fr["tri_count"]),
-                          "surf_type": int(fr.get("surf_type", 0))})
-        epts = b.get("edge_pts")
-        if epts is not None:
-            epts = np.asarray(epts, dtype=np.float64).reshape(-1, 3)
-            for er in (b.get("edges") or []):
-                a = int(er["first_pt"]); n = int(er["pt_count"])
-                if n >= 2:
-                    edges.append({"body": bid, "edge_id": int(er["edge_id"]),
-                                  "pts": epts[a:a + n]})
-        vbase += p.shape[0]
-        tbase += t.shape[0]
-    if not pos_parts:
-        return None
+                          "surf_type": int(fr["surf_type"])})
+        for er in b["edges"]:
+            a, n = pbase + er["first_pt"], er["pt_count"]
+            if n >= 2:
+                edges.append({"body": bid, "edge_id": int(er["edge_id"]),
+                              "pts": points[a:a + n]})
+        vbase += len(p)
+        tbase += len(t)
+        pbase += len(epts)
 
-    pos = pos_parts[0] if len(pos_parts) == 1 else np.concatenate(pos_parts, axis=0)
-    idx = idx_parts[0] if len(idx_parts) == 1 else np.concatenate(idx_parts, axis=0)
     tri_face = np.full(idx.shape[0], -1, dtype=np.int32)
     for fi, fr in enumerate(faces):
         tri_face[fr["first_tri"]:fr["first_tri"] + fr["tri_count"]] = fi
@@ -6619,7 +6655,6 @@ def _doc_mesh(doc_id: str) -> Optional[dict]:
             "edges": edges, "last_body": last_body,
             "solid_body_ids": solid_ids,
             "body_components": components}
-    _MESH_CACHE.clear()  # one doc's mesh at a time — these arrays are the big allocation
     _MESH_CACHE[doc_id] = (cache_key, mesh)
     return mesh
 
@@ -8101,7 +8136,7 @@ def _components_in_frame(mesh: dict, FI, names: dict, cap_owner=None) -> list:
     return sorted(out, key=lambda c: -c[1])
 
 
-_TOPO_CACHE: dict = {}            # doc_id -> (aicm_handle, _doc_topo_maps result)
+_TOPO_CACHE: dict = {}            # doc_id -> (_activate_tess token, _doc_topo_maps result)
 
 
 # Only the single-component camera and its overlay can use an incomplete roster.
@@ -8147,20 +8182,22 @@ def _doc_topo_maps(doc_id: str) -> dict:
     """{"face": [match,...], "edge": [match,...]} in doc_query enumeration order, so index i
     is topo id i+1 — the id the whole document is addressed by. On a multi-body doc that is
     NOT the AICM per-body face_id/edge_id; _mesh_topo_index does that join. Also gives
-    sid -> topo lookups. Cached per revision the way _doc_mesh is (the tessellation handle
-    carries it): one planner grid asks for these maps once per tile, and the doc_query pair
-    costs ~40 ms on a dense part. A single component detail may have only that
-    component's face records. Callers must treat the result as read-only."""
-    handle, _ = _activate_tess(doc_id)   # "" = no revision to key on: never serve a stale map
+    sid -> topo lookups. Cached per revision the way _doc_mesh is: one planner grid asks for
+    these maps once per tile, and the doc_query pair costs ~40 ms on a dense part. A single
+    component detail may have only that component's face records. Callers must treat the
+    result as read-only."""
+    token, _ = _activate_tess(doc_id)   # None = no revision to key on: never serve a stale map
     focused = _FOCUSED_TOPO.get()
-    if focused and focused[:2] == (doc_id, handle):
+    if focused and focused[:2] == (doc_id, token):
         return focused[2]
     selection = _render_selection(doc_id)
-    if selection and handle:
-        handle = (handle, selection["ids"])
+    if selection and token:
+        token = (token, selection["ids"])
     cached = _TOPO_CACHE.get(doc_id)
-    if handle and cached and cached[0] == handle:
+    if token and cached and cached[0] == token:
         return cached[1]
+    cached = None
+    _TOPO_CACHE.clear()           # one document at a time, like _MESH_CACHE
     out = {"face": [], "edge": [], "face_sid": {}, "edge_sid": {}}
     complete = True
     for of in ("face", "edge"):
@@ -8177,9 +8214,8 @@ def _doc_topo_maps(doc_id: str) -> dict:
             ms = [m for m in ms if m["body"] in selection["query_ids"]]
         out[of] = ms
         out[of + "_sid"] = {str(m.get("sid")): i + 1 for i, m in enumerate(ms) if m.get("sid")}
-    if handle and complete:
-        _TOPO_CACHE.clear()       # one document at a time, like _MESH_CACHE
-        _TOPO_CACHE[doc_id] = (handle, out)
+    if token and complete:
+        _TOPO_CACHE[doc_id] = (token, out)
     return out
 
 

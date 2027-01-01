@@ -167,6 +167,35 @@ def test_doc_list_other_writer_distinguishes_writer_groups(scratch_daemon):
         for client in (owner, sibling, outsider, plain):
             client.close()
 
+
+def test_close_for_the_whole_process_ignores_its_other_connections(scratch_daemon):
+    """An MCP server has one connection per worker thread, and each attaches what it edits."""
+    a = DaemonClient(writer_group="group-a")
+    b = DaemonClient(writer_group="group-a")
+    other = DaemonClient(writer_group="group-b")
+    a.connect()
+    scratch_daemon.append(_pid(a))
+    b.connect()
+    other.connect()
+    try:
+        doc = a.call("doc_new", {"name": "one-process"})["doc_id"]
+        assert b.call("doc_apply_ops", {"doc_id": doc, "ops": BOX_OPS})["revision"] == 1
+        assert a.call("doc_close", {"doc_id": doc, "own_process": True})["detached"] is False
+        assert doc not in [row["doc_id"] for row in b.call("doc_list")["docs"]]
+
+        doc = a.call("doc_new", {"name": "two-processes"})["doc_id"]
+        assert b.call("attach_doc", {"doc_id": doc, "mode": "rw"})["ok"]
+        assert other.call("attach_doc", {"doc_id": doc, "mode": "ro"})["ok"]
+        assert a.call("doc_close", {"doc_id": doc, "own_process": True})["detached"] is True
+        # The refused close leaves the sibling attached, so its edits still land.
+        assert b.call("doc_apply_ops", {"doc_id": doc, "ops": BOX_OPS})["revision"] == 1
+        assert other.call("detach_doc", {"doc_id": doc})["ok"]
+        assert b.call("doc_close", {"doc_id": doc, "own_process": True})["detached"] is False
+    finally:
+        for client in (a, b, other):
+            client.close()
+
+
 # ------------------------------------------------------- sequential writers
 
 

@@ -107,7 +107,8 @@ public:
     // Any edit (human or agent) newer than the last save.
     bool hasUnsavedChanges(const std::string& docId) const;
     int savedRevision(const std::string& docId) const;
-    bool closeBlockedBy(const std::string& docId, int requester) const;
+    // ownProcess: the other connections of the requester's process do not block.
+    bool closeBlockedBy(const std::string& docId, int requester, bool ownProcess = false) const;
     // Explicit discard of an AI document (any origin but "gui") without human edits:
     // read-only views of other clients (an app mirror tab) and the requester's own agent
     // turn do not keep it alive. Drops those holders and returns true when nothing else
@@ -170,11 +171,13 @@ public:
     // ignoreReadOnly: only a read-write attachment holds the document, not a read-only view
     // (an app mirror tab) or a client that has just read it; only an
     // explicit discard released by releaseForDiscard passes it.
+    // closer: a client that closes the document for its whole process, whose connections
+    // then do not hold it. 0 when each connection counts.
     bool reapToken(const std::string& docId, std::uint64_t& token,
-                   bool ignoreReadOnly = false) const;
+                   bool ignoreReadOnly = false, int closer = 0) const;
     bool closeAbandoned(const std::string& docId, std::uint64_t token,
                         const std::string& reason, const std::function<bool()>& closeFn,
-                        bool ignoreReadOnly = false);
+                        bool ignoreReadOnly = false, int closer = 0);
 
     // True while `clientId` still holds at least one attachment. A connection with no
     // attachments, no in-flight call and no recent traffic is a PARKED connection, not
@@ -299,6 +302,8 @@ private:
     int rwCountLocked(const DocState& d) const;
     const std::string& writerGroupLocked(int clientId) const;
     bool sameWriterLocked(int a, int b) const;
+    bool sameProcessLocked(int a, int b) const;
+    bool heldLocked(const DocState& d, int closer, bool ignoreReadOnly) const;
     long& lastSeenRevLocked(DocState& d, int clientId);
     void forgetDetachedGroupLocked(DocState& d, int clientId);
     // Queue an event for every subscriber of `docId` except `exceptClient`. Drops the

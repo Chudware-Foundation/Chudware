@@ -286,13 +286,13 @@ def _thickness_fields(replies: list[tuple[int, dict, dict]]) -> list:
     def read(body: int) -> dict:
         params, reply = published[body]
         try:
-            return read_aicm(read_handoff(str(reply["aicm_path"])))
+            return read_aicm(read_handoff(str(reply["aicm_path"])), copy=False)
         except Exception:  # noqa: BLE001 -- released; what a daemon-side read raises varies
             again = cb.call("eval_thickness", params)
             if any(again.get(key) != reply.get(key)
                    for key in ("min_thickness_mm", "mean_thickness_mm", "n_sampled")):
                 raise
-            return read_aicm(read_handoff(str(again["aicm_path"])))
+            return read_aicm(read_handoff(str(again["aicm_path"])), copy=False)
 
     return [(body, functools.partial(read, body)) for body in published]
 
@@ -746,11 +746,11 @@ def _thinnest_wall_faces(doc_id: str, fields: list, *, metadata: dict | None = N
             values = np.asarray(scalar.get("values"), dtype=float)
             if body is None or len(values) != body["n_verts"]:
                 continue
-            tri_face = np.zeros(body["n_tris"], dtype=np.int64)
+            tri_face = np.zeros(body["n_tris"], dtype=np.uint32)
             for face in body["faces"]:
                 tri_face[face["first_tri"]:face["first_tri"] + face["tri_count"]] = \
                     face["face_id"]
-            vert_face = np.zeros(body["n_verts"], dtype=np.int64)
+            vert_face = np.zeros(body["n_verts"], dtype=np.uint32)
             vert_face[body["idx"].reshape(-1)] = np.repeat(tri_face, 3)
             order = np.argsort(values, kind="stable")
             order = order[np.isfinite(values[order])]

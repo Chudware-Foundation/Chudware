@@ -126,6 +126,7 @@ void meshReferenceShotTick(AppState& st);
 bool meshReferenceShotEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& done);
 
 void projectChatTick(AppState& st);
+void chatStoreTick(AppState& st);
 bool projectChatEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& breakLoop);
 void compactUiTick(AppState& st);
 bool compactUiEndFrame(AppState& st, int dw, int dh, const char* screenshotPath, bool& breakLoop);
