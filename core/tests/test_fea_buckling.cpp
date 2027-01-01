@@ -324,6 +324,115 @@ TEST_CASE("buckling: a peak of stress lowers the load by how much the shape bend
     CHECK(buckling_with_yielding(2.0, 200.0, {{1.0, 200.0}, {0.0, 50.0}}) == doctest::Approx(1.0 * (1.0 - 1.0 / 8.0)).epsilon(1e-5));
 }
 
+namespace {
+constexpr double kPostE = 70000.0, kPostNu = 0.3, kPostYield = 50.0;
+// The elastic load of a post and the one at which it gives way when its metal softens.
+std::array<double, 2> post_loads(const Column& c) {
+    const auto r = chudware::sim::fea_buckling_solve(c.points, c.tets, kPostE, kPostNu, c.fixed, {c.forces, {}}, 1, 10);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    const chudware::sim::SteadyLoad load{c.forces, {}};
+    return {r.load_factors[0], chudware::sim::LoadedPart(c.points, c.tets, kPostE, kPostNu, c.fixed, load, r.reference_displacement, false, 10)
+                                   .gives_way_at(kPostYield, r.load_factors[0])};
+}
+// The square post `c` made `times` as thick under `load_times` the load.
+Column thicker(Column c, double times, double load_times) {
+    for (std::size_t n = 0; n < c.points.size(); n += 3) c.points[n] *= times, c.points[n + 1] *= times;
+    for (double& f : c.forces) f *= load_times;
+    return c;
+}
+}  // namespace
+
+TEST_CASE("buckling: a column whose metal softens gives way at Johnson's load") {
+    // 10 x 10 x 200 mm under -100 N: 1 MPa. Three times as thick: a stocky one.
+    for (const double times : {1.0, 2.0, 3.0}) {
+        const Column c = thicker(column(true, -100.0), times, times * times);
+        const auto [elastic, softened] = post_loads(c);
+        const double johnson = elastic <= 0.5 * kPostYield ? elastic : kPostYield * (1.0 - kPostYield / (4.0 * elastic));
+        std::printf("post %.0f mm thick: elastic %.2f MPa, softened %.2f, Johnson %.2f\n", 10 * times, elastic, softened, johnson);
+        CHECK(softened == doctest::Approx(johnson).epsilon(0.01));
+    }
+}
+
+TEST_CASE("buckling: a column under a load beside its axis moves as the secant formula says") {
+    Column c = column(true, -100.0);
+    const double offset = 2.0, length = 200.0, width = 10.0;
+    double total = 0.0, moment = 0.0;
+    for (std::size_t n = 0; n < c.points.size(); n += 3) {  // the same load, spread so that its middle lies `offset` beside the axis
+        const double beside = c.points[n] - 0.5 * width;
+        c.forces[n + 2] *= 1.0 + 12.0 * offset * beside / (width * width);
+        total += c.forces[n + 2], moment += c.forces[n + 2] * beside;
+    }
+    REQUIRE(moment / total == doctest::Approx(offset).epsilon(1e-6));
+    const chudware::sim::SteadyLoad load{c.forces, {}};
+    const auto r = chudware::sim::fea_buckling_solve(c.points, c.tets, kPostE, kPostNu, c.fixed, load, 1, 10);
+    REQUIRE_MESSAGE(r.ok, r.error);
+    chudware::sim::LoadedPart part(c.points, c.tets, kPostE, kPostNu, c.fixed, load, r.reference_displacement, false, 10);
+    const auto sideways = [&](const std::vector<double>& moved) {
+        double sum = 0.0;
+        int count = 0;
+        for (std::size_t n = 0; n < moved.size(); n += 3)
+            if (c.points[n + 2] == length) sum += moved[n], ++count;
+        return std::abs(sum) / count;
+    };
+    for (const double share : {0.01, 0.25, 0.5, 0.8, 0.95}) {
+        const auto moved = part.movement(share * r.load_factors[0]);
+        REQUIRE(!moved.empty());
+        const double at = share * r.load_factors[0] * sideways(moved), secant = offset * (1.0 / std::cos(0.5 * kPi * std::sqrt(share)) - 1.0);
+        std::printf("at %.2f of the buckling load the top moves %.4f mm, by the secant formula %.4f\n", share, at, secant);
+        CHECK(at == doctest::Approx(secant).epsilon(0.02));
+    }
+    CHECK(part.movement(1.01 * r.load_factors[0]).empty());
+}
+
+TEST_CASE("buckling: a tube that yields under outside pressure collapses at Johnson's load, and sooner when the pressure turns with the wall") {
+    const double E = 200000, nu = 0.3, length = 400;
+    const Tube t = tube(25, 2, length, 32, 40);
+    const auto elastic = chudware::sim::fea_buckling_solve(t.points, t.tets, E, nu, t.fixed, {t.forces, t.outside}, 1, 10);
+    REQUIRE_MESSAGE(elastic.ok, elastic.error);
+    REQUIRE(elastic.pressure_turns);
+    double stress = 0.0;  // the average half way along the tube, away from the clamps
+    int count = 0;
+    for (std::size_t n = 0; n < elastic.reference_von_mises.size(); ++n)
+        if (std::abs(t.points[3 * n + 2] - 0.5 * length) < 1.0) stress += elastic.reference_von_mises[n], ++count;
+    REQUIRE(count > 0);
+    stress /= count;
+    const double yields = 1.2 * elastic.load_factors[0] * stress;  // so that yielding takes a fifth of the load
+    const auto softened = [&](bool turns) {
+        const chudware::sim::SteadyLoad load{t.forces, t.outside};
+        return chudware::sim::LoadedPart(t.points, t.tets, E, nu, t.fixed, load, elastic.reference_displacement, turns, 10)
+            .gives_way_at(yields, 2.0 * elastic.load_factors[0]);
+    };
+    const double turning = softened(true), keeping = softened(false), johnson = elastic.load_factors[0] * 1.2 * (1.0 - 1.2 / 4.0);
+    std::printf("tube that yields: elastic %.3f MPa, Johnson %.3f, softened %.3f, pressure that keeps its direction %.3f\n", elastic.load_factors[0], johnson, turning,
+                keeping);
+    CHECK(turning == doctest::Approx(johnson).epsilon(0.03));
+    CHECK(turning < 0.97 * keeping);
+}
+
+TEST_CASE("buckling: a stocky post that yields is found beside a slender one that buckles first") {
+    const Column slender = thicker(column(true, -100.0), 1.0, 2.0);
+    Column both = slender, stocky = thicker(column(true, -100.0), 3.0, 9.0 * 10.0);
+    const auto first = post_loads(slender), second = post_loads(stocky);
+    REQUIRE(first[0] < second[0]);        // the slender one buckles first
+    REQUIRE(second[1] < 0.5 * first[1]);  // the other one gives way first
+    const int moved = static_cast<int>(both.points.size() / 3);
+    for (std::size_t n = 0; n < stocky.points.size(); n += 3) stocky.points[n] += 100.0;
+    both.points.insert(both.points.end(), stocky.points.begin(), stocky.points.end());
+    both.forces.insert(both.forces.end(), stocky.forces.begin(), stocky.forces.end());
+    for (int n : stocky.tets) both.tets.push_back(n + moved);
+    for (int n : stocky.fixed) both.fixed.push_back(n + moved);
+    const auto together = post_loads(both);
+    std::printf("slender %.3f -> %.3f, stocky %.3f -> %.3f, both %.3f -> %.3f\n", first[0], first[1], second[0], second[1], together[0], together[1]);
+    CHECK(together[0] == doctest::Approx(first[0]).epsilon(1e-6));
+    CHECK(together[1] == doctest::Approx(second[1]).epsilon(0.01));
+    // The one shape that was found bends nothing where the metal yields.
+    const auto r = chudware::sim::fea_buckling_solve(both.points, both.tets, kPostE, kPostNu, both.fixed, {both.forces, {}}, 1, 10);
+    REQUIRE(r.ok);
+    CHECK(chudware::sim::buckling_with_yielding(r.load_factors[0], kPostYield,
+                                                chudware::sim::strained_points(both.points, both.tets, 10, kPostE, kPostNu, r.reference_displacement, {},
+                                                                               r.mode_shapes.data())) > 2.0 * together[1]);
+}
+
 TEST_CASE("buckling: a thin round wall gets the lowest share that tests gave, a tube that bends as a whole does not") {
     const double E = 200000, nu = 0.3;
     const auto walls = [&](const Tube& t, const std::vector<double>& forces, const std::vector<chudware::sim::FeaPressureFacet>& pressure,

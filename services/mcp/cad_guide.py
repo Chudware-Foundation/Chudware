@@ -306,8 +306,8 @@ run_fea_buckling(fixtures, load, material, n_modes, size_mm=None, vtu_path=None,
   linear eigenvalue BUCKLING on the real CAD tet10 mesh, with static face/load syntax.
   modes contain load_factor and participation; critical_load_factor<1 buckles below the
   reference load. Read critical_load_n, mesh_quality and provenance.solver="engine".
-  yield_load_factor is the multiple at which the most stressed spot yields. Judge buckling of a real part by
-  design_load_factor: it is lower than critical_load_factor where the metal that bends nears yielding, and where a thin
+  yield_load_factor is the multiple at which the most stressed spot yields, with the part bent by that load. Judge buckling of a real part by
+  design_load_factor: it is lower than critical_load_factor where metal nears yielding, in any shape, and where a thin
   curved wall buckles, which real tubes and tanks do well below the load of a perfect one. Below 1, yield_load_factor
   fails the part too. curved_wall then gives the wall, the share of the load and its source. When a dent above
   the n_modes shapes sets the factor, more shapes come back than asked for.
@@ -4874,6 +4874,9 @@ def cad_guide_text(topic: str = "") -> str:
             "     fuzzy_tolerance_mm: its overlap classification/volume are approximate.\n"
             "     fallback_extrema_disjoint marks positive-distance evidence for a\n"
             "     constituent after Boolean failures; it can coexist with fuzzy fallback.\n"
+            "     method=lines (approximate=true) marks nearly coincident bodies, such as a\n"
+            "     part inserted twice: the Boolean failed there, so the volume is measured\n"
+            "     along lines and the pair has no overlap_bbox.\n"
             "     clipped_common marks an exact (not approximate) Common recovered after\n"
             "     the direct one failed, by clipping one body to the other's bounds.\n"
             "     For ok=false, summary names the first failed pair and its\n"

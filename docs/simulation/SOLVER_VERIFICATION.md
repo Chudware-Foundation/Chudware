@@ -764,15 +764,51 @@ fraction of this load. `design_load_factor` is an estimate of what a real part c
    dividing `λ = 4 λe s (1 − s)` by `s` gives Johnson's parabola `λ = λy (1 − λy/(4 λe))` with `λy = σy/σ`: a quarter below both limits where
    they are equal. A peak of stress counts by how much the shape bends the part there. At the clamped ends of a short column that is little.
 
-Step 2 keeps the shape of the elastic part. One that yields may find an easier shape, so by itself the step reads a little high. It also says
-nothing about a place that yields without bending in the shape. So `design_load_factor` can lie above `yield_load_factor`, which goes by the
-highest stress anywhere, and both have to be checked. Every shape that was found goes through both steps and the lowest load counts.
+3. *Yielding in any shape, with the part bent by its load.* Step 2 keeps the shapes of the elastic part. One whose metal softens can find an easier
+   shape, or give way in a limb that the elastic shapes do not bend at all: a stocky post that yields beside a slender one that buckles first. And a
+   load that stands beside the axis of a column bends it, stands farther beside it then, and bends it more. So the balance of the softened part is
+   solved again at the load itself.
+
+   The rule of step 2, `ds/de = 4 s (1 − s)` from `s = ½` on, is the slope of one stress-strain curve: `s = e` up to ½ and `s = 1 / (1 + e^(2 − 4e))` above,
+   where `e` is the strain as the stress an elastic part would have, over the yield stress. It levels off at the yield stress. At load `λ`
+   the movement `λu` has to satisfy `(K_s(λu) + λ G_s(u)) u = f`, where `K_s` has the stiffness `s/e` and `G_s` the stress that the metal really carries. It holds when such a balance exists
+   and is stable: `φᵀ(K_t + λ G_s)φ > 0` for every shape `φ`, with the stiffness `ds/de` for further strain, at least 2 %. A Cholesky factorization exists exactly then, as
+   in step 4 of the proof. The load where that ends is found by halving, to 0.8 %.
+
+Every shape that was found goes through steps 1 and 2, step 3 stands for all the others, and the lowest load counts.
+
+*A straight part under even stress carries Johnson's load by step 3 too.* The load sets the stress, `s = λσ/σy`, whatever the movement. Then `K_t = τ(s) K`, so the
+part is stable up to `λ = τ(λσ/σy) λe`, which is the equation of step 2. ∎ Where heat presses on a held part, the strain is set instead, yielding relieves
+the stress, and step 2 stays the lower one.
+
+*A load beside the axis.* While the metal is elastic, `(K + λG) u = f` is the equation of the secant formula: the top of a post that is clamped below moves by
+`e (sec(½π √(λ/λe)) − 1)`. `yield_load_factor` is the load at which the stress of this movement reaches the yield stress. It is not in proportion to the load.
+
+| Posts of 200 mm, E 70 GPa, yield 50 MPa, clamped below | Elastic | Johnson | Step 3 |
+|---|---|---|---|
+| 10 mm square | 36.0 MPa | 32.7 | 32.7 |
+| 20 mm square | 143.5 MPa | 45.7 | 45.8 |
+| 30 mm square | 320.4 MPa | 48.1 | 48.2 |
+| 10 and 30 mm on one base under 3.6 and 23.1 MPa, one shape asked for: load factor | 9.73 | 2.08, the thick one | 2.08. Steps 1 and 2 alone: 8.93 |
+
+Steel posts of 20 mm square (E 200 GPa, yield 250 MPa), clamped below, with the load beside the axis. Mean stress in MPa. The collapse was calculated apart from
+the solver, from fibres along the post, with the curve above and with metal that is elastic until it yields:
+
+| Length, load beside the axis | First yield: secant formula | `yield_load_factor` | Collapse: curve | Collapse: elastic until it yields | `design_load_factor` | Both before |
+|---|---|---|---|---|---|---|
+| 300 mm, 3.3 mm | 82.9 | 83.0 | 88.5 | 92.4 | 88.4 | 119 and 124 |
+| 300 mm, 10 mm | 47.2 | 47.2 | 55.7 | 58.0 | 55.6 | 57.7 and 88.9 |
+| 150 mm, 3.3 mm | 112.9 | 112.8 | 136.6 | 139.6 | 136.8 | 123 and 186 |
+
+Dents and bends of the real part that the model does not have are still not counted, apart from the walls of step 1.
+
+`design_load_factor` can still lie above `yield_load_factor`, which goes by the highest stress anywhere, and both have to be checked.
 
 A part that bends first can hide a dent of a thin wall above the shapes that were asked for, and the dent can still give way first. So the search goes on:
 let `κ` be the lowest share that any wall of the part can get, read from its radius and thickness at up to 300 places on its round surfaces. A shape
 with the elastic factor `λ` keeps at least `κλ` of step 1, so once `κλ` of the highest shape found reaches the lowest load so far, no higher one can lower it by
-step 1. It ends at 40 shapes with the warning `wall_dents_not_all_judged` if that is not reached. Step 2 is not in this bound: a higher shape that bends the part only where it yields
-early can be missed. A tube of radius 20, wall 0.4 and length 378 mm in plastic (E 2000 MPa), held at one end and pressed on the other, bends at 0.273 of
+step 1. It ends at 40 shapes with the warning `wall_dents_not_all_judged` if that is not reached. Step 3 covers higher shapes that yield, but without the share
+of step 1: a dent above the shapes that were found, in a thin curved wall that also nears yielding, can still be judged up to that share too high. A tube of radius 20, wall 0.4 and length 378 mm in plastic (E 2000 MPa), held at one end and pressed on the other, bends at 0.273 of
 0.605 E t/R and its rim dents at 0.308, of which tests leave 0.678:
 
 | | Shapes asked for | `design_load_factor` without the search | With it |
@@ -789,6 +825,10 @@ early can be missed. A tube of radius 20, wall 0.4 and length 378 mm in plastic 
 `the work of a force on a rigid arm is exact to second order in the tilt of its face`,
 `buckling: yielding takes from the load well before the part yields as a whole`,
 `buckling: a peak of stress lowers the load by how much the shape bends the part there`,
+`buckling: a column whose metal softens gives way at Johnson's load`,
+`buckling: a stocky post that yields is found beside a slender one that buckles first`,
+`buckling: a column under a load beside its axis moves as the secant formula says`,
+`buckling: a tube that yields under outside pressure collapses at Johnson's load, and sooner when the pressure turns with the wall`,
 `buckling: a thin round wall gets the lowest share that tests gave, a tube that bends as a whole does not`.
 Measured in [section 4](#buckling).
 
@@ -2349,8 +2389,7 @@ above, a wall of 1/455 of the radius gives 1.01 of `0.605 E t/r`, and a design l
 Such a wall gets one row of quadratic elements, laid out in rings, with thinner layers beside a flange. Under pressure inside, the bend at a clamp follows
 shell theory within 2.2 % of the widening with elements of 3 mm on a wall of 0.5 mm, 1.0 % with 2 mm and 0.5 % with 1.4 mm. It works for parts made of
 full cylinders round one axis and flat faces across it. A hole in a flange or a cone leaves the part to the general mesher, which takes long over walls
-this thin, can refuse them, and can place elements beside sharp inner corners up to half such a wall off the surface
-(`test_end_to_end_theory_live.py`, `test_tet10_thin_wall`).
+this thin and can refuse them (`test_end_to_end_theory_live.py`, `test_tet10_thin_wall`).
 
 **Thin round walls** through `run_fea_buckling`, steel, radius 60 and wall 0.6 mm where nothing else is given:
 

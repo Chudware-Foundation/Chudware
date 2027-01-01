@@ -6,11 +6,12 @@
 
 #include "geom/airfoil.h"
 #include "geom/booleans.h"
+#include "geom/common_check.h"
 #include "geom/dress.h"
 #include "geom/edge_analysis.h"
 #include "geom/geometry_analysis.h"
 #include "geom/minimum_distance.h"
-#include "geom/mirror_lines.h"
+#include "geom/line_volumes.h"
 #include "geom/self_check.h"
 #include "util/thread_pool.h"
 
@@ -827,10 +828,14 @@ public:
         BRepGProp::VolumeProperties(common.Shape(), properties);
         overlap = std::abs(properties.Mass());
         if (!std::isfinite(overlap)) throw std::runtime_error("invalid_overlap_volume");
+        if (const auto lines = chudware::geom::corrected_common_volume(a.shape, b.shape, common.Shape())) {
+            overlap = *lines;
+            approximate = true;
+        }
     }
 
     double distance = 0.0, overlap = 0.0;
-    bool distance_ok = false;
+    bool distance_ok = false, approximate = false;
     const char* phase = "distance";
 
 private:
@@ -1133,17 +1138,21 @@ json doc_eval_model_integrity(const std::string& doc_id, const json& params) {
                 throw std::runtime_error("invalid_solid_source");
             const std::optional<IntegrityPairMetrics> reused = known_pair(a, b);
             double overlap = 0.0;
+            bool approximate = false;
             if (reused) {
                 evidence.distance = reused->distance;
                 overlap = reused->overlap;
+                approximate = reused->approximate;
             } else if (const auto made = measured_pairs.find(key);
                        check_overlap && made != measured_pairs.end()) {
                 evidence.distance = made->second.distance;
                 overlap = made->second.overlap;
+                approximate = made->second.approximate;
             } else {
                 measure.run(operand(a), operand(b), check_overlap);
                 evidence.distance = measure.distance;
                 overlap = measure.overlap;
+                approximate = measure.approximate;
             }
             evidence.distance_ok = true;
             if (check_overlap) {
@@ -1158,6 +1167,7 @@ json doc_eval_model_integrity(const std::string& doc_id, const json& params) {
                     out["pairs"].push_back({{"a", solids[a].id}, {"b", solids[b].id},
                         {"distance_mm", evidence.distance}, {"overlap_volume_mm3", overlap},
                         {"relation", relation}});
+                    if (approximate) out["pairs"].back()["volume_approximate"] = true;
                 }
             }
             // A nearest-only distance is NOT full pair evidence. In particular it
@@ -1167,7 +1177,7 @@ json doc_eval_model_integrity(const std::string& doc_id, const json& params) {
                 solids[a].next_index != no_memo && solids[b].next_index != no_memo) {
                 const auto new_key = std::minmax(solids[a].next_index, solids[b].next_index);
                 if (next->pairs.size() < IntegrityMemo::max_pairs || next->pairs.count(new_key)) {
-                    next->pairs.emplace(new_key, IntegrityPairMetrics{evidence.distance, overlap});
+                    next->pairs.emplace(new_key, IntegrityPairMetrics{evidence.distance, overlap, approximate});
                 } else {
                     previous.reset();
                     next.reset();
@@ -1220,7 +1230,7 @@ json doc_eval_model_integrity(const std::string& doc_id, const json& params) {
                 try {
                     IntegrityPairMeasure measure(budget_s);
                     measure.run(*operands[a], *operands[b], true);
-                    made[static_cast<std::size_t>(i)] = {measure.distance, measure.overlap};
+                    made[static_cast<std::size_t>(i)] = {measure.distance, measure.overlap, measure.approximate};
                 } catch (...) {
                 }
             });
@@ -2049,18 +2059,29 @@ json doc_eval_feature_overlap(const std::string& doc_id, const json& params) {
     // The pairs are independent, so their booleans run on the pool. NonDestructive keeps
     // each one from editing the tools (shared by every pair and by the compile cache).
     std::vector<double> common_volumes(candidates.size(), -1.0);  // -1: the boolean failed
+    std::vector<char> by_lines(candidates.size(), 0);
     chudware::pool::shared().parallel_for(static_cast<int>(candidates.size()), [&](int k) {
         try {
             BRepAlgoAPI_Common common;
             TopTools_ListOfShape args, tools;
-            args.Append(r.tool_recs[candidates[k].first].tool);
-            tools.Append(r.tool_recs[candidates[k].second].tool);
+            const TopoDS_Shape& first = r.tool_recs[candidates[k].first].tool;
+            const TopoDS_Shape& second = r.tool_recs[candidates[k].second].tool;
+            args.Append(first);
+            tools.Append(second);
             common.SetArguments(args);
             common.SetTools(tools);
             common.SetNonDestructive(Standard_True);
             common.SetRunParallel(Standard_False);
-            common.Build();
-            if (common.IsDone()) common_volumes[k] = eval_vol_or_zero(common.Shape());
+            // Tools that nearly coincide can keep the boolean busy for minutes.
+            Handle(SelfIntersectBudget) budget = new SelfIntersectBudget(60.0);
+            common.Build(budget->Start());
+            const bool done = common.IsDone() && !budget->broke();
+            if (done) common_volumes[k] = eval_vol_or_zero(common.Shape());
+            if (const auto lines = done ? chudware::geom::corrected_common_volume(first, second, common.Shape())
+                                        : chudware::geom::shared_volume_by_lines(first, second)) {
+                common_volumes[k] = *lines;
+                by_lines[k] = 1;
+            }
         } catch (const Standard_Failure&) {
         }
     });
@@ -2121,6 +2142,7 @@ json doc_eval_feature_overlap(const std::string& doc_id, const json& params) {
                 concern = "cut_filled";  // a later boss fills the whole earlier cut
             }
             if (concern) pair["concern"] = concern;
+            if (by_lines[k]) pair["volume_approximate"] = true;
             pair_vec.push_back(std::move(pair));
         }
     }
