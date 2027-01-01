@@ -215,6 +215,7 @@ void Overlays::ensureCommonProgram() {
 }
 
 bool Overlays::setDoc(const DocMesh& doc, std::string& err) {
+    ++docGeneration_;
     int linked = 0;
     glGetProgramiv(prog_, GL_LINK_STATUS, &linked);
     if (!linked) { err = "overlays program link failed"; return false; }

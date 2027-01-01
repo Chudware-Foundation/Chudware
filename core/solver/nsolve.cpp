@@ -42,16 +42,16 @@ double max_abs(const Eigen::VectorXd& v) {
 // Minimum-norm least squares, with numpy's rcond=None singular-value cutoff.
 // Retained for dense steps and rank-deficient sparse fallbacks.
 Eigen::VectorXd lstsq(const Eigen::MatrixXd& A, const Eigen::VectorXd& b) {
-    Eigen::BDCSVD<Eigen::MatrixXd> svd(A, Eigen::ComputeThinU | Eigen::ComputeThinV);
-    const Eigen::VectorXd& s = svd.singularValues();
+    const Svd svd = checked_svd(A, Eigen::ComputeThinU | Eigen::ComputeThinV);
+    const Eigen::VectorXd& s = svd.S;
     double smax = s.size() ? s(0) : 0.0;
     double cutoff = 2.220446049250313e-16 *
                     static_cast<double>(std::max(A.rows(), A.cols())) * smax;
-    Eigen::VectorXd utb = svd.matrixU().transpose() * b;
+    Eigen::VectorXd utb = svd.U.transpose() * b;
     Eigen::VectorXd z(s.size());
     for (Eigen::Index i = 0; i < s.size(); ++i)
         z(i) = (s(i) > cutoff) ? (utb(i) / s(i)) : 0.0;
-    return svd.matrixV() * z;
+    return svd.V * z;
 }
 
 // Exact-path normal solve (oracle parity): retain numpy.linalg.lstsq's min-norm

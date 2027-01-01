@@ -1550,6 +1550,40 @@ project folder once per source file, in every parent folder, though only an asse
 need it. On an assembly of 240 components with 24 part files, `doc_resolve_pick` went from 12.6-13.7 ms to
 5.7-6.8 ms and `doc_solve_mates` from 36-42 ms to 23-28 ms.
 
+### The 3D view with a form open
+
+The app keeps the finished picture of the 3D view and shows it again while nothing in it changed. It did
+so only in the Model workspace with no form open. With a feature or mate form open, and always in Simulate
+and Manufacture, it drew the whole model again in every frame: each key typed in the form and each move of the
+mouse over it. The stamp of the picture now also covers what these views add to it: the picks of the open
+form, the signs, arrows and welds of a study, flow lines, toolpaths and the stock. CPU time of the GUI
+thread for one frame, with OpenGL in software (Mesa llvmpipe), as on a PC without a usable graphics
+driver, two runs each:
+
+| Document | Fillet form open | Simulate | Manufacture |
+|---|---|---|---|
+| Plate, 1,030 faces | 81-83 -> 2.5-2.8 ms | 81 -> 2.2 ms | 80 -> 2.4-2.7 ms |
+| Plate, 3,031 faces | 212 -> 2.6-2.8 ms | 210-216 -> 2.0-2.5 ms | 208-213 -> 2.5-2.7 ms |
+| Assembly, 75 members | 35-36 -> 2.1-2.3 ms | 35-36 -> 2.2-2.3 ms | 35-36 -> 2.4-2.5 ms |
+| Assembly, 300 members | 130-133 -> 2.1-2.3 ms | 130-131 -> 2.1-2.2 ms | 128-130 -> 2.4-2.5 ms |
+
+With a graphics card most of this time is the card's. Turning the model, a preview of the form, a hover
+and a pick draw it once, as before. Toolpath playback, the exploded view, piping and hydraulic scenes,
+measurements and drags still draw every frame. `CHUDWARE_SHOT=sketchstall` fails if an idle form
+redraws the view.
+
+### Opening a board in the app
+
+Opening a KiCad file held up the whole app until the engine had read it. The app now keeps running
+and the status line counts the seconds, as for a part. Going back to the tab of a schematic or board
+fetched and parsed the whole document each time. The app now names the revision it shows, and the
+engine sends the document only if it has moved on. The longest GUI-thread frame, in CPU time, when
+opening a board of 100, 200 and 400 parts went from 188, 404 and 826 ms to 19, 43 and 82 ms (up to
+98 in a second run), and a schematic of 400 resistors from 150 to 20 ms. Most of what is left reads
+the answer into the editor. Going back to the board of 400 parts took one frame of 82 to 85 ms and
+now none above 22 ms; an ordinary frame of that board takes 17 to 19 ms. `CHUDWARE_SHOT=docstall`
+checks both.
+
 ### Large sketches and mate solves
 
 Systems with at least 128 unknowns solve each step with a sparse QR. Eigen's version pivots
@@ -1584,8 +1618,27 @@ mate. The worst residual grew in 16 and shrank in 31. In the two sets where it w
 mate points by one rounding step changed statuses and residuals of the old build more often than
 that. Sketches do not use the separate groups.
 
-Parts in one large connected group are still factored together, and finding which of their mates are
-redundant takes longer than that: about 7 s for a free plate with 75 pins, with or without a conflict.
+Parts in one large connected group are still factored together: a free plate with 150 pins and a
+conflict takes 10 to 13 s, nearly all of it in 32 dense factorizations of all 906 unknowns.
+
+### Redundant mates in a large free group
+
+A mate is redundant if it does not raise the rank of its group, which is the number of singular values
+above a fixed limit. They used to be computed for the whole group at every mate. With nothing fixed
+all parts are one group. Now each group keeps the motions its mates leave free, and a mate adds one for
+each of its rows that clearly moves something in them. Two bounds make that exact. No motion left over
+changes any row by half the limit, so the rank is no higher; one count for the finished group shows
+that the rows that were added are independent, so it is no lower. Where a bound does not hold, the
+singular values are counted as before. A plate and its pins, nothing fixed, CPU seconds of a solve:
+
+| Pins | Before | Now |
+|---:|---:|---:|
+| 75 | 1.9 | 0.3 |
+| 150 | 20 | 0.9 |
+| 300 | not run | 1.6 |
+
+Eigen's `BDCSVD` must not decide such a count, or give a null space, unchecked. It is wrong for some
+matrices with independent or equal blocks (`core/solver/row_space.h`).
 
 ### Defining a new sketch
 

@@ -3788,6 +3788,23 @@ static double endOpenProgress(uint64_t ticket) {
     return -1.0;
 }
 
+static std::string s_statusBeforeOpen;
+static int s_statusKindBeforeOpen = 0;
+
+uint64_t featureTreeBeginOpen(AppState& st, const std::string& path) {
+    if (s_openProgress.empty()) {
+        s_statusBeforeOpen = st.status;
+        s_statusKindBeforeOpen = st.statusKind;
+    }
+    return beginOpenProgress(st, path);
+}
+
+void featureTreeEndOpen(AppState& st, uint64_t ticket) {
+    const bool ours = st.status == s_openStatusText;
+    endOpenProgress(ticket);
+    if (ours && s_openProgress.empty()) setOpenStatus(st, s_statusBeforeOpen, s_statusKindBeforeOpen);
+}
+
 // How the engine served the doc_open just adopted: "loaded from saved build cache", or "rebuilt"
 // plus the engine's cache_miss_reason. Empty when the engine doesn't report cache use at all.
 static std::string openCacheNote(const core::DocMirror& m) {

@@ -119,6 +119,7 @@ EcadPt EcadMirror::localToWorld(const EcadPt& p, const EcadPt& pos, float angleD
 void EcadMirror::loadFromTree(const nlohmann::json& resp) {
     // Clear parsed geometry but keep caller-owned visibility state and the active schematic
     // sheet candidate across rebuilds. parseSch() keeps that sheet only when it still exists.
+    ++loads_;
     revision_ = -1;
     name_.clear();
     sheets_.clear(); symbols_.clear(); wires_.clear(); buses_.clear(); busEntries_.clear();

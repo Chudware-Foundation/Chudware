@@ -275,6 +275,7 @@ public:
     // it can be fed a half-built response. Clears prior state first. Cheap enough to call on every
     // successful mutation.
     void loadFromTree(const nlohmann::json& resp);
+    int  loads() const { return loads_; }  // how often a document was read, for the scenarios
 
     // ---- top-level state ----
     Kind        kind()     const { return kind_; }
@@ -363,7 +364,7 @@ private:
     void parseCompileShared(const nlohmann::json& compile);
 
     Kind kind_ = Kind::None;
-    int  revision_ = -1;
+    int  revision_ = -1, loads_ = 0;
     std::string docId_;
     std::string name_;
 
