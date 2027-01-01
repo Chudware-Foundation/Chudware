@@ -1870,9 +1870,9 @@ Processor time in seconds for plates with n round holes, middle of three alterna
 | STEP export of 4 different plates, before | 1.53 | 15.4 | 70.5 | |
 | after | 0.89 | 3.9 | 10.2 | |
 
-Apart from the time and the numbers in names the kernel makes up, the files are the same to the
-byte: 440 generated parts, half of them with loops that share a corner, 372 documents, and 16 real
-models.
+Apart from the time and the numbers in names the kernel makes up, the STEP files are the same to
+the byte: 440 generated parts, half of them with loops that share a corner, 372 documents, and 16
+real models.
 
 ### 3D models of circuit boards
 
