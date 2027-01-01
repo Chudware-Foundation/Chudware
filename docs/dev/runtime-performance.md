@@ -446,8 +446,8 @@ An edit takes as long as before, 440 ms of CPU time. An undo or redo took 190 ms
 it may have to make a mesh again: it no longer integrates the volume of a body that an earlier build measured.
 
 Meshes are only taken off while nobody can read shapes without the document's lock (`UnlockedShapeUse`): a recovery
-save, a dry run, a drawing, or a build that was given up. 580 random histories of up to 40 steps (108 of them cut short by the test script) gave the same replies,
-display meshes and saved files as before, 420 of them with a budget of zero.
+save, a dry run, a drawing, or a build that was given up. 580 random histories of up to 40 steps (108 of them cut short
+by the test script) gave the same replies, display meshes and saved files as before, 420 of them with a budget of zero.
 
 Only flat faces with many edge nodes gain. Curved faces keep their meshes, which take the full meshing time to make
 again: an imported part with many rounded faces keeps 7 MB for each hole drilled through it, as before.
