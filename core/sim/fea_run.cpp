@@ -9349,11 +9349,11 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
         const SupportGround ground = ground_supports(supports.soft, points, tets, nodes_per_elem);
         if (!ground.error.empty()) return fail("fea_buckling: " + ground.error);
         const SteadyLoad load{ground.extended(nodal_forces, 3), pressure.facets, pressure.arms, Eigen::Vector3d::Zero(), held_mpa};
-        const auto solve = [&](int modes) {
+        const auto solve = [&](int modes, const FeaBucklingResult* earlier) {
             chudware::prof::phases::PhaseScope phase("solve");
             FeaBucklingResult found = fea_buckling_solve(
                 ground.points(points), tets, E_mpa, nu, ground.fixed(supports.fixed_nodes), load, modes, nodes_per_elem, max_load_factor,
-                job.token(), supports.roller_dofs, ground.springs);
+                job.token(), supports.roller_dofs, ground.springs, earlier);
             if (!found.ok) return found;
             ground.take_off(found.mode_shapes, 3);
             ground.take_off(found.reference_displacement, 3);
@@ -9362,7 +9362,7 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
             found.n_nodes = static_cast<int>(n_nodes), found.n_dof = 3 * found.n_nodes;
             return found;
         };
-        FeaBucklingResult result = solve(n_modes);
+        FeaBucklingResult result = solve(n_modes, nullptr);
         if (!result.ok) return fail(result.error);
         // The reference load may be any size, so judge the movement at the critical load.
         PartMovement movement = part_movement(points, result.reference_displacement);
@@ -9465,18 +9465,21 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
                 if (carries < design) design = carries, worst = wall, worst_mode = m + 1;
             };
             // A dent of a thin curved wall can lie above the shapes that were asked for and still give way first. So the search goes on
-            // until every higher shape would carry more even with the lowest share that a wall of this part can get.
+            // until every higher shape would carry more even with the lowest share that a wall of this part can get. Where that bound is
+            // nearly met it becomes the result: a dome has hundreds of shapes at almost the same load, and each of them carries at least that.
             // One shape takes about as long to find as sixteen, so the search widens in two steps.
             constexpr int kSearchedNext = 16, kMostSearched = 40;
+            constexpr double kNearly = 0.97, kNearlyAtLast = 0.9;
             const double least = walls.least_factor();
             int judged = 0;
             bool all = false;
             for (int searched = n_modes;;) {
                 for (; judged < result.n_modes; ++judged) judge(judged);
-                all = result.n_modes < searched || result.load_factors.back() * least >= design;  // fewer than asked for: there are no more
+                all = result.n_modes < searched || result.load_factors.back() * least >= (searched < kMostSearched ? kNearly : kNearlyAtLast) * design;  // fewer than asked for: there are no more
+                if (all && result.n_modes >= searched) design = std::min(design, result.load_factors.back() * least);
                 if (all || searched >= kMostSearched) break;
-                searched = searched < kSearchedNext ? kSearchedNext : kMostSearched;
-                FeaBucklingResult more = solve(searched);
+                searched = searched < kSearchedNext && !result.crowded ? kSearchedNext : kMostSearched;
+                FeaBucklingResult more = solve(searched, &result);
                 if (job.cancelled()) return fail("fea_buckling: cancelled");
                 if (!more.ok || more.n_modes < judged) break;
                 result = std::move(more);

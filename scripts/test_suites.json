@@ -108,6 +108,7 @@
       "tet10",
       "fea_friction",
       "fea_verification",
+      "sheet_mesh",
       "tet10_thin_wall",
       "thermal"
     ],

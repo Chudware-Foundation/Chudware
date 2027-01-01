@@ -478,6 +478,30 @@ TEST_CASE("buckling: a stocky post that yields is found beside a slender one tha
                                                                                r.mode_shapes.data())) > 2.0 * together[1]);
 }
 
+TEST_CASE("buckling: a thin tube with crowded shapes gives the same ones alone, in a wider search, and in one that starts from an earlier answer") {
+    // Pressed along its axis, with its free rim kept round, it has dozens of shapes within a few percent of the same load.
+    const double length = 30;
+    Tube t = tube(50, 0.4, length, 72, 9);
+    std::vector<double> forces(t.points.size(), 0.0);
+    std::vector<int> guided;
+    for (int n = 0; n < static_cast<int>(t.points.size() / 3); ++n)
+        if (t.points[3 * n + 2] == length) guided.push_back(3 * n), guided.push_back(3 * n + 1), forces[3 * n + 2] = -1.0;
+    t.fixed.erase(std::remove_if(t.fixed.begin(), t.fixed.end(), [&](int n) { return t.points[3 * n + 2] == length; }), t.fixed.end());
+    const auto solve = [&](int modes, const chudware::sim::FeaBucklingResult* earlier) {
+        return chudware::sim::fea_buckling_solve(t.points, t.tets, 70000, 0.3, t.fixed, {forces, {}}, modes, 10, 1e4, {}, guided, {}, earlier);
+    };
+    const auto first = solve(1, nullptr), wide = solve(8, nullptr), next = solve(8, &first);
+    for (const auto* r : {&first, &wide, &next}) REQUIRE_MESSAGE(r->ok, r->error);
+    REQUIRE(wide.n_modes == 8);
+    REQUIRE(next.n_modes == 8);
+    std::printf("8 shapes of a thin tube from %.5f to %.5f, crowded %d\n", wide.load_factors.front(), wide.load_factors.back(), first.crowded);
+    CHECK(first.crowded);
+    CHECK(first.load_factors[0] == doctest::Approx(wide.load_factors[0]).epsilon(1e-6));
+    for (int m = 0; m < 8; ++m) CHECK(next.load_factors[m] == doctest::Approx(wide.load_factors[m]).epsilon(1e-6));
+    CHECK(next.pressure_turns == wide.pressure_turns);
+    CHECK(next.reference_displacement == first.reference_displacement);
+}
+
 TEST_CASE("buckling: a thin round wall gets the lowest share that tests gave, a tube that bends as a whole does not") {
     const double E = 200000, nu = 0.3;
     const auto walls = [&](const Tube& t, const std::vector<double>& forces, const std::vector<chudware::sim::FeaPressureFacet>& pressure,
