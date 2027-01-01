@@ -94,6 +94,16 @@ void emptyState(const char* iconName, const char* msg, const char* sub) {
 
 void spinner(const char* prefix) { ui::kit::spinner(prefix); }
 
+void centeredSpinner(const char* label) {
+    ImGui::Dummy(ImVec2(0, ImGui::GetContentRegionAvail().y * 0.35f));
+    // The brand mark is one text line high and sits before the label.
+    const float w = ImGui::GetTextLineHeight() + ImGui::GetStyle().ItemInnerSpacing.x +
+                    ImGui::CalcTextSize(label).x;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
+                         std::max(0.0f, (ImGui::GetContentRegionAvail().x - w) * 0.5f));
+    spinner(label);
+}
+
 // ---- domain glyph / part icons ---------------------------------------------------------
 
 void domainGlyph(ImDrawList* dl, ImVec2 c, float r, const std::string& domain) {

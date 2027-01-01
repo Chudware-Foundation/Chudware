@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "imgui.h"
 #include "core/app_state.h"
@@ -233,33 +234,89 @@ void requestVisible(AppState& st, int first, int end, int margin) {
     for (int i = end; i < std::min(count, end + margin); ++i) requestThumb(st, S().results[i]);
 }
 
+// The buttons under an empty state, centred beneath its text. Stacked when the pane is too
+// narrow to hold them side by side.
+void emptyStateActions(AppState& st, bool offerSources) {
+    struct Item { const char* label; void (*run)(AppState&); };
+    std::vector<Item> items{{"Retry", [](AppState& s) { doSearch(s); }}};
+    if (activeFilterCount() > 0)
+        items.push_back({"Clear filters", [](AppState&) { clearPartFilters(); }});
+    if (offerSources)
+        items.push_back({"Open sources", [](AppState&) { S().vendorsPopupOpen = true; }});
+
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const float pad = ImGui::GetStyle().FramePadding.x * 4.0f;
+    const float avail = ImGui::GetContentRegionAvail().x;
+    const float left = ImGui::GetCursorPosX();
+    const auto width = [&](const Item& item) {
+        return std::min(avail, ImGui::CalcTextSize(item.label).x + pad);
+    };
+    float total = gap * static_cast<float>(items.size() - 1);
+    for (const auto& item : items) total += width(item);
+    const bool stacked = total > avail;
+
+    ImGui::Dummy(ImVec2(0.0f, ui::metrics::px(6.0f)));
+    void (*pressed)(AppState&) = nullptr;
+    for (size_t i = 0; i < items.size(); ++i) {
+        const float w = width(items[i]);
+        if (stacked || i == 0)
+            ImGui::SetCursorPosX(left + std::max(0.0f, (avail - (stacked ? w : total)) * 0.5f));
+        else
+            ImGui::SameLine(0.0f, gap);
+        const ImVec2 size(w, ImGui::GetFrameHeight());
+        if (i == 0 ? ui::kit::primaryButton(items[i].label, true, nullptr, size)
+                   : ui::kit::secondaryButton(items[i].label, true, nullptr, size))
+            pressed = items[i].run;
+    }
+    if (pressed) pressed(st);
+}
+
+// "3 of 7 web sources could not be searched", or without the total when it is unknown.
+std::string failedCountText(int failed) {
+    const int total = static_cast<int>(S().liveVendors.size());
+    if (total < failed || total == 0) return "Some web sources could not be searched";
+    return std::to_string(failed) + " of " + std::to_string(total) +
+           (total == 1 ? " web source" : " web sources") + " could not be searched";
+}
+
 bool resultsPreamble(AppState& st) {
     if (!S().results.empty()) return false;
     if (S().searching || S().liveStarting || S().liveSearching) {
-        spinner("Searching parts");
+        centeredSpinner("Searching parts");
         return true;
     }
-    const bool sourceFailure = std::any_of(S().notices.begin(), S().notices.end(),
-        [](const Notice& n) { return n.reason != "native_browse_deferred"; });
     if (!S().searchErr.empty()) {
-        ImGui::TextWrapped("Parts search unavailable: %s", S().searchErr.c_str());
-    } else if (!S().searchDone) {
+        emptyState("cancel_x", "Parts search unavailable", S().searchErr.c_str());
+        emptyStateActions(st, false);
+        return true;
+    }
+    if (!S().searchDone) {
         emptyState("parts_all", "Search for parts", "Enter a search or select a category.");
         return true;
-    } else if (sourceFailure && (S().sourceFilter == 2 || S().localTotal == 0)) {
-        emptyState("cancel_x", "Sources unavailable", "One or more sources could not be searched.");
-    } else if (S().searchBuf[0] || !S().selectedCategory.empty() || activeFilterCount()) {
-        emptyState("cancel_x", "No matching parts", "Try another search or clear the filters.");
-    } else if (!S().totalExact) {
+    }
+    const SourceProblems problems = describeProblems(S().notices, vendorLabelFor);
+    if (problems.needsQuery) {
+        emptyState("parts_all", "Type what you need", "Vendor sites are searched by name or part number.");
+        return true;
+    }
+    if (problems.failed > 0) {
+        const bool anyAnswered = std::any_of(S().liveVendors.begin(), S().liveVendors.end(),
+            [](const LiveVendor& v) { return v.status == "done"; });
+        const std::string body = anyAnswered
+            ? failedCountText(problems.failed) + ".\n" + problems.text() : problems.text();
+        emptyState("cancel_x", anyAnswered ? "No matching parts" : "Web sources could not be searched",
+                   body.c_str());
+        emptyStateActions(st, problems.needsUser);
+        return true;
+    }
+    if (S().searchBuf[0] || !S().selectedCategory.empty() || activeFilterCount())
+        emptyState("cancel_x", "No matching parts",
+                   activeFilterCount() ? "Try another search or clear the filters." : "Try another search.");
+    else if (!S().totalExact)
         emptyState("parts_all", "No indexed parts", "Search or choose a category to explore other sources.");
-    } else {
+    else
         emptyState("parts_all", "The catalog is empty", "Try a web search or check your sources.");
-    }
-    if (ImGui::Button("Retry")) doSearch(st);
-    if (activeFilterCount() > 0) {
-        ImGui::SameLine();
-        if (ImGui::Button("Clear filters")) clearPartFilters();
-    }
+    emptyStateActions(st, false);
     return true;
 }
 
@@ -333,6 +390,21 @@ void handlePartsSelectionKeys(AppState& st) {
             }
         }
     }
+}
+
+void drawSourceProblemsLine(AppState& st) {
+    const SourceProblems problems = describeProblems(S().notices, vendorLabelFor);
+    if (problems.failed == 0) return;
+    ImGui::AlignTextToFramePadding();
+    const float button = ImGui::CalcTextSize("Retry").x + 2.0f * ImGui::GetStyle().FramePadding.x +
+                         ImGui::GetStyle().ItemSpacing.x + ui::metrics::px(ui::kChatScrollbarLane);
+    const std::string text = failedCountText(problems.failed);
+    const std::string shown = ui::kit::elide(
+        text.c_str(), std::max(1.0f, ImGui::GetContentRegionAvail().x - button));
+    ImGui::TextDisabled("%s", shown.c_str());
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", problems.text().c_str());
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Retry##sources")) doSearch(st);
 }
 
 void drawResultsList(AppState& st) {

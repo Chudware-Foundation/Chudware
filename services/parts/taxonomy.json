@@ -590,6 +590,7 @@
   },
   {
    "id": "structural_stock",
+   "browse_term": "bar stock",
    "label": "Structural & Stock",
    "icon": "cat_stock_metal",
    "description": "Raw stock: metal tube/bar/sheet, extrusions, structural shapes, lumber and plastic stock.",
@@ -624,6 +625,7 @@
      "id": "structural_stock.metal_tube",
      "label": "Metal Tube",
      "description": "Round, square and rectangular metal tubing.",
+     "match_terms": ["tube"],
      "query_terms": [
       "metal tube",
       "tubing"
@@ -690,6 +692,7 @@
      "id": "structural_stock.metal_bar",
      "label": "Metal Bar",
      "description": "Solid bar stock.",
+     "match_terms": ["bar"],
      "query_terms": [
       "bar stock"
      ],
@@ -773,6 +776,7 @@
      "id": "structural_stock.metal_sheet_plate",
      "label": "Sheet & Plate",
      "description": "Metal sheet and plate stock.",
+     "match_terms": ["aluminum sheet", "steel sheet", "brass sheet", "copper sheet", "metal sheet"],
      "query_terms": [
       "sheet metal",
       "plate"
@@ -877,6 +881,7 @@
      "id": "structural_stock.plastics_stock",
      "label": "Plastics Stock",
      "description": "Plastic sheet, rod and bar stock.",
+     "match_terms": ["acrylic", "polycarbonate", "acetal", "delrin", "hdpe", "uhmw", "pvc", "ptfe", "peek", "nylon rod", "nylon sheet", "nylon bar", "nylon tube"],
      "query_terms": [
       "plastic stock",
       "plastic sheet"
@@ -1315,6 +1320,7 @@
     },
     {
      "id": "tools.cutting_tools",
+     "browse_term": "end mill",
      "label": "Cutting Tools",
      "icon": "cat_cutting_tools",
      "description": "Machining cutters: end mills, drills, taps, reamers, inserts.",
@@ -2274,6 +2280,8 @@
       {
        "id": "hardware_misc.pins_clips_retaining.circlips",
        "label": "Circlips",
+       "browse_term": "retaining ring",
+       "match_terms": ["retaining ring"],
        "query_terms": [
         "circlip",
         "snap ring"

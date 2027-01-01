@@ -399,6 +399,7 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/parts/parts_taxonomy_pane.cpp
   src/ui/parts/parts_filters.cpp
   src/ui/parts/parts_results.cpp
+  src/ui/parts/source_problems.cpp
   src/ui/parts/parts_vendors.cpp
   src/ui/parts/parts_browser_panel.cpp
   src/ui/web_panel.cpp   # "Web" title-bar chip: full-window in-app browser overlay
@@ -1149,6 +1150,18 @@ set_target_properties(test_ask_answers PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_ask_answers
   COMMAND test_ask_answers
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+# --- Parts Library "could not search" wording: links the REAL source_problems.cpp (GL-free).
+add_executable(test_source_problems
+  src/ui/parts/source_problems.cpp
+  tests/test_source_problems.cpp)
+target_include_directories(test_source_problems PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_source_problems PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_source_problems
+  COMMAND test_source_problems
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 # --- magic keywords: links the REAL magic_keywords.cpp (GL-free). Covers standalone/punctuation

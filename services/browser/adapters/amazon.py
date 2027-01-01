@@ -107,8 +107,10 @@ def _fetch(url: str, op: str) -> dict:
         failure = {**page, "site": SITE, "op": op, "url": url}
         if (page.get("reason") not in {"blocked", "captcha", "challenge_page", "bot_walled",
                                       "rate_limited", "cooldown_active", "http_403", "http_429"}
-                and page.get("status") not in (403, 429)):
+                and page.get("status") not in (403, 429, 503)):  # 503 is its robot page
             return failure
+        if page.get("status") == 503:
+            failure["reason"] = "blocked"
     else:
         content = page.get("content", "")
         captcha = _is_captcha(page.get("final_url") or url, content)

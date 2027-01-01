@@ -65,6 +65,7 @@ class RockWestAdapter(RetailAdapter):
     license_note = LICENSE_NOTE
     login_wall_markers = _LOGIN_WALL_MARKERS
     challenge_markers = _CHALLENGE_MARKERS
+    no_results_markers = ("No products for query",)
 
     def parse_search(self, content: str) -> list[dict]:
         """Read each Demandware product tile without borrowing adjacent data."""

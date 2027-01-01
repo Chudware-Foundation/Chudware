@@ -135,6 +135,15 @@ def test_rockwest_reports_failures(rockwest_mod, monkeypatch, content, reason):
         False, "rockwest", "search", reason)
 
 
+def test_rockwest_says_when_nothing_matched(rockwest_mod, monkeypatch):
+    """Its own wording for no results is an answer, not a page we could not read."""
+    session, mod = rockwest_mod
+    html = """<h1>Search Results For: 'bar stock'</h1>
+<div class="no-result"><h3>No products for query "bar stock"</h3></div>"""
+    monkeypatch.setattr(session, "browser_fetch", lambda *_: {"ok": True, "content": html})
+    assert mod.ADAPTER.search("bar stock") == []
+
+
 def test_rockwest_capabilities(rockwest_mod):
     _, rockwest = rockwest_mod
     assert rockwest.ADAPTER.result_kinds == ("product",)

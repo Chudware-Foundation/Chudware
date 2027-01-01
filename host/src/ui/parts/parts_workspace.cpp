@@ -398,7 +398,6 @@ static void collectNotices(const nlohmann::json& res) {
             nt.site   = n.value("site",   "");
             nt.reason = n.value("reason", "");
             nt.hint   = n.value("hint",   "");
-            if (nt.reason == "credentials_required") nt.hint = "Configure API keys in Settings";
             // De-dupe against notices already shown (live polls re-send the full set).
             bool dup = false;
             for (const auto& e : S().notices)
@@ -680,7 +679,7 @@ static void drawLiveVendorStrip(AppState& st) {
 
 // Friendly name for a site key: the live-vendor list first (it carries the backend's label
 // for exactly the sites in play), then the account list, else the raw key.
-static std::string vendorLabelFor(const std::string& site) {
+std::string vendorLabelFor(const std::string& site) {
     for (const auto& lv : S().liveVendors)
         if (lv.site == site && !lv.label.empty()) return lv.label;
     for (const auto& v : S().vendors)
@@ -774,8 +773,7 @@ void startLiveSearch(AppState& st) {
         S().liveStarting = false;
         if (!r.ok || !r.result.is_object() || !r.result.value("ok", false)) {
             Notice n;
-            n.site = "Web sources";
-            n.reason = "unavailable";
+            n.reason = "web_search_failed";
             n.hint = rpcProblem(r, "Web search unavailable");
             S().notices.push_back(std::move(n));
             return;
@@ -806,8 +804,7 @@ void pollLiveSearch(AppState& st) {
         if (!r.ok || !r.result.is_object() || !r.result.value("ok", false)) {
             S().liveSearching = false;
             Notice n;
-            n.site = "Web sources";
-            n.reason = "unavailable";
+            n.reason = "web_search_failed";
             n.hint = rpcProblem(r, "Web search unavailable");
             S().notices.push_back(std::move(n));
             S().liveToken.clear();
@@ -1611,7 +1608,7 @@ static void drawQuickQuote(AppState& st) {
 
 bool partsLibrarySettled(const AppState& st) {
     using namespace parts;
-    if (!st.workerStarted) return true;   // the unavailable empty state is final
+    if (!st.workerStarted) return !st.workerBootPending;   // the unavailable empty state is final
     const bool catsSettled =
         !S().firstFrame && S().taxonomyLoaded && !S().taxonomyLoading &&
         !S().categoriesLoading && S().taxonomyRetryAt == 0.0 &&
@@ -1648,6 +1645,10 @@ void drawPartsLibraryWorkspace(AppState& st) {
                 else if (std::strcmp(view, "list") == 0) S().gridView = false;
                 else if (std::strcmp(view, "quote") == 0) S().selectedCategory = "custom_fab";
             }
+            if (const char* query = std::getenv("CHUDWARE_PARTS_SHOT_QUERY"))
+                std::snprintf(S().searchBuf, sizeof(S().searchBuf), "%s", query);
+            if (const char* category = std::getenv("CHUDWARE_PARTS_SHOT_CATEGORY"))
+                S().selectedCategory = category;
             if (const char* select = std::getenv("CHUDWARE_PARTS_SHOT_SELECT")) {
                 char* end = nullptr;
                 const long index = std::strtol(select, &end, 10);
@@ -1732,8 +1733,9 @@ void drawPartsLibraryWorkspace(AppState& st) {
     }
 
     if (!st.workerStarted) {
-        emptyState("parts_all", "Parts Library unavailable",
-                   "The Chudware worker service is not running.");
+        if (st.workerBootPending) centeredSpinner("Starting the parts service");
+        else emptyState("parts_all", "Parts Library unavailable",
+                        "The Chudware worker service is not running.");
         return;
     }
     // Queue progress must continue even when the filter pane is hidden or replaced by details.
@@ -2053,7 +2055,7 @@ void drawPartsLibraryWorkspace(AppState& st) {
             ImGui::BeginChild("##parts_header", ImVec2(headerW, 0),
                               ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize,
                               ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-            const bool showCount = S().searchDone && S().searchErr.empty();
+            const bool showCount = S().searchDone && S().searchErr.empty() && !S().results.empty();
             const bool sameLine = ImGui::CalcTextSize(countBuf).x + 100.0f * sc < headerW;
             sectionHeader("Parts", /*firstInPane=*/true, "parts_all",
                           showCount && sameLine ? countBuf : nullptr);
@@ -2117,36 +2119,17 @@ void drawPartsLibraryWorkspace(AppState& st) {
             ImGui::PopStyleColor();
             if (S().fonts && S().fonts->body) ImGui::PopFont();
         }
-        if (!S().notices.empty()) {
-            int unavailable = 0, signIn = 0, credentials = 0, other = 0;
-            bool kicadDeferred = false;
-            for (const auto& n : S().notices) {
-                if (n.reason == "cef_unavailable") ++unavailable;
-                else if (n.reason == "login_required") ++signIn;
-                else if (n.reason == "credentials_required") ++credentials;
-                else if (n.reason == "native_browse_deferred") kicadDeferred = true;
-                else ++other;
-            }
-            if (unavailable) ImGui::TextDisabled("Some browser sources are unavailable");
-            if (signIn) ImGui::TextDisabled("%d vendor%s require sign-in · see Vendors",
-                                           signIn, signIn == 1 ? "" : "s");
-            if (credentials) ImGui::TextDisabled("Configure API keys in Settings");
-            if (kicadDeferred) {
+        // Problems are reported once the search is over: until then a slow vendor is not a
+        // failed one. With no results at all the results pane explains them instead.
+        if (S().searchDone && !S().liveStarting && !S().liveSearching) {
+            if (std::any_of(S().notices.begin(), S().notices.end(), [](const Notice& n) {
+                    return n.reason == "native_browse_deferred"; })) {
                 ImGui::PushStyleColor(ImGuiCol_Text,
                     ImVec4(palette.textDim[0], palette.textDim[1], palette.textDim[2], 1.0f));
                 ImGui::TextWrapped("Select Electronics or search to include installed KiCad parts.");
                 ImGui::PopStyleColor();
             }
-            if (other) ImGui::TextDisabled("%d source%s could not be searched",
-                                          other, other == 1 ? "" : "s");
-            if (ImGui::IsItemHovered()) {
-                std::string tip;
-                for (const auto& n : S().notices) {
-                    if (!tip.empty()) tip += "\n";
-                    tip += n.site + ": " + (n.hint.empty() ? n.reason : n.hint);
-                }
-                ImGui::SetTooltip("%s", tip.c_str());
-            }
+            if (!S().results.empty()) drawSourceProblemsLine(st);
         }
         if (!S().insertNote.empty()) {
             const float* tone = S().insertError ? palette.statusErr : palette.textDim;

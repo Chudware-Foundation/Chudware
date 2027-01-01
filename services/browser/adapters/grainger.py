@@ -68,6 +68,37 @@ class GraingerAdapter(RetailAdapter):
                 if hit["price_basis"] == "unknown":
                     hit.update(self._unstated_basis(price.group(1), link.text()))
             hits.append(hit)
+        return hits or self._category_page(root)
+
+    def _category_page(self, root) -> list[dict]:
+        """A plain word ("end mill") redirects to a category page: product tables, or
+        tiles for the categories below it."""
+        hits = []
+        for group in root.find_all(lambda n: re.fullmatch(r"collection-\d+", n.attrs.get("data-testid") or "")):
+            heading = first(group, lambda n: (n.attrs.get("data-testid") or "").startswith("collection-title-"))
+            image = first(group, lambda n: n.tag == "img" and n.attrs.get("data-testid") == "scaled-image")
+            for row in group.find_all(lambda n: n.tag == "tr"):
+                link = first(row, lambda n: n.tag == "a" and (n.attrs.get("href") or "").startswith("/product/"))
+                if not heading or not link or not link.text():
+                    continue
+                cells = [" ".join(cell.text().split()) for cell in row.children if getattr(cell, "tag", "") == "td"]
+                specs = [cell for cell in cells[:-1] if cell.strip("\u2014- ")]
+                price = re.search(r"\$\s*([\d,]+(?:\.\d{2})?)(.*)",
+                                  cells[-1].removesuffix(link.text()) if cells else "")
+                hit = {"title": f"{heading.text()} {link.text()}", "url": link.attrs["href"],
+                       "sku": link.text(), "description": ", ".join(specs),
+                       "thumbnail": image.attrs.get("src") if image else None, "price": None}
+                if price:
+                    hit.update(priced(price.group(1), price.group(2)))
+                hits.append(hit)
+        if hits:
+            return hits
+        for tile in root.find_all(lambda n: n.tag == "a" and re.fullmatch(
+                r"branch-item-\d+", n.attrs.get("data-testid") or "")):
+            image = first(tile, lambda n: n.tag == "img")
+            if tile.attrs.get("title") and tile.attrs.get("href"):
+                hits.append({"title": tile.attrs["title"], "url": tile.attrs["href"], "kind": "category",
+                             "thumbnail": image.attrs.get("src") if image else None})
         return hits
 
 

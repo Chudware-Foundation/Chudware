@@ -5,6 +5,8 @@ import threading
 import time
 from types import SimpleNamespace
 
+import pytest
+
 from services.parts import gui_rpc
 
 
@@ -185,3 +187,113 @@ def test_offline_gui_search_never_starts_live_provider(monkeypatch):
     started = gui_rpc._parts_search_live_start({"query": "bearing", "include_live": False},
                                                lambda *_: None)
     assert started["ok"] and started["done"] and started["sites"] == []
+
+
+@pytest.mark.parametrize("files, missing", [
+    ({"chudware": b"\x7fELF...--cef-daemon\0..."}, False),
+    ({"chudware": b"\x7fELF...this build has no CEF backend\0"}, True),
+    ({"chudware": b"\x7fELF... says nothing about a browser"}, False),
+    ({"chudware": b""}, False),
+    ({"chudware.exe": b"MZ... a launcher", "chudware.dll": b"MZ...--cef-daemon\0..."}, False),
+    ({"chudware.exe": b"MZ...this build has no CEF backend\0"}, True),
+], ids=["linux", "linux-no-cef", "unsure", "empty", "windows-launcher", "windows-no-cef"])
+def test_an_installed_build_finds_its_own_browser(monkeypatch, tmp_path, files, missing):
+    """An installed app has no CMakeCache.txt beside it, so the program itself is read.
+    Only its own words that it has no browser may stop the search."""
+    from services.browser import cef_client, driver
+    folder = tmp_path / "usr" / "bin"
+    folder.mkdir(parents=True)
+    for name, image in files.items():
+        (folder / name).write_bytes(image)
+    binary = folder / next(iter(files))
+    monkeypatch.setattr(driver, "headless_backend", lambda: "cef")
+    monkeypatch.setattr(cef_client, "resolve_cef_bin", lambda: binary)
+    assert gui_rpc._cef_unavailable() is missing
+
+
+def test_windows_searches_with_the_installed_browser(monkeypatch):
+    """Edge or Chrome does the searching there, so the program is never inspected."""
+    from services.browser import cef_client, driver
+    monkeypatch.delenv(driver.ENV_PW_BACKEND, raising=False)
+    monkeypatch.setattr(cef_client, "resolve_cef_bin", lambda: pytest.fail("looked for CEF"))
+    monkeypatch.setattr(driver.sys, "platform", "win32")
+    assert gui_rpc._cef_unavailable() is False
+
+
+def test_browsing_a_category_asks_vendors_for_one_thing():
+    from services.parts import taxonomy
+
+    def walk(node):
+        yield node
+        for child in node.get("children") or []:
+            yield from walk(child)
+
+    hints = {str(h).strip() for root in taxonomy.load_taxonomy()["categories"] for n in walk(root)
+             for h in [*(n.get("query_terms") or []), n.get("browse_term", "")]}
+    for root in taxonomy.load_taxonomy()["categories"]:
+        for node in walk(root):
+            routing = gui_rpc._compute_routing({"query": "", "category_id": node["id"]})
+            assert routing["vendor_query"] in hints | {""}, node["id"]
+            typed = gui_rpc._compute_routing({"query": "608 bearing", "category_id": node["id"]})
+            assert typed["vendor_query"] == "608 bearing"
+
+
+def test_broad_categories_ask_for_something_people_buy():
+    assert gui_rpc._browse_query("structural_stock") == "bar stock"
+    assert gui_rpc._browse_query("tools.cutting_tools") == "end mill"
+    assert gui_rpc._browse_query("tools.cutting_tools.reamers") == "reamer"
+
+
+def test_finding_a_model_uses_the_same_browser_check(monkeypatch):
+    from services.browser import driver
+    from services.parts import model_matcher
+    monkeypatch.setattr(driver, "backend_available", lambda name: True)
+    monkeypatch.setattr(gui_rpc, "_cef_unavailable", lambda: False)
+    assert len(model_matcher._cad_adapters()) > 1
+    monkeypatch.setattr(gui_rpc, "_cef_unavailable", lambda: True)
+    assert [a.key for a in model_matcher._cad_adapters()] == ["printables"]
+
+
+def test_a_vendor_without_a_browse_term_asks_for_a_search(monkeypatch):
+    monkeypatch.setattr(gui_rpc, "_cef_unavailable", lambda: False)
+    started = gui_rpc._parts_search_live_start({"query": "", "category_id": "vendors.industrial_supply.mcmaster"}, lambda *_: None)
+    assert started["ok"] and started["done"] and started["sites"] == []
+    assert [n["reason"] for n in started["notices"]] == ["query_required"]
+
+
+def test_a_vendor_entry_searches_that_vendor_only():
+    routing = gui_rpc._compute_routing(
+        {"query": "608 bearing", "category_id": "vendors.industrial_supply.mcmaster"})
+    assert routing["route_sites"] == ["mcmaster"]
+
+
+def test_a_new_search_waits_for_a_vendor_still_answering_the_last_one():
+    site = "pytest-busy-vendor"
+    first = gui_rpc._wait_for_turn(site, {})
+    got = []
+    waiting = threading.Thread(target=lambda: got.append(gui_rpc._wait_for_turn(site, {})))
+    replaced = threading.Thread(target=lambda: got.append(gui_rpc._wait_for_turn(site, {"cancelled": True})))
+    replaced.start()
+    replaced.join(5)
+    assert got == [None]  # a replaced search gives up its place
+    waiting.start()
+    waiting.join(0.3)
+    assert waiting.is_alive()
+    first.release()
+    waiting.join(5)
+    assert got == [None, first]
+    first.release()
+
+
+@pytest.mark.parametrize(("category_id", "kept", "dropped"), [
+    ("fasteners.bolts_screws.socket_head", ["Steel Socket Head Screws"], ["Steel Button Head Screws", "Hex Nut"]),
+    ("fasteners.nuts.lock", ["Top-Lock Distorted-Thread Locknuts"], ["Wing Nuts"]),
+    ("structural_stock.metal_tube.round", ["6061 Aluminum Round Tube"], ["PVC Square Tube"]),
+    ("structural_stock.metal_sheet_plate", ['0.008" Carbon Steel Tin Coated Sheet'], ["Polyester Type A Sheet"]),
+    ("structural_stock", ["Tool Steel Rectangle Bar O1", "Acetal Sheet"], ["Plastic Supply Boston"]),
+    ("hardware_misc.pins_clips_retaining.circlips", ["External Retaining Rings"], ["Key Rings"]),
+])
+def test_a_category_keeps_the_parts_its_vendors_sell_under_other_names(category_id, kept, dropped):
+    routing = gui_rpc._compute_routing({"query": "", "category_id": category_id})
+    assert [title for title in [*kept, *dropped]
+            if gui_rpc._matches_category({"title": title, "domain": "catalog"}, routing)] == kept

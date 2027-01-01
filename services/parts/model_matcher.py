@@ -169,20 +169,11 @@ def _classify(product: dict, hit: dict) -> str | None:
 
 def _cad_adapters() -> list[Any]:
     try:
-        from services.browser import adapters as _adapters, cef_client, driver
+        from services.browser import adapters as _adapters, driver
+        from .gui_rpc import _cef_unavailable
         available = [a for a in _adapters.all_adapters()
                      if getattr(a, "key", None) in _CAD_MODEL_SITES]
-        # This checkout can ship a CEF-OFF host binary: its daemon never starts.
-        # The cache exists alongside a developer build, whereas packaged CEF
-        # binaries have no CMakeCache and remain eligible for normal searches.
-        browser_ready = driver.backend_available(driver.headless_backend())
-        if driver.headless_backend() == "cef":
-            binary = cef_client.resolve_cef_bin()
-            cache = binary.parent.parent / "CMakeCache.txt" if binary else None
-            if binary is None or cache and cache.is_file() and (
-                    "CHUDWARE_ENABLE_CEF:BOOL=OFF" in cache.read_text(encoding="utf-8")):
-                browser_ready = False
-        if not browser_ready:
+        if _cef_unavailable() or not driver.backend_available(driver.headless_backend()):
             available = [a for a in available if a.key == "printables"]
         return sorted(available, key=lambda a: (a.key != "printables", a.key))
     except Exception:  # noqa: BLE001 — no browser stack → RE fallback stands

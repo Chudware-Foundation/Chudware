@@ -56,6 +56,7 @@ from ..cad_validate import validate_cad
 from . import (abs_url, download_path, fail, is_login_wall, login_required, make_hit,
                provenance_envelope, quote_query, register, source_failure,
                terms_confirmation_required)
+from ._rendered_cards import first, parse
 from ._retail import card_image, priced
 
 SITE = "mcmaster"
@@ -101,6 +102,10 @@ _RESULT_TILE_RE = re.compile(
     r'<a\b(?=[^>]*\bclass=["\'][^"\']*_selectable_[^"\']*["\'])'
     r'(?=[^>]*\bhref=["\'](?P<slug>[a-z0-9-]+)~~/(?:\?[^"\']*)?["\'])'
     r'[^>]*>(?P<inner>.*?)</a\s*>', re.IGNORECASE | re.DOTALL)
+_SECTION_TILE_RE = re.compile(
+    r'<a\b(?=[^>]*\bclass=["\'][^"\']*_selectable_[^"\']*["\'])'
+    r'(?=[^>]*\bhref=["\'](?P<slug>[a-z0-9-]+)~/(?:\?[^"\']*)?["\'])'
+    r'[^>]*>(?P<inner>.*?)</a\s*>', re.IGNORECASE | re.DOTALL)
 _IMAGE_ALT_RE = re.compile(r'<img\b[^>]*\balt=["\'](?P<title>[^"\']+)["\']', re.IGNORECASE)
 # The persistent browse-catalog menu is navigation, not query results.
 _BROWSE_MENU_RE = re.compile(
@@ -145,6 +150,36 @@ def _offer(content: str, match: re.Match | None) -> dict:
     if not match:
         return {"price": None}
     return priced(match.group("price"), content[match.end():match.end() + 200])
+
+
+def _product_rows(content: str, page_url: str) -> list[dict]:
+    """SKU rows of the tables a precise search ("608 bearing") opens directly."""
+    if "_partNumberLink_" not in content:
+        return []
+    hits, heading, columns = [], "", []
+    for node in parse(content).find_all(lambda n: n.tag in ("h2", "tr")):
+        if node.tag == "h2":
+            heading = node.attrs.get("title") or " ".join(node.text().split())
+            continue
+        cells = [cell for cell in node.children if getattr(cell, "tag", "") in ("td", "th")]
+        texts = [" ".join(cell.text().split()) for cell in cells]
+        if any(cell.tag == "th" for cell in cells):
+            columns = texts
+            continue
+        link = first(node, lambda n: n.tag == "a" and "_partNumberLink_" in n.attrs.get("class", ""))
+        if not link or not heading or not link.text():
+            continue
+        at = next((i for i, text in enumerate(texts) if text == link.text()), 0)
+        # Header cells do not line up with the body. A table sold in packs has a pack
+        # size where the price is otherwise, so only an all-"Each" table gives prices.
+        names = {text.casefold() for text in columns}
+        each = "each" in names and not any("pk" in name or "pack" in name for name in names)
+        offer = priced(texts[at + 1].lstrip("$"), "each") if each and at + 1 < len(texts) else {"price": None}
+        hits.append(make_hit(SITE, title=f"{heading} {link.text()}",
+                             url=abs_url(page_url, link.attrs.get("href")) or page_url, sku=link.text(),
+                             price=offer.pop("price"), currency="USD" if offer else None,
+                             extra={"description": ", ".join(t for t in texts[:at] if t), **offer}))
+    return hits
 
 
 def _part_number_from_url(url: str) -> str:
@@ -257,6 +292,18 @@ class McMasterAdapter:
                 hits.append(make_hit(SITE, title=html.unescape(title.group("title").strip()),
                                      url=product_url, kind="series",
                                      thumbnail=card_image(m.group("inner"), product_url)))
+            if hits:
+                return hits
+        page_url = result.get("final_url") or url
+        if rows := _product_rows(content, page_url):
+            return rows
+        if not tiles:
+            # A plain word ("t-nut") can land on tiles for several catalog sections.
+            hits = [make_hit(SITE, title=html.unescape(title.group("title").strip()),
+                             url=urllib.parse.urljoin(page_url, m.group("slug") + "~/"), kind="category",
+                             thumbnail=card_image(m.group("inner"), page_url))
+                    for m in _SECTION_TILE_RE.finditer(content)
+                    if (title := _IMAGE_ALT_RE.search(m.group("inner")))]
             if hits:
                 return hits
         if tiles:

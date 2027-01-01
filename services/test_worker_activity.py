@@ -559,7 +559,7 @@ def test_superseded_or_evicted_parts_search_threads_remain_counted(isolated):
     isolated.setattr(parts, "_login_threads", {})
     isolated.setattr(parts, "_health_thread", None)
     isolated.setattr(parts, "_LIVE_JOB_CAP", 1)
-    isolated.setattr(parts, "_compute_routing", lambda p: {"route_sites": ["example"]})
+    isolated.setattr(parts, "_compute_routing", lambda p: {"route_sites": ["example"], "vendor_query": "part"})
     isolated.setattr(parts, "_cef_unavailable", lambda: False)
     entered, finish = threading.Event(), threading.Event()
     def fetch(*args):
@@ -577,6 +577,42 @@ def test_superseded_or_evicted_parts_search_threads_remain_counted(isolated):
         for thread in tuple(parts._live_threads):
             thread.join(2)
     assert parts.worker_activity()["by_kind"]["parts_search_threads"] == 0
+
+
+def test_a_parts_search_waiting_for_a_busy_vendor_is_counted_until_it_gives_up(isolated):
+    from services import parts as library
+    from services.parts import gui_rpc as parts
+    isolated.setattr(parts, "_live_jobs", {})
+    isolated.setattr(parts, "_live_threads", {})
+    isolated.setattr(parts, "_login_threads", {})
+    isolated.setattr(parts, "_health_thread", None)
+    isolated.setattr(parts, "_site_turns", {})
+    isolated.setattr(parts, "_compute_routing", lambda p: {
+        "route_sites": ["example"], "vendor_query": p["query"], "facet_defs": []})
+    isolated.setattr(parts, "_cef_unavailable", lambda: False)
+    isolated.setattr(parts, "_vendor_cache_get", lambda *args: None)
+    isolated.setattr(parts, "_vendor_cache_put", lambda *args: None)
+    entered, finish, asked = threading.Event(), threading.Event(), []
+    def search(query, **kwargs):
+        asked.append(query)
+        entered.set()
+        finish.wait(5)
+        return []
+    isolated.setattr(library, "search", search)
+    count = lambda: parts.worker_activity()["by_kind"]["parts_search_threads"]
+    try:
+        parts._parts_search_live_start({"query": "first"}, lambda e: None)
+        assert entered.wait(2)
+        parts._parts_search_live_start({"query": "second"}, lambda e: None)
+        wait_until(lambda: count() == 2)  # one asking the vendor, one waiting for it
+        parts._parts_search_live_start({"query": "third"}, lambda e: None)
+        wait_until(lambda: count() == 2)  # the replaced one gave up; the vendor is still busy
+        assert asked == ["first"]
+    finally:
+        finish.set()
+        for thread in tuple(parts._live_threads):
+            thread.join(3)
+    assert asked == ["first", "third"] and count() == 0
 
 
 def test_running_thumbnail_after_batch_timeout_is_not_lost(isolated):

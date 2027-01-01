@@ -49,6 +49,29 @@ def test_rendered_search_card(monkeypatch):
     assert (pack["price"], pack["pack_qty"], pack["pack_price"]) == (0.2468, 50, 12.34)
     assert (unknown["price"], unknown["listed_price"]) == (None, 4.10)
 
+def test_plain_word_opens_a_category_page(monkeypatch):
+    """ "end mill" redirects from the search page to product tables, "drill bit" to tiles."""
+    table = '''<div data-testid="collection-101"><h3 data-testid="collection-title-101">Square End Mill</h3>
+      <img data-testid="scaled-image" src="https://static.grainger.com/em.jpg">
+      <table><tr><td>Mill Dia.</td><td>Item</td><td>Price</td></tr>
+      <tr><td>1/4 in</td><td>\u2014</td><td><a href="/product/2EYV4">2EYV4</a></td><td>2EYV4<span>$24.60</span> / each</td></tr>
+      <tr><td>1/2 in</td><td>4 Flutes</td><td><a href="/product/2EYV5">2EYV5</a></td><td>2EYV5<span>$49.25</span> / pkg of 100</td></tr>
+      </table></div>'''
+    monkeypatch.setattr(session, "browser_fetch", lambda url, site: {"ok": True, "content": table})
+    each, pack = adapter_module.ADAPTER.search("end mill")
+    assert (each["title"], each["sku"]) == ("Square End Mill 2EYV4", "2EYV4")
+    assert each["url"] == "https://www.grainger.com/product/2EYV4"
+    assert each["price"] == 24.60 and each["description"].startswith("1/4 in")
+    assert (pack["price"], pack["pack_qty"], pack["pack_price"]) == (0.4925, 100, 49.25)
+
+    tiles = '''<a data-testid="branch-item-7" title="Jobber Drill Bits" href="/category/jobber">
+      <img src="https://static.grainger.com/j.jpg"></a>'''
+    monkeypatch.setattr(session, "browser_fetch", lambda url, site: {"ok": True, "content": tiles})
+    tile, = adapter_module.ADAPTER.search("drill bit")
+    assert (tile["kind"], tile["title"]) == ("category", "Jobber Drill Bits")
+    assert tile["url"] == "https://www.grainger.com/category/jobber"
+
+
 def test_currency_fallback_is_explicit():
     from services.browser.adapters._retail import RetailAdapter
 

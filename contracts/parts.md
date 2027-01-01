@@ -546,3 +546,24 @@ Exact part relevance and size take precedence. Preserve worldwide matches and
 respect explicit supplier selections. Verify delivery dates separately.
 Amazon product URLs are reduced to an ASIN before lookup. A challenge returns
 a handoff, never a guessed price, stock count, or download.
+
+## 14. Live search routing and notices (additive)
+
+A category browsed without text asks each vendor for one term: the category's own first
+`query_terms` entry, else the first below it, else its parent's. A vendor's own entry
+(`vendors.*` with `sites`) searches that vendor only. When there is no term to ask for,
+`parts_search_live_start` contacts nobody and returns a notice with `site: ""` and
+`reason: "query_required"`.
+
+A vendor serves one search at a time. A newer search waits for it; a search that was
+replaced while waiting gives up its place.
+
+`browser_unavailable` is a further failure reason: the built-in browser did not start, so no
+vendor was asked. `cef_unavailable` is returned only when the build is known to have no
+browser. A category may name a `browse_term`, which is used before its `query_terms` when
+it is browsed without text and plays no part in matching or inheritance.
+
+`match_terms` are further names that put a result in a category ("bar" for bar stock). Like
+`query_terms`, they count for the categories above. They are never sent to a vendor and are
+not inherited. A phrase matches when the result has all its words, or has it as one word
+("Locknut"); of three words or more, the first and last are enough ("Socket Head Screw").
