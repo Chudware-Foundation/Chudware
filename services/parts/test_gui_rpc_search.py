@@ -283,3 +283,17 @@ def test_a_new_search_waits_for_a_vendor_still_answering_the_last_one():
     waiting.join(5)
     assert got == [None, first]
     first.release()
+
+
+@pytest.mark.parametrize(("category_id", "kept", "dropped"), [
+    ("fasteners.bolts_screws.socket_head", ["Steel Socket Head Screws"], ["Steel Button Head Screws", "Hex Nut"]),
+    ("fasteners.nuts.lock", ["Top-Lock Distorted-Thread Locknuts"], ["Wing Nuts"]),
+    ("structural_stock.metal_tube.round", ["6061 Aluminum Round Tube"], ["PVC Square Tube"]),
+    ("structural_stock.metal_sheet_plate", ['0.008" Carbon Steel Tin Coated Sheet'], ["Polyester Type A Sheet"]),
+    ("structural_stock", ["Tool Steel Rectangle Bar O1", "Acetal Sheet"], ["Plastic Supply Boston"]),
+    ("hardware_misc.pins_clips_retaining.circlips", ["External Retaining Rings"], ["Key Rings"]),
+])
+def test_a_category_keeps_the_parts_its_vendors_sell_under_other_names(category_id, kept, dropped):
+    routing = gui_rpc._compute_routing({"query": "", "category_id": category_id})
+    assert [title for title in [*kept, *dropped]
+            if gui_rpc._matches_category({"title": title, "domain": "catalog"}, routing)] == kept

@@ -562,3 +562,8 @@ replaced while waiting gives up its place.
 vendor was asked. `cef_unavailable` is returned only when the build is known to have no
 browser. A category may name a `browse_term`, which is used before its `query_terms` when
 it is browsed without text and plays no part in matching or inheritance.
+
+`match_terms` are further names that put a result in a category ("bar" for bar stock). Like
+`query_terms`, they count for the categories above. They are never sent to a vendor and are
+not inherited. A phrase matches when the result has all its words, or has it as one word
+("Locknut"); of three words or more, the first and last are enough ("Socket Head Screw").

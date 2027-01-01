@@ -476,7 +476,7 @@ def _community_records(site: str, query: str) -> list[dict]:
 def _category_terms(node: dict) -> list[list[str]]:
     """Use this category's own hints and descendants, not broad ancestor hints."""
     terms = []
-    for phrase in node.get("query_terms") or []:
+    for phrase in [*(node.get("query_terms") or []), *(node.get("match_terms") or [])]:
         words = re.findall(r"[a-z0-9]+", str(phrase).lower())
         if words:
             terms.append(words)
@@ -524,7 +524,14 @@ def _matches_category(rec: dict, rt: dict) -> bool:
                      *(str(alias) for alias in rec.get("aliases") or []),
                      *(str(value) for value in params.values())]).lower()
     words = set(re.findall(r"[a-z0-9]+", text))
-    return any(all(word in words or word + "s" in words for word in phrase) for phrase in terms)
+
+    def said(word: str) -> bool:
+        return bool({word, word + "s", word + "es", word.removesuffix("s")} & words)
+
+    # The first and last words of a long name carry it, and a short one may be written as one
+    # word: vendors say "Socket Head Screw" and "Locknut".
+    return any(said("".join(phrase)) or
+               all(map(said, phrase if len(phrase) < 3 else (phrase[0], phrase[-1]))) for phrase in terms)
 
 
 def _compute_routing(p: dict) -> dict:

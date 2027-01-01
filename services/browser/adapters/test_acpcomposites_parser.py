@@ -140,6 +140,15 @@ def test_acp_search_reports_failures(acp_mod, monkeypatch, content, reason):
     assert failure["url"] == acp.ADAPTER.search_url("cloth")
 
 
+def test_acp_says_when_nothing_matched(acp_mod, monkeypatch):
+    """Its own wording for no results is an answer, not a page we could not read."""
+    session, mod = acp_mod
+    html = """<div>No products in the cart.</div><h1>Search Results for: bar stock</h1>
+<p>Sorry, we were unable to find any results for <b>bar stock</b>.</p>"""
+    monkeypatch.setattr(session, "browser_fetch", lambda *_: {"ok": True, "content": html})
+    assert mod.ADAPTER.search("bar stock") == []
+
+
 def test_acp_capabilities(acp_mod):
     _, acp = acp_mod
     assert acp.ADAPTER.result_kinds == ("product",)

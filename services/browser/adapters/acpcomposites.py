@@ -58,6 +58,7 @@ class AcpCompositesAdapter(RetailAdapter):
     license_note = LICENSE_NOTE
     login_wall_markers = _LOGIN_WALL_MARKERS
     challenge_markers = _CHALLENGE_MARKERS
+    no_results_markers = ("unable to find any results",)
 
     def parse_search(self, content: str) -> list[dict]:
         hits: list[dict] = []
