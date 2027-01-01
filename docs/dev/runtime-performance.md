@@ -2120,6 +2120,44 @@ commit after the final small request fell from 110 to 29 MiB.
 Linux daemon RSS at the end fell from 337 to 41 MiB. These figures
 exclude the test client and child services.
 
+### The MCP server in a long session
+
+An agent's MCP server keeps running between calls, often for hours. Nothing large in it grew with the number of parts
+or edits: it keeps the mesh, face list and face points of one document, and a close or the next document replaces
+them. But its C heap kept most of the memory that the largest picture had needed once.
+
+* `services/mcp/idle_memory.py` gives the heap of each thread the limits that the daemon uses (2 MB of free memory,
+  blocks from 4 MB mapped on their own). It returns free pages after two quiet seconds, which takes 6 ms, and
+  forgets the geometry after two quiet minutes. That also covers a document that the app or another client closed.
+  Mapping blocks from 1 MB took 14.7 s of CPU time instead of 8.4 in the assembly session below.
+* `_doc_mesh` drops the old mesh before it reads the next, and fills the result from views of the packet.
+* `_edge_faces` compares sorted positions one coordinate at a time instead of making a sorted copy.
+
+The limits and the free pages need glibc. Windows and macOS get the rest.
+
+Anonymous, shared and swapped memory of the server in MB, with the engine in the daemon, one number per run. The assembly
+has 600 components and is edited, measured and drawn in five rounds. The 36 parts are built, measured, drawn and closed in turn.
+
+| | Before | After |
+|---|---:|---:|
+| Assembly: at the start | 115, 116, 115 | 119, 116, 116 |
+| at the peak | 535, 564, 801 | 463, 512, 471 |
+| 4 s after the last call | 408, 415, 669 | 202, 203, 204 |
+| 4 s after closing | 171, 178, 250 | 140, 141, 142 |
+| after closing and `malloc_trim(0)` | 138, 142, 232 | 140, 141, 142 |
+| Assembly still open after 125 quiet seconds | 319 | 125 |
+| 36 parts: 3 s after the last one closed | 201, 180 | 116, 115 |
+
+With the assembly open, 69 MB of this is its mesh and 16 MB its face list. The time of the calls did not change by more
+than it varies between runs. Reading the mesh of a plate with 599 pins, 1.2 million vertices, takes 71 ms instead of
+650, because the normals of each placed copy are no longer rotated and then dropped. Right after an edit it peaks at
+106 MB instead of 222. Finding the faces at its edges peaks at 135 MB instead of 153. A question about an unchanged
+document still takes 4 ms there, nearly all of it asking the daemon for the revision.
+
+Revisions whose meshes are equal byte for byte share one handle, and that handle alone was the key of these caches. After
+one hole was suppressed and its twin shown in one batch, pictures still credited the faces to the suppressed hole. The
+key now includes the revision.
+
 ### Helper processes beside the app
 
 The app keeps a daemon, several Python workers and the agent runtime next to it, and every agent
@@ -2693,7 +2731,7 @@ can evict a cache or stop an ongoing study at its next checkpoint.
 | Printability | Smooth groups and cylinder detection reuse position IDs for the current build orientation. For curved walls, each search patch can also store the center and smallest measured radius of its samples. Both the box and radius tests include borderline candidates. |
 | Simulation overlays | Identical plots share a publication after byte comparison. At most 32 live shared mappings together use the smaller of 64 MiB and 1/32 of the engine budget. Further distinct results go to temporary files so earlier studies can still be displayed. |
 | Camera measurements | Each worker reuses one depth buffer for the raster and visibility passes. The main pixel arrays use 16 bytes per pixel, or 17 when processing sections. Scene data, per-face arrays and the result are additional. |
-| Preview worker | Surface samples stay in packed arrays. Closing a document clears its mesh and face data. Rasterization processes bands of pixels and reduces them into the depth and face buffers as it goes. |
+| Preview worker | One document's mesh, face list and surface samples, in packed arrays where they are large. Closing the document clears them, and so do two minutes without a call in an MCP server. Rasterization processes bands of pixels and reduces them into the depth and face buffers as it goes. |
 | Viewport | The active document is outside the parked limits. Up to six parked graphics entries share a 256 MiB buffer budget. Inactive, reloadable tabs have a separate 256 MiB geometry and picking buffer budget. Their mirror and path survive eviction. |
 | Loading | The reader stops preloading when two parsed results are waiting, including pending uploads. Visible and synchronous loads can proceed, falling back to the caller if a worker cannot start. Thumbnails validate the packet and skip the picking buffers and simulation fields. The renderer borrows geometry only during upload. |
 
