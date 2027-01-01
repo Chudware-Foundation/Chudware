@@ -14,6 +14,10 @@ build with: a bare side word ("bottom", "+z") or a full query ({"of":"face","sid
 "pick":"largest"}). Use query_geometry(...) first if unsure what faces a part has.
 
 run_fea_static(fixtures, loads, material) — linear static stress.
+  min_fos goes by stress alone. summary.buckling_load_factor says at how many times the load a perfect part buckles
+  (null: far off), in run_fea_contact too. With the warning near_buckling judge the part by run_fea_buckling.
+  With the warning large_movement the part leaves the linear theory: summary.max_disp_large_movement_mm is how far it
+  really moves, and reactions.supports[].stretch_force_n the pull on supports that the linear result lacks.
   fixtures : list of face queries that are held fixed (encastre). e.g. ["bottom"].
              A symmetry plane or roller is {"faces": [query], "dofs": [axis]}: only those
              world axes (0=x, 1=y, 2=z) are held. A quarter model cut on x=0 and y=0 and
@@ -254,8 +258,8 @@ run_fea_buckling(fixtures, load, material, n_modes, size_mm=None, vtu_path=None,
   linear eigenvalue BUCKLING on the real CAD tet10 mesh, with static face/load syntax.
   modes contain load_factor and participation; critical_load_factor<1 buckles below the
   reference load. Read critical_load_n, mesh_quality and provenance.solver="engine".
-  yield_load_factor is the multiple at which the most stressed spot yields. Judge buckling of a real part by
-  design_load_factor: it is lower than critical_load_factor where the metal that bends nears yielding, and where a thin
+  yield_load_factor is the multiple at which the most stressed spot yields, with the part bent by that load. Judge buckling of a real part by
+  design_load_factor: it is lower than critical_load_factor where metal nears yielding, in any shape, and where a thin
   curved wall buckles, which real tubes and tanks do well below the load of a perfect one. Below 1, yield_load_factor
   fails the part too. curved_wall then gives the wall, the share of the load and its source. When a dent above
   the n_modes shapes sets the factor, more shapes come back than asked for.

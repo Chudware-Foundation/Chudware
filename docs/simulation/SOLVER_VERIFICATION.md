@@ -1534,11 +1534,29 @@ Step 2 can only lower the energy of the stretch, so where that is next to nothin
 The linear result of the strip has no pull at all. Screws that hold a thin cover are sized by it. The stress is not given: computed from the same movement it read up to
 22 % too low where the sheet stretches much. The linear stress is mostly too high there, but 2 % too low on a strip that has just begun to stretch.
 
-A static result says `large_movement` when this changes the movement by more than 2 %, or when the part moves more than a tenth of its own size. It gives
-no safety factor when it moves more than its size. Not covered: studies with contact, bolts, yielding or heat, and parts within ten times of their buckling
-load, where `near_buckling` speaks. The pressure is taken to keep its direction.
+**Thin lids on blocks or bolts.** The feet of a lid lie below its middle. In the linear result they turn outwards, push the blocks apart and press the lid lengthwise,
+so it even seems near buckling. The real lid pulls. CalculiX 2.23 with large movement (CPE8, 4 elements through the lid) against a static study of the
+same lid, 100 mm between its feet, 20 mm wide and 1 mm thick, on two blocks in one piece with it:
 
-To run it again: `test_fea_buckling`; `test_end_to_end_theory_live.py -k really_moves`.
+| Pressure | Sag: linear | CalculiX | Said | Pull on a block: linear | CalculiX | Said | Buckling factor |
+|---|---|---|---|---|---|---|---|
+| 0.02 MPa | 0.297 mm | 0.287 | 0.286 | −12 N | 62.8 | 62.5 | over 100 |
+| 0.05 MPa | 0.743 mm | 0.615 | 0.616 | −31 N | 316 | 316 | 44.6 |
+| 0.1 MPa | 1.485 mm | 0.966 | 0.968 | −62 N | 799 | 798 | 22.3 |
+| 0.3 MPa | 4.456 mm | 1.677 | 1.677 | −187 N | 2457 | 2401 | 7.4 |
+| 0.5 MPa | 7.427 mm | 2.083 | 2.079 | −312 N | 3819 | 3670 | 4.5 |
+
+With a bolt through each foot the faces under it have to hold that pull by friction. At 0.1 MPa the linear result asks for 127 N and a slip safety factor of 7.5. With
+the pull it is 792 N and 1.2. So a bolted study makes the same check, with the stiffness of the joint as it touches under the load, and adds the movement beside the
+linear one to what each pressed face has to grip. The pull and the side force of each bolt itself stay those of the linear result: while the faces
+grip they change little.
+
+A static result says `large_movement` when this changes the movement by more than 2 %, or when the part moves more than a tenth of its own size. It gives
+no safety factor when it moves more than its size. Not covered: contact without bolts, a gap between bolted parts that closes, yielding, friction that is solved for, and
+heat. A part that moves further than in the linear result has to be ten times below its buckling load, and one that moves less three times; nearer to it
+`near_buckling` speaks alone. The pressure is taken to keep its direction.
+
+To run it again: `test_fea_buckling`; `test_end_to_end_theory_live.py -k "really_moves or thin_lid"`.
 
 **Nearly incompressible material.** Displacement error with the same number of nodes:
 

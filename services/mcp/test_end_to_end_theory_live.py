@@ -703,6 +703,36 @@ def test_a_thin_part_says_how_far_it_really_moves(tools, part, load, exact_mm, w
         assert ends == pytest.approx([-pull_n, pull_n], rel=0.03)
 
 
+# A lid 100 mm wide and 1 mm thick on two blocks, in plane strain with large movement, by CalculiX 2.23 (CPE8, NLGEOM). Its feet lie below the
+# middle of the lid, so the linear result pushes the blocks apart and seems near buckling, where the real lid pulls them together.
+@pytest.mark.parametrize("load, exact_mm, exact_pull_n", [(0.05, 0.6146, 315.9), (0.1, 0.9656, 799.4), (0.5, 2.0828, 3819.3)])
+def test_a_thin_lid_pulls_its_feet_together(tools, load, exact_mm, exact_pull_n):
+    doc = _part(tools, f"lid in one piece {load}", _box("Left", (20, 20, 15), (-70, -10, -15)), _box("Right", (20, 20, 15), (50, -10, -15)),
+                _box("Lid", (140, 20, 1), (-70, -10, 0), "add"))
+    out = _run(tools, "run_fea_static", doc_id=doc, material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 15000}, loads=[{"face": "+z", "pressure": load}],
+               fixtures=["-z", {"face": "-y", "dofs": [1]}, {"face": "+y", "dofs": [1]}])
+    support = out["reactions"]["supports"][0]
+    assert support["force_n"][0] < 0
+    assert out["summary"]["max_disp_large_movement_mm"] == pytest.approx(exact_mm, rel=0.01)
+    assert support["force_n"][0] + support["stretch_force_n"][0] == pytest.approx(exact_pull_n, rel=0.05 if load > 0.3 else 0.01)
+
+
+def test_the_bolts_of_a_thin_lid_have_to_hold_its_pull(tools):
+    """The lid above on one bolt at each end: the friction needed is its pull. The linear result asks for a sixth of it. Takes more than 25 contact steps."""
+    def hole(name, x, z):
+        return {"op": "add_feature", "feature": {"type": "cylinder", "name": name, "mode": "cut", "at": [x, 0, z], "params": {"radius": 2.75, "height": 40}}}
+
+    doc = _part(tools, "bolted lid", _box("Left", (20, 20, 15), (-70, -10, -15)), hole("A", -60, -7), _box("Right", (20, 20, 15), (50, -10, -15)), hole("B", 60, -7),
+                _box("Lid", (140, 20, 1), (-70, -10, 0)), hole("C", -60, 0), hole("D", 60, 0))
+    out = _contact_result(tools, _run(
+        tools, "run_fea_contact", doc_id=doc, material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 15000}, load=[{"face": {"near": [0, 0, 1]}, "pressure": 0.1}],
+        bolts=[{"head": [x, 0, 1], "nut": [x, 0, -15], "size": "M5", "grade": "8.8"} for x in (-60, 60)], mesh_size_mm=4, interface_size_mm=2.5,
+        fixtures=[{"near": [-60, 0, -15]}, {"near": [60, 0, -15]}, {"face": {"near": [0, -10, 0.5]}, "dofs": [1]}, {"face": {"near": [0, 10, 0.5]}, "dofs": [1]}]))
+    assert [face["friction_needed_n"] for face in out["bolts"]["clamped_faces"]] == pytest.approx([799.4] * 2, rel=0.03)
+    assert abs(out["reactions"]["supports"][0]["force_n"][0]) < 200
+    assert any(text.startswith("large_movement") for text in out["warnings"])
+
+
 def test_pressure_finds_all_of_every_kind_of_curved_face(tools):
     """A bore, a cone, a dimple, a groove and two bosses, and their mirror image, where the CAD surfaces turn the other way round."""
     shapes = [("box", "Block", [80, 0, 0], "new", {"length": 100, "width": 60, "height": 60}), ("cylinder", "Bore", [50, 0, 0], "cut", {"radius": 10, "height": 90}),

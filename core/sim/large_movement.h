@@ -3,6 +3,7 @@
 // scaled by `a` and helped by the movement v that relieves the stretch most, which takes one more solve with the same stiffness.
 #pragma once
 
+#include <cmath>
 #include <functional>
 #include <optional>
 #include <vector>
@@ -15,7 +16,15 @@ namespace chudware::sim {
 struct LargeMovement {
     double share = 1.0;                // the largest movement over that of the linear result
     std::vector<double> held_force_n;  // three per node: what the supports carry besides the forces of the linear result; empty where no solve was needed
+    std::vector<double> more_mm;       // three per node: the movement beside that of the linear result; empty like the forces
 };
+
+// Whether it changes the result enough to say so, and can be relied on with the part `buckles_at` times the load. Near buckling the movement
+// grows in another way. A sheet that stretches is the exception: the push on it that the linear result shows is gone by then.
+inline bool counts(const std::optional<LargeMovement>& large, const std::optional<double>& buckles_at) {
+    return large && !large->more_mm.empty() && std::abs(large->share - 1.0) > 0.02 && buckles_at &&
+           *buckles_at >= (large->share < 1.0 ? 3.0 : 10.0);
+}
 
 // For ten-node tets without heat. `reduced` gives the row of each free 3 * node + axis and -1 for one that is held, `moved` the linear
 // movement under `forces`, `solve` K^-1 r, or an empty vector where it fails. Empty when that failed or no balance was found, which

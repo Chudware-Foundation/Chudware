@@ -580,7 +580,7 @@ struct FeaKeptFactor;
 std::shared_ptr<FeaKeptFactor> make_kept_factor();
 
 struct FeaContactOptions {
-    int max_iterations = 25;
+    int max_iterations = 100;  // a thin lid on two bolts took 33
     // At 1e-4 it held up to 0.8 % of the load of a sound pin on a coarse mesh, close to the
     // 2.4 % left over on a plate pushed off its pin. The first falls with this value, the
     // second does not, so a small value is what tells a held part from a loose one.

@@ -5180,6 +5180,16 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                         if (res.buckles_at) *res.buckles_at = 1.0 + *res.buckles_at * (1.0 - 1.0 / all);
                     }
                     prof.mark("buckling check");
+                    // A thin cover pulls at its bolts once it sags. The load alone moves the parts by `movement_rate` while the joint stays shut.
+                    if (!bolts.empty() && !closes && res.buckles_at && *res.buckles_at > 1.0 && contact_options.pressed->held_heat_mpa.empty()) {
+                        const auto again = [&](const Eigen::VectorXd& r) -> Eigen::VectorXd {
+                            if (!iterative) return solver->solve(r);
+                            return solve_by_steps(Kff, [&](const Eigen::MatrixXd& b, Eigen::MatrixXd& x) { iccg->coarser()->apply(Kff, b, x); }, r, cancelled,
+                                                  nthreads);
+                        };
+                        res.large = large_movement(points, tets, free, n_free, loads, stiffness, movement_rate, again, nthreads);
+                        prof.mark("large-movement check");
+                    }
                 }
                 if (!closes) movement_rate_start = movement_rate;
                 else if (!(moves(tol_g, movement_rate_start) < 1e3 * most)) movement_rate_start.clear();

@@ -564,7 +564,25 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
 
     const Contact service = read_contact(contact_springs, last.displacement, options.tangential_stabilization, loaded);
     std::map<int, std::vector<std::array<double, 2>>> clamp_at_bolt;
-    const auto needed = friction_needed(points, contact_springs, specs, tight, service, clamp_at_bolt);
+    auto needed = friction_needed(points, contact_springs, specs, tight, service, clamp_at_bolt);
+    // A thin cover that sags also pulls its edge inwards. Friction and bolts have to hold that too.
+    if (counts(last.large, last.buckles_at)) {
+        Contact pulled = service;
+        for (std::size_t p = 0; p < contact_springs.size(); ++p) {
+            const ContactSpring& s = contact_springs[p];
+            if (!(service.press[p] > 0.0) || (p < loaded.slides.size() && loaded.slides[p])) continue;
+            Eigen::Vector3d more = Eigen::Vector3d::Zero();
+            if (s.opening.empty()) more = RemotePoint::node(last.large->more_mm, s.b) - RemotePoint::node(last.large->more_mm, s.a);
+            for (const auto& [node, weight] : s.opening) more += weight * RemotePoint::node(last.large->more_mm, node);
+            const Eigen::Vector3d n(s.normal[0], s.normal[1], s.normal[2]);
+            pulled.grip[p] += s.k * options.tangential_stabilization * (more - n.dot(more) * n);
+        }
+        std::map<int, std::vector<std::array<double, 2>>> same;
+        for (const auto& [group, force] : friction_needed(points, contact_springs, specs, tight, pulled, same)) {
+            auto& need = needed[group];
+            need = std::max(need, force);
+        }
+    }
     if (joint) *joint = tight_joint(points, contact_springs, loaded, tight, service, needed, specs, bolts, friction);
 
     json rows = json::array(), faces = json::array(), warnings = json::array();

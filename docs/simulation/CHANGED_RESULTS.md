@@ -58,5 +58,6 @@ and on which side.
 | All with loads or supports on faces | A round face with a hole or slot in it was known by 256 points, and parts of a large one lay too far from all of them. Of a tube of radius 100 with a hole, 79 % was loaded | Either way: that tube moved 2.7 times as far as it should. The result warned that the pressure covered less than the face | 0.4.2 and older | after 0.4.2 |
 | All with loads or supports on faces | On a wall thinner than about a seventh of the element size, a load or support on one side also took the other side | Unsafe: a pressure acted on both sides and mostly cancelled. The result warned that it covered more than the face | 0.4.2 and older | after 0.4.2 |
 | Contact and bolts | A slender part of an assembly that buckles got a safety factor from its stress alone, with no word about buckling | Unsafe: at the load that buckles a bolted post the result gave a safety factor and no warning | 0.4.2 and older | after 0.4.2 |
+| Bolted contact | The pull of a thin cover that stretches as it sags was missing from the friction that its bolted faces need | Unsafe: a lid of 1 mm had a slip safety factor of 7.5 that is 1.2 | 0.4.2 and older | after 0.4.2 |
 
 A solver version stands in every saved result (`result_version`); `core/sim/result_version.h` says when it is raised.

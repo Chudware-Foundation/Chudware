@@ -5306,7 +5306,7 @@ static nlohmann::json fea_run_static_impl(
     // connectivity can, and it is checked before the solve rather than explained
     // afterwards.
     // ── study.contact: real unilateral contact, with or without friction ─────
-    // {"enabled":true, "max_gap_mm":0.5, "max_iterations":25, "penalty_scale":1.0,
+    // {"enabled":true, "max_gap_mm":0.5, "max_iterations":100, "penalty_scale":1.0,
     //  "interface_size_mm":0.35, "friction":0.15, "friction_pairs":[[1,2,0.3]]}
     // A global bond gap conflicts with global contact; explicit body interfaces
     // instead choose the physical law independently for each body pair.
@@ -5345,7 +5345,7 @@ static nlohmann::json fea_run_static_impl(
             contact_opts.max_gap_mm = number("max_gap_mm", 0.5, 1e-6, 1e4);
             contact_opts.penalty_scale = number("penalty_scale", 1.0,
                 std::numeric_limits<double>::min(), std::numeric_limits<double>::max());
-            const double iters = number("max_iterations", 25.0, 1.0, 500.0);
+            const double iters = number("max_iterations", 100.0, 1.0, 500.0);
             if (!std::isfinite(contact_opts.max_gap_mm) ||
                 !std::isfinite(contact_opts.penalty_scale) || !std::isfinite(iters) || std::floor(iters) != iters)
                 return json{
@@ -7417,9 +7417,7 @@ static nlohmann::json fea_run_static_impl(
     const bool buckled = buckles_at && *buckles_at <= 1.0;
     // Up to a tenth of the buckling load the part bends about as if the load did not press on it sideways (EN 1993-1-1, 5.2.1).
     constexpr double kFarFromBuckling = 10.0;
-    // Nearer to it the movement grows in another way, and the buckling check speaks.
-    const bool stretches = r.large && !r.large->held_force_n.empty() && std::fabs(r.large->share - 1.0) > 0.02 && buckles_at &&
-                           *buckles_at >= kFarFromBuckling;
+    const bool stretches = chudware::sim::counts(r.large, buckles_at);
     constexpr const char* kBuckles = "Not valid: the part buckles under this load";
     const bool gives_factor = !movement.no_margin() && !buckled && loose_at.no_verdict.empty() && no_yield.empty() &&
                               nodes_per_elem != 4;
@@ -8209,13 +8207,15 @@ static nlohmann::json fea_run_static_impl(
         } else {
             // A load beside the axis of a column bends it sec(pi/2 sqrt(x)) times as much, x = 1 / factor: at most (1 + 0.273 x) / (1 - x).
             const double percent = 127.3 / (*buckles_at - 1.0);
-            char more[48] = "several times larger";
+            char more[48] = "several times larger", bends[120] = "";
             if (percent < 200.0) std::snprintf(more, sizeof more, "up to about %.0f %% larger", percent);
+            // The other warning says how far a part bends that stretches.
+            if (!stretches) std::snprintf(bends, sizeof bends, "Where the load bends the part, the bending is %s than shown. ", more);
             std::snprintf(text, sizeof text,
                           "near_buckling: a perfect part buckles at %.3g times this load%s, and a real one sooner. The safety factor does not count that. "
-                          "Where the load bends the part, the bending is %s than shown. Judge it by design_load_factor and yield_load_factor "
+                          "%sJudge it by design_load_factor and yield_load_factor "
                           "of a buckling study%s.",
-                          *buckles_at, contact_enabled ? " with its faces touching as they do now" : "", more,
+                          *buckles_at, contact_enabled ? " with its faces touching as they do now" : "", bends,
                           contact_enabled ? " of the parts joined to one solid" : "");
         }
         if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
@@ -8239,14 +8239,15 @@ static nlohmann::json fea_run_static_impl(
         const double share = r.large->share;
         out["summary"]["max_disp_large_movement_mm"] = round_nd(share * r.max_disp_mm, 6);
         if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
-        char text[640];
+        char text[720];
         std::snprintf(text, sizeof text,
                       "large_movement: the part moves so far that it carries the load in another way than the solve assumes. With that counted it moves about "
-                      "%.3g mm, %.2g times the %.3g mm shown. %s",
+                      "%.3g mm, %.2g times the %.3g mm shown. %s%s",
                       share * r.max_disp_mm, share, r.max_disp_mm,
                       share > 1.0 ? "Its stress is higher than shown too."
                                   : "Its stress is lower than shown too, except that a part that only begins to stretch can have a few percent more. Where the "
-                                    "supports hold it from moving inwards they are pulled as well: reactions.supports gives that as stretch_force_n.");
+                                    "supports hold it from moving inwards they are pulled as well: reactions.supports gives that as stretch_force_n.",
+                      bolts.empty() ? "" : " The friction that the bolted faces need counts that pull.");
         out["warnings"].push_back(text);
     } else if (movement.large() && !movement.no_margin()) {
         if (!out.contains("warnings") || !out["warnings"].is_array())

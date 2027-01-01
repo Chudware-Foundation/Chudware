@@ -132,6 +132,8 @@ std::optional<LargeMovement> large_movement(const std::vector<double>& points, c
     if (!a) return std::nullopt;
 
     double before = 0.0, after = 0.0;
+    out.more_mm.resize(moved.size());
+    for (std::size_t d = 0; d < moved.size(); ++d) out.more_mm[d] = (*a - 1.0) * moved[d] + *a * *a * helped[d];
     for (std::size_t n = 0; n + 2 < moved.size(); n += 3) {
         const Eigen::Map<const Eigen::Vector3d> u(&moved[n]), v(&helped[n]);
         before = std::max(before, u.norm());
