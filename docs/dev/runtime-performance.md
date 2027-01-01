@@ -1360,6 +1360,28 @@ and 1,000 tracks from 1,010 to 108 ms. Creating 1,000 notes went from
 and 1.26 s after. Private commit grew by 11.2 and 0.4 MiB respectively.
 The IDs, tree and validation output matched across builds.
 
+### Power check of a filled board
+
+`ecad_run_pdn` samples the copper of a net on a 0.1 mm grid and at 16 points on every side of a
+cell. For a pour it tested each of those points against each edge of the filled outline, and a pour
+has a few edges around every pad it clears. Each edge is now only looked at in the rows it spans.
+Generated four-layer boards, +3V3 net with one filled plane, processor time on a busy machine:
+
+| Parts | Before | After |
+|---:|---:|---:|
+| 60 | 50 s | 1.2 s |
+| 125 | 314 s | 2.4 s |
+| 250 | not finished after 30 s | 4.8 s |
+
+The tool gives up waiting after 30 s, so before this it never answered directly on these boards (60 parts
+took 50 s or more).
+The sparse solve is now most of what is left. 5.6 million points against 6,000 random outlines, some
+running exactly through the points, gave the same answer, and so did the whole report for two nets of the 60-part board and one of the 125-part board.
+
+A pour that was never filled is filled in Python for this check. That now tests only the cells near
+each pad, track and relief, and finds the seam to each hole with arrays: 7.6 s became 0.95 s for one
+plane of the 60-part board. 2,100 random boards gave the same outlines.
+
 ### KiCad catalog
 
 Three fresh processes per build ran `--kicad-catalog` in alternating
