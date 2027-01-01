@@ -13,7 +13,7 @@
 #include "graph_thumbs.h"
 #include "plm_compare.h"
 #include "plm_ui.h"
-#include "versions_tab.h"
+#include "history_graph.h"
 
 #include <algorithm>
 #include <cstring>
@@ -188,7 +188,6 @@ constexpr Destination kNavPlan[] = {
 };
 constexpr Destination kNavMore[] = {
     {PlmPage::Compare, "Compare", "copy", "Put two versions side by side and see what changed."},
-    {PlmPage::Versions, "Version map", "display_relations", "How versions and branches connect."},
     {PlmPage::Git, "Source control", "git", "Work with a separate Git repository."},
     {PlmPage::Settings, "Project settings", "settings", "How this project saves and numbers its designs."},
 };
@@ -209,7 +208,6 @@ const Destination& currentDestination() {
 
 bool destinationAvailable(PlmPage page) {
     if (page == PlmPage::Graph) return plmGraphAvailable();
-    if (page == PlmPage::Versions) return plmVersionsAvailable();
     return true;
 }
 
@@ -304,6 +302,12 @@ void drawPageHeader(AppState& st) {
     ImGui::PopFont();
     if (home) kit::itemTooltip(g_plmHub.projectDir.c_str());
     kit::dimText(d.help);
+    // Working anywhere but on the main line changes what every page shows, so each one says so.
+    if (const std::string& branch = g_plmHub.overview.branch; !branch.empty() && branch != "main") {
+        ImGui::SameLine();
+        kit::chip(("On branch " + branch).c_str(), kit::Tone::Warn, true,
+                  "You are working on a branch. Switch or merge it in History, Graph.");
+    }
     ImGui::Dummy(ImVec2(0, metrics::px(8)));
 }
 
@@ -456,7 +460,7 @@ void plmSelectOverviewPage() { g_plmHub.page = PlmPage::Overview; }
 void plmSelectFilesPage() { g_plmHub.page = PlmPage::Files; }
 void plmSelectHistoryPage() { g_plmHub.page = PlmPage::History; }
 void plmSelectGraphPage() { g_plmHub.page = PlmPage::Graph; }
-void plmSelectVersionsPage() { g_plmHub.page = PlmPage::Versions; }
+void plmSelectHistoryGraph() { g_plmHub.page = PlmPage::History; g_plmHub.histView = 1; }
 void plmSelectComparePage() { g_plmHub.page = PlmPage::Compare; }
 void plmSelectSettingsPage() { g_plmHub.page = PlmPage::Settings; }
 void plmSelectReleasesPage() { g_plmHub.page = PlmPage::Releases; }
@@ -484,7 +488,6 @@ bool plmBusy() {
         case PlmPage::Team:     return H.teamLoading;
         case PlmPage::Settings: return H.setLoading;
         case PlmPage::Compare:  return plmCompareBusy();
-        case PlmPage::Versions: return H.versionsGraph.loading;
         default:                return false;
     }
 }
@@ -519,7 +522,7 @@ void drawPlmWorkspace(AppState& st) {
         g_plmHub.outsideErr.clear();
         plmInvalidate();
         plmGraphOnProjectChanged();
-        plmVersionsOnProjectChanged();
+        plmHistoryGraphOnProjectChanged();
     }
     // The guided tour rides above whatever the workspace shows — including the
     // onboarding page, where its first step (choose a project) happens.
@@ -538,8 +541,7 @@ void drawPlmWorkspace(AppState& st) {
     if (proj.empty()) { drawOnboarding(st); return; }
 
     // If an optional RPC is gone, fall back to Home.
-    if ((g_plmHub.page == PlmPage::Graph && !plmGraphAvailable()) ||
-        (g_plmHub.page == PlmPage::Versions && !plmVersionsAvailable()))
+    if (g_plmHub.page == PlmPage::Graph && !plmGraphAvailable())
         g_plmHub.page = PlmPage::Overview;
 
     g_plmHub.titleFont = st.fonts.h2;
@@ -584,7 +586,6 @@ void drawPlmWorkspace(AppState& st) {
         case PlmPage::Overview: plmDrawOverviewPage(st); break;
         case PlmPage::History:  plmDrawHistoryPage(st); break;
         case PlmPage::Files:    plmDrawFilesPage(st);    break;
-        case PlmPage::Versions: plmDrawVersionsPage(st); break;
         case PlmPage::Compare:  plmDrawComparePage(st);  break;
         case PlmPage::Releases: plmDrawReleasesPage(st); break;
         case PlmPage::Planning: plmDrawPlanningPage(st); break;

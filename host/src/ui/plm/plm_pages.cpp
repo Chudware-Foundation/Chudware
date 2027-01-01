@@ -5,6 +5,7 @@
 // here. Every page reads only the cached rows on g_plmHub (filled by
 // plm_state.cpp) and mutates via async st.rpc; on a successful mutation it bumps
 // the generation so caches refetch.
+#include "history_graph.h"
 #include "plm_hub.h"
 #include "plm_ui.h"
 
@@ -860,9 +861,26 @@ void plmDrawFilesPage(AppState& st) {
 
 // ---- History ------------------------------------------------------------------
 
+void plmRestoreProject(AppState& st, const std::string& commit) {
+    if (!plmDesignsAreSaved(st)) return;
+    g_plmHub.busy = true;
+    nlohmann::json p = pathParam(st);
+    p["commit"] = commit;
+    st.rpc.call("plm_restore", p, [&st](const core::RpcResult& r) {
+        g_plmHub.busy = false;
+        std::string h;
+        if (!plmOk(r, h)) { st.toast(ui::ToastLevel::Error, h); return; }
+        g_plmHub.selectedEntry.clear();
+        g_plmHub.versionsGraph.selected.clear();
+        st.toast(ui::ToastLevel::Success, "Restored and saved as the latest version");
+        plmInvalidate();
+    });
+}
+
 std::string plmEntryHeadline(const PlmEntryRow& e) {
     if (!e.releaseRev.empty())
-        return "Released " + plmItemName(e.releasePath) + ", rev " + e.releaseRev;
+        return e.releasePath.empty() ? "Released rev " + e.releaseRev
+                                     : "Released " + plmItemName(e.releasePath) + ", rev " + e.releaseRev;
     if (!e.message.empty()) return e.message;
     const bool unchanged = e.summary.empty() || e.summary == "No changes." ||
                            e.summary == "No design changes.";
@@ -934,20 +952,6 @@ void compareWithNow(AppState& st, ChangeRow& row) {
             c.since = sum.empty() || sum == "No changes." || sum == "No design changes."
                 ? "Nothing has changed in it since." : "Since then: " + sum;
         }
-    });
-}
-
-void restoreProject(AppState& st, const std::string& commit) {
-    g_plmHub.busy = true;
-    nlohmann::json p = pathParam(st);
-    p["commit"] = commit;
-    st.rpc.call("plm_restore", p, [&st](const core::RpcResult& r) {
-        g_plmHub.busy = false;
-        std::string h;
-        if (!plmOk(r, h)) { st.toast(ui::ToastLevel::Error, h); return; }
-        g_plmHub.selectedEntry.clear();
-        st.toast(ui::ToastLevel::Success, "Restored and saved as the latest version");
-        plmInvalidate();
     });
 }
 
@@ -1140,7 +1144,8 @@ void drawTimeline(AppState& st) {
     }
     if (std::none_of(rows.begin(), rows.end(),
                      [&](const PlmEntryRow* e) { return e->commit == H.selectedEntry; }))
-        H.selectedEntry = rows.front()->commit;
+        // After a restore the old rows stay up until the new one arrives: wait for it.
+        H.selectedEntry = H.histGen == H.generation ? rows.front()->commit : "";
 
     const auto drawEntry = [&](const PlmEntryRow& e) {
         TimelineRow r{plmEntryHeadline(e), e.author + ", " + clockTime(e.authoredAt), "",
@@ -1148,6 +1153,7 @@ void drawTimeline(AppState& st) {
                       H.selectedEntry == e.commit};
         if (e.kind == "release")         { r.chip = "Release";    r.tone = kit::Tone::Ok; }
         else if (e.kind == "restore")    { r.chip = "Restore";    r.tone = kit::Tone::Info; }
+        else if (e.kind == "merge")      { r.chip = "Merge";      r.tone = kit::Tone::Info; }
         else if (e.kind == "checkpoint") { r.chip = "Checkpoint"; r.tone = kit::Tone::Accent; }
         if (timelineRow(st, e.commit.c_str(), r)) H.selectedEntry = e.commit;
     };
@@ -1251,7 +1257,7 @@ void drawEntryDetail(AppState& st) {
             "Put every file in the project back to how it was at this point? Save a checkpoint "
             "first to keep your current changes. Nothing is lost: the versions in between stay "
             "in History.", "Restore project"))
-        restoreProject(st, e.commit);
+        plmRestoreProject(st, e.commit);
     kit::gapSection();
     ImGui::PushFont(st.fonts.medium);
     ImGui::TextUnformatted("What changed");
@@ -1279,6 +1285,12 @@ void drawEntryDetail(AppState& st) {
 
 void plmDrawHistoryPage(AppState& st) {
     auto& H = g_plmHub;
+    static const char* kViews[] = {"List", "Graph"};
+    static const char* kTips[] = {"What happened, day by day.",
+                                  "Every version and branch, and how they connect."};
+    (void)kit::segmented("##hist_view", kViews, 2, &H.histView, 0.0f, kTips);
+    ImGui::SameLine();
+    if (H.histView == 1) { plmDrawHistoryGraph(st); return; }
     plmEnsureHistory(st);
     plmEnsureItems(st);   // names for the file filter
 

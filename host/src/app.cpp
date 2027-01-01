@@ -5077,7 +5077,7 @@ int run_gui(const char *screenshotPath, const char *openPath) {
     else if (pg && std::strcmp(pg, "compare") == 0)
       ui::plmSelectComparePage();
     else if (pg && std::strcmp(pg, "versions") == 0)
-      ui::plmSelectVersionsPage();
+      ui::plmSelectHistoryGraph();
     else if (pg && std::strcmp(pg, "releases") == 0)
       ui::plmSelectReleasesPage();
     else if (pg && std::strcmp(pg, "settings") == 0)

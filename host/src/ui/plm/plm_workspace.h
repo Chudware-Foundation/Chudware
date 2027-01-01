@@ -20,7 +20,7 @@ void plmSelectOverviewPage();
 void plmSelectFilesPage();
 void plmSelectItem(const char* relPath);   // a file by its project-relative path, on Files
 void plmSelectHistoryPage();
-void plmSelectVersionsPage();
+void plmSelectHistoryGraph();
 void plmSelectGraphPage();
 void plmSelectComparePage();
 void plmSelectReleasesPage();

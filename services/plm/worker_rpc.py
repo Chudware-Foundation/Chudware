@@ -156,6 +156,24 @@ def _plm_version_graph(params: dict, _emit: Callable) -> dict:
     return _with_vault({"path": _path(params)}, run)
 
 
+def _plm_version_diff(params: dict, _emit: Callable) -> dict:
+    """Which items differ between two entries; ``from`` defaults to the parent of ``to``."""
+    def run(v: Any) -> dict:
+        newer = str((params or {}).get("to") or "")
+        older = str((params or {}).get("from") or "")
+        if not newer:
+            return {"ok": False, "reason": "invalid_mode", "hint": "say which version to look at"}
+        if not older:
+            try:
+                older = next(iter(v._bind.commit_meta(newer)["parents"]), "")
+            except KeyError:
+                return {"ok": False, "reason": "not_found",
+                        "hint": "that point in history could not be found"}
+        return {"ok": True, "from": older, "to": newer,
+                "changes": v.changes_between(older or None, newer)}
+    return _with_vault({"path": _path(params)}, run)
+
+
 def _plm_version_tag(params: dict, _emit: Callable) -> dict:
     def run(v: Any) -> dict:
         result = v.tag_version(
@@ -1005,6 +1023,7 @@ WORKER_METHODS = {
     "plm_status": _plm_status,
     "plm_history": _plm_history,
     "plm_version_graph": _plm_version_graph,
+    "plm_version_diff": _plm_version_diff,
     "plm_version_tag": _plm_version_tag,
     "plm_version_list": _plm_version_list,
     "plm_save": _plm_save,
@@ -1594,7 +1613,8 @@ def _plm_branch_create(params: dict, _emit: Callable) -> dict:
     if from_ref is not None:
         from_ref = str(from_ref).strip() or None
     try:
-        return branches.branch_create(path, name, from_ref=from_ref)
+        return branches.branch_create(path, name, from_ref=from_ref,
+                                      switch=bool((params or {}).get("switch")))
     except VaultError as e:
         return {"ok": False, "reason": e.reason, "hint": e.hint}
     except Exception as exc:  # noqa: BLE001
@@ -1644,7 +1664,8 @@ def _plm_branch_switch(params: dict, _emit: Callable) -> dict:
 
 
 def _plm_branch_merge(params: dict, _emit: Callable) -> dict:
-    """Merge *src* into *dst*. Returns structured conflicts (never silent)."""
+    """Merge *src* into *dst* (default: the active branch), or ``preview`` it.
+    Returns structured conflicts (never silent)."""
     try:
         from services.plm import branches
         from services.plm.vault import VaultError
@@ -1657,11 +1678,30 @@ def _plm_branch_merge(params: dict, _emit: Callable) -> dict:
     src = str((params or {}).get("src") or "").strip()
     dst = str((params or {}).get("dst") or "").strip()
     message = str((params or {}).get("message") or "")
-    if not src or not dst:
-        return {"ok": False, "reason": "invalid_mode",
-                "hint": "both src and dst branch names are required"}
+    choices = (params or {}).get("choices")
+    if not src:
+        return {"ok": False, "reason": "invalid_mode", "hint": "say which branch to merge"}
     try:
-        return branches.branch_merge(path, src, dst, message=message)
+        return branches.branch_merge(
+            path, src, dst, message=message, preview=bool((params or {}).get("preview")),
+            choices=choices if isinstance(choices, dict) else None)
+    except VaultError as e:
+        return {"ok": False, "reason": e.reason, "hint": e.hint}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "reason": "internal",
+                "hint": f"{type(exc).__name__}: {exc}"}
+
+
+def _plm_branch_delete(params: dict, _emit: Callable) -> dict:
+    """Remove a branch whose versions all live on in another one."""
+    from services.plm import branches
+    from services.plm.vault import VaultError
+    path = _path(params)
+    if not path:
+        return {"ok": False, "reason": "invalid_project",
+                "hint": "no project folder given"}
+    try:
+        return branches.branch_delete(path, str((params or {}).get("name") or ""))
     except VaultError as e:
         return {"ok": False, "reason": e.reason, "hint": e.hint}
     except Exception as exc:  # noqa: BLE001
@@ -1674,6 +1714,7 @@ PLM_BRANCH_METHODS: dict[str, Callable[..., Any]] = {
     "plm_branch_list": _plm_branch_list,
     "plm_branch_switch": _plm_branch_switch,
     "plm_branch_merge": _plm_branch_merge,
+    "plm_branch_delete": _plm_branch_delete,
 }
 
 

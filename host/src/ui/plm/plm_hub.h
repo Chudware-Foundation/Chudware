@@ -25,7 +25,7 @@ std::string plmReason(const core::RpcResult& r);   // the machine reason code ("
 bool plmConfirmAction(const char* id, const char* label, const char* message, const char* confirm);
 
 enum class PlmPage {
-    Overview, Files, Versions, Compare, Releases, Planning, Issues, Team, Git, Graph, Settings, History
+    Overview, Files, Compare, Releases, Planning, Issues, Team, Git, Graph, Settings, History
 };
 
 // ---- cached row shapes (parsed from the plm_* envelopes) ----------------------
@@ -147,6 +147,7 @@ struct PlmGitRefRow {
 struct PlmOverview {
     int itemsCount = 0, dirtyCount = 0, openTasks = 0, openIssues = 0, openMilestones = 0;
     std::string aiMode;
+    std::string branch;                   // the branch being worked on
     std::vector<PlmItemRow>  dirtyItems;
     std::vector<PlmEntryRow> recent;
     std::vector<PlmTaskRow>  tasks;       // open tasks
@@ -158,48 +159,28 @@ struct PlmVersionRefRow {
     std::string type, name;
 };
 
-struct PlmVersionAuthorRow {
-    std::string kind, id, display;
-};
-
-struct PlmVersionAiRow {
-    std::string provider, model, runId;
-};
-
-struct PlmVersionReleaseRow {
-    std::string itemId, rev;
-};
-
 struct PlmVersionNodeRow {
-    std::string commit, kind, scope, authoredAt, message, summary, thumbnailRef;
+    PlmEntryRow entry;
     std::vector<std::string> parents;
-    PlmVersionAuthorRow author;
-    PlmVersionAiRow ai;
     std::vector<PlmVersionRefRow> refs;
-    PlmVersionReleaseRow release;
-    bool hasRelease = false;
     bool pin = false;
 };
 
 struct PlmVersionBranchRow {
-    std::string name, head, createdAt, from, mergeBase;
+    std::string name;
     bool current = false;
-    int ahead = 0, behind = 0;
+    int ahead = 0;      // versions it has and the active branch has not
 };
 
-struct PlmNamedVersionRow {
-    std::string name, commit, createdAt, author, message;
-};
+struct PlmNamedVersionRow { std::string name, message; };
 
-// versions (full commit DAG)
+// History page, Graph view: every version on every branch, newest first.
 struct PlmVersionsState {
-    int gen = -1;
+    int gen = -1, limit = 400;
     bool loading = false;
-    bool available = true;
     bool truncated = false;
-    std::string err, head, activeBranch, selected, compareSecond;
-    int scope = 2;  // 0 design | 1 planning | 2 all
-    char search[192] = {};
+    unsigned long long revision = 0;      // changes when the rows are replaced
+    std::string err, activeBranch, selected;
     std::vector<PlmVersionNodeRow> nodes;
     std::vector<PlmVersionBranchRow> branches;
     std::vector<PlmNamedVersionRow> versions;
@@ -248,6 +229,7 @@ struct PlmHubState {
     std::vector<PlmEntryRow> history;
     unsigned long long historyRevision = 0;
     std::string selectedEntry;
+    int         histView = 0;             // 0 list | 1 graph
 
     // where-used explorer (Files page) — cached consumers of one item
     std::string wuTarget;                 // item whose consumers are shown ("" = none)
@@ -372,6 +354,12 @@ void        plmEnsureItems(AppState& st);
 void        plmEnsureHistory(AppState& st);
 void        plmEnsureWhereUsed(AppState& st);   // fetches for g_plmHub.wuTarget
 void        plmEnsureVersionGraph(AppState& st);
+void        plmSaveCheckpoint(AppState& st);    // with the note typed in checkpointMsg
+// Put the project back to an earlier version, recorded as a new one.
+void        plmRestoreProject(AppState& st, const std::string& commit);
+// Before the project's files are replaced: false, with a message that names them, while a
+// design that is open has edits not saved to its file yet.
+bool        plmDesignsAreSaved(AppState& st);
 void        plmEnsurePlanning(AppState& st);
 void        plmEnsureSettings(AppState& st);
 void        plmEnsureGit(AppState& st, bool details = true);
@@ -416,6 +404,5 @@ void plmDrawIssuesPage(AppState& st);
 void plmDrawTeamPage(AppState& st);
 void plmDrawGitPage(AppState& st);
 void plmDrawSettingsPage(AppState& st);
-void plmDrawVersionsPage(AppState& st);
 
 }  // namespace ui

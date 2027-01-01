@@ -367,6 +367,20 @@ def visual_compare(doc_a: dict[str, Any], doc_b: dict[str, Any],
 
     ida = _load_doc(cb, doc_a, kind)
     idb = _load_doc(cb, doc_b, kind)
+    try:
+        return _render_pair(cb, ida, idb, kind, out, views, annotate)
+    finally:
+        for doc_id in (ida, idb):
+            if doc_id is not None:
+                try:
+                    cb.call("doc_close", {"doc_id": doc_id})
+                except Exception:  # noqa: BLE001 - the pictures are made either way
+                    pass
+
+
+def _render_pair(cb: Any, ida: str | None, idb: str | None, kind: str, out: Path,
+                 views: list[str] | tuple[str, ...] | None, annotate: bool) -> dict[str, Any]:
+    """Every picture of the two loaded revisions that the engine can make."""
     if ida is None or idb is None:
         return {"degraded": True, "reason": "rebuild_failed",
                 "hint": "one of the two versions could not be rebuilt for viewing"}
@@ -547,7 +561,8 @@ def _load_doc(cb: Any, doc: dict[str, Any], kind: str) -> str | None:
     tree = doc.get("tree", doc)
     new_kind = {"asm": "assembly"}.get(kind, kind)
     try:
-        doc_id = cb.call("doc_new", {"kind": new_kind,
+        # internal: a revision loaded to be drawn is nothing for an open app to show.
+        doc_id = cb.call("doc_new", {"kind": new_kind, "internal": True,
                                      "name": str(tree.get("name", "compare"))})["doc_id"]
         ops = [{"op": "eq_set", "name": g["name"], "expr": g["expr"]}
                for g in (tree.get("equations", {}) or {}).get("globals", [])]

@@ -495,6 +495,52 @@ class Vault:
         entry["changes"] = sorted(changes, key=lambda c: c["path"].casefold())
         return entry
 
+    def changes_between(self, older: str | None, newer: str) -> list[dict[str, Any]]:
+        """Each item that differs between two entries, on any branch; ``older`` None
+        compares with an empty project."""
+        try:
+            before = self._bind.read_tree(older) if older else {}
+            after = self._bind.read_tree(newer)
+        except KeyError:
+            raise VaultError("not_found", "that point in history could not be found")
+        return sorted((row for row in self.describe_changes(after, before) if row["change"]),
+                      key=lambda row: row["path"].casefold())
+
+    def describe_changes(self, tree: dict[str, bytes],
+                         before: dict[str, bytes]) -> list[dict[str, Any]]:
+        """Every item of *tree*, and every one only *before* has, with its change in words.
+
+        ``change`` is ``A`` (new), ``M`` (changed), ``D`` (gone) or empty.
+        """
+        def items(t: dict[str, bytes]) -> dict[str, dict[str, Any]]:
+            raw = t.get("manifest.json")
+            return {it["item_id"]: it for it in (manifest.loads_local(raw)["items"] if raw else [])}
+
+        def content(t: dict[str, bytes], iid: str) -> dict[str, bytes]:
+            doc = snapshot.item_prefix(iid) + "document.json"
+            # A design is its recipe; the picture beside it is redrawn on every save.
+            return {doc: t[doc]} if doc in t else generic_snapshot.head_content(iid, t)
+
+        now, then = items(tree), items(before)
+        rows = []
+        for iid, it in {**then, **now}.items():
+            new = content(tree, iid) if iid in now else {}
+            old = content(before, iid) if iid in then else {}
+            change = "" if new == old else "A" if not old else "D" if not new else "M"
+            doc = snapshot.item_prefix(iid) + "document.json"
+            if change == "D":
+                text = f"Deleted {Path(it['path']).name}."
+            elif not new:
+                text = ""
+            elif doc in new:
+                text = self._item_summary(old.get(doc), new[doc], it["path"])
+            else:
+                text = generic_snapshot.summarize(it, old, new)
+            rows.append({"item_id": iid, "path": it["path"], "kind": it["kind"],
+                         "doc_type": it.get("doc_type") or "", "summary": text,
+                         "change": change})
+        return rows
+
     def _manifest_at(self, commit: str) -> dict[str, Any]:
         raw = self._bind.read_blob_at(commit, "manifest.json")
         return manifest.loads_local(raw) if raw else {"items": []}
@@ -916,6 +962,8 @@ class Vault:
     def overview(self, *, mine: dict[str, Any] | None = None) -> dict[str, Any]:
         """One round trip for the hub dashboard: unsaved items, recent design
         activity, open tasks/issues, and the next milestone."""
+        from services.plm import branches as branches_mod
+
         m = self.manifest()
         dirty = self._dirty_items(m)
         head = self._bind.head_commit()
@@ -939,6 +987,7 @@ class Vault:
         return {
             "head": head,
             "ai_mode": m.get("ai_mode", "assisted"),
+            "branch": branches_mod.active_branch(self),
             "dirty_items": [items_mod.item_view(it) for d in dirty
                             if (it := manifest.find_item(m, d)) is not None],
             "recent_entries": self.history(limit=5, scope=hist.SCOPE_DESIGN),
@@ -1186,9 +1235,16 @@ class Vault:
         from services.plm import branches as branches_mod
         return branches_mod.switch_branch(self, name)
 
-    def branch_merge(self, src: str, dst: str, *, message: str = "") -> dict[str, Any]:
+    def branch_merge(self, src: str, dst: str = "", *, message: str = "",
+                     preview: bool = False,
+                     choices: dict[str, str] | None = None) -> dict[str, Any]:
         from services.plm import branches as branches_mod
-        return branches_mod.merge_branches(self, src, dst, message=message)
+        return branches_mod.merge_branches(
+            self, src, dst, message=message, preview=preview, choices=choices)
+
+    def branch_delete(self, name: str) -> dict[str, Any]:
+        from services.plm import branches as branches_mod
+        return branches_mod.delete_branch(self, name)
 
     def active_branch(self) -> str:
         from services.plm import branches as branches_mod
@@ -1241,6 +1297,7 @@ class Vault:
                     if commit:
                         release_by_commit[commit] = {
                             "item_id": item.get("item_id", ""),
+                            "path": item.get("path", ""),
                             "rev": released.get("rev", ""),
                         }
                         decorations.setdefault(commit, []).append(
@@ -1273,7 +1330,9 @@ class Vault:
                 },
                 "parents": parents,
                 "refs": decorations.get(commit, []),
-                "release": release_by_commit.get(commit),
+                # The manifest knows only what was released on this branch.
+                "release": {**(entry.get("release") or {}),
+                            **release_by_commit.get(commit, {})} or None,
                 "pin": pin,
             })
         return {

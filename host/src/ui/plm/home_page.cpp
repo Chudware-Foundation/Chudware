@@ -19,9 +19,8 @@
 #include "ui_theme.h"
 
 namespace ui {
-namespace {
 
-void doCheckpoint(AppState& st) {
+void plmSaveCheckpoint(AppState& st) {
     auto& H = g_plmHub;
     if (H.busy) return;
     H.busy = true; H.actionErr.clear(); H.actionOk.clear();
@@ -36,6 +35,8 @@ void doCheckpoint(AppState& st) {
         plmInvalidate();
     });
 }
+
+namespace {
 
 void openPlanning(int section) {
     g_plmHub.planningSection = section;
@@ -97,7 +98,7 @@ void drawSafetyCard(AppState& st) {
         H.checkpointMsg, sizeof(H.checkpointMsg), ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::SameLine();
     if ((kit::primaryButton(label, !H.busy, "Saving", ImVec2(btnW, 0)) || enter) && !H.busy)
-        doCheckpoint(st);
+        plmSaveCheckpoint(st);
     kit::itemTooltip("Keeps a version of the whole project you can always come back to. "
                      "Save your open designs first.");
     if (H.busy) kit::spinner("Saving");

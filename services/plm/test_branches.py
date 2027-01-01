@@ -6,6 +6,8 @@ Covers:
   * ECAD net / component id-based merge
   * binary whole-file conflict
   * branch-scoped AI-VC timeline
+  * unsaved work, documents and new files across a switch and a merge
+  * choosing a side, previewing a merge, deleting a branch
 """
 from __future__ import annotations
 
@@ -413,6 +415,7 @@ def test_rpc_registration():
         "plm_branch_list",
         "plm_branch_switch",
         "plm_branch_merge",
+        "plm_branch_delete",
     ):
         assert name in PLM_BRANCH_METHODS
         assert name in WORKER_METHODS
@@ -455,3 +458,319 @@ def test_rpc_create_list_merge_end_to_end(tmp_path):
         {"path": path, "src": "rpc-feat", "dst": "main"}, emit)
     assert merged["ok"], merged
     assert merged["conflict_count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# switching keeps work and follows every tracked file
+# ---------------------------------------------------------------------------
+
+def _wall(path) -> float:
+    return _doc_from_container(path.read_bytes())["features"][0]["params"]["wall"]
+
+
+def test_switch_saves_unsaved_work_where_it_was_done(tmp_path):
+    v = _open_seeded(tmp_path, _part(wall=3.0))
+    try:
+        branches.create_branch(v, "thicker")
+        _write(tmp_path, "Bracket.step+", _part(wall=4.0))   # never saved as a version
+        assert branches.switch_branch(v, "thicker")["saved"] is True
+        assert _wall(tmp_path / "Bracket.step+") == 3.0
+        back = branches.switch_branch(v, "main")
+        assert back["saved"] is False
+        assert _wall(tmp_path / "Bracket.step+") == 4.0
+        assert v.status()["dirty"] == []
+    finally:
+        v.close()
+
+
+def test_switch_follows_documents_and_new_files(tmp_path):
+    notes = tmp_path / "docs" / "notes.md"
+    notes.parent.mkdir()
+    notes.write_text("one")
+    (tmp_path / "scratch.txt").write_text("nobody tracks this")
+    v = _open_seeded(tmp_path, _part())
+    try:
+        v.add_item("docs/notes.md")
+        branches.branch_create(tmp_path, "alt", switch=True)
+        notes.write_text("two")
+        (tmp_path / "parts").mkdir()
+        _write(tmp_path / "parts", "Pin.step+", {**_part(name="Pin"), "id": "uuid-pin"})
+        branches.switch_branch(v, "main")
+        assert notes.read_text() == "one"
+        assert not (tmp_path / "parts").exists()
+        assert (tmp_path / "scratch.txt").exists()
+        branches.switch_branch(v, "alt")
+        assert notes.read_text() == "two"
+        assert (tmp_path / "parts" / "Pin.step+").is_file()
+        assert v.status()["dirty"] == []
+    finally:
+        v.close()
+
+
+def test_new_branch_takes_unsaved_work_along(tmp_path):
+    v = _open_seeded(tmp_path, _part(wall=3.0))
+    try:
+        head = v._bind.head_commit()
+        _write(tmp_path, "Bracket.step+", _part(wall=4.0))
+        made = branches.branch_create(tmp_path, "Lighter arm", switch=True)
+        assert (made["name"], made["active"]) == ("Lighter-arm", "Lighter-arm")
+        assert v._bind.head_commit() == head
+        assert _wall(tmp_path / "Bracket.step+") == 4.0
+        # From an older version, the work stays behind, saved.
+        v.checkpoint("thicker")
+        _write(tmp_path, "Bracket.step+", _part(wall=5.0))
+        assert branches.branch_create(tmp_path, "from-old", head, switch=True)["saved"] is True
+        assert _wall(tmp_path / "Bracket.step+") == 3.0
+    finally:
+        v.close()
+
+
+def test_failed_switch_changes_nothing(tmp_path, monkeypatch):
+    v = _open_seeded(tmp_path, _part(wall=3.0))
+    try:
+        _write(tmp_path, "Other.step+", {**_part(wall=1.0), "id": "uuid-2"})
+        v.checkpoint("two parts")
+        branches.branch_create(tmp_path, "alt", switch=True)
+        _write(tmp_path, "Bracket.step+", _part(wall=8.0))
+        _write(tmp_path, "Other.step+", {**_part(wall=8.0), "id": "uuid-2"})
+        v.checkpoint("both thicker")
+        real, calls = snapshot.reassemble_container, []
+
+        def second_fails(item):
+            calls.append(item)
+            if len(calls) == 2:
+                raise PermissionError(13, "in use", str(tmp_path / "Other.step+"))
+            return real(item)
+
+        monkeypatch.setattr(snapshot, "reassemble_container", second_fails)
+        with pytest.raises(VaultError) as ei:
+            branches.switch_branch(v, "main")
+        assert ei.value.reason == "write_failed"
+        assert "Other.step+" in ei.value.hint
+        assert branches.active_branch(v) == "alt"
+        assert _wall(tmp_path / "Bracket.step+") == _wall(tmp_path / "Other.step+") == 8.0
+    finally:
+        v.close()
+
+
+# ---------------------------------------------------------------------------
+# merging whole projects
+# ---------------------------------------------------------------------------
+
+def _item(v, path):
+    return next(it for it in v.manifest()["items"] if it["path"] == path)
+
+
+def test_merge_brings_new_files_and_keeps_both_when_names_clash(tmp_path):
+    v = _open_seeded(tmp_path, _part())
+    try:
+        branches.branch_create(tmp_path, "alt", switch=True)
+        _write(tmp_path, "Pin.step+", {**_part(wall=1.0), "id": "pin-alt"})
+        _write(tmp_path, "Cap.step+", {**_part(wall=2.0), "id": "cap"})
+        v.checkpoint("pin and cap")
+        branches.switch_branch(v, "main")
+        _write(tmp_path, "Pin.step+", {**_part(wall=9.0), "id": "pin-main"})
+        v.checkpoint("another pin")
+        out = branches.merge_branches(v, "alt")
+        assert out["conflict_count"] == 0
+        assert _wall(tmp_path / "Pin.step+") == 9.0
+        assert _wall(tmp_path / "Pin (alt).step+") == 1.0
+        assert _wall(tmp_path / "Cap.step+") == 2.0
+        numbers = [it["part_number"] for it in v.manifest()["items"]]
+        assert len(numbers) == len(set(numbers)) == 4
+        assert v.status()["dirty"] == []
+        assert sorted(c["path"] for c in v.entry_detail(out["commit"])["changes"]) == [
+            "Cap.step+", "Pin (alt).step+"]
+    finally:
+        v.close()
+
+
+def test_merge_ignores_pictures_and_save_times(tmp_path):
+    """Each save redraws the picture; that alone must not read as a clash."""
+    def part(wall, r, stamp):
+        doc = _part(features=[{"id": "f1", "op": "box", "params": {"wall": wall}},
+                              {"id": "f2", "op": "fillet", "params": {"r": r}}])
+        (tmp_path / "Bracket.step+").write_bytes(_container(
+            doc, extras={"meta.json": json.dumps({"modified": stamp}).encode()}))
+
+    part(1, 1, "a")
+    v = Vault.open(tmp_path)
+    try:
+        v.checkpoint("seed")
+        branches.branch_create(tmp_path, "alt", switch=True)
+        part(2, 1, "b")
+        branches.switch_branch(v, "main")
+        part(1, 3, "c")
+        out = branches.merge_branches(v, "alt")
+        assert (out["conflicts"], out["saved"]) == ([], True)
+        features = _doc_from_container((tmp_path / "Bracket.step+").read_bytes())["features"]
+        assert features[0]["params"]["wall"] == 2 and features[1]["params"]["r"] == 3
+    finally:
+        v.close()
+
+
+@pytest.mark.parametrize("side,wall", [("src", 5.0), ("dst", 8.0)])
+def test_choosing_a_side_settles_a_conflict(tmp_path, side, wall):
+    v = _open_seeded(tmp_path, _part(wall=3.0))
+    try:
+        branches.branch_create(tmp_path, "alt", switch=True)
+        _write(tmp_path, "Bracket.step+", _part(wall=5.0))
+        v.checkpoint("five")
+        branches.switch_branch(v, "main")
+        _write(tmp_path, "Bracket.step+", _part(wall=8.0))
+        head = v.checkpoint("eight")["commit"]
+
+        seen = branches.merge_branches(v, "alt", preview=True)
+        assert v._bind.head_commit() == head
+        assert [(c["path"], c["parts"], c["choice"]) for c in seen["conflict_items"]] == [
+            ("Bracket.step+", ["f1"], "")]
+        iid = seen["conflict_items"][0]["item_id"]
+        out = branches.merge_branches(v, "alt", choices={iid: side})
+        assert out["conflicts"] == []
+        assert _wall(tmp_path / "Bracket.step+") == wall
+        assert "conflict" not in v.entry_detail(out["commit"])["message"]
+        assert branches.merge_branches(v, "alt")["already_up_to_date"] is True
+    finally:
+        v.close()
+
+
+def test_merge_never_changes_a_released_design_silently(tmp_path):
+    v = _open_seeded(tmp_path, _part(wall=3.0))
+    try:
+        iid = _item(v, "Bracket.step+")["item_id"]
+        branches.branch_create(tmp_path, "alt", switch=True)
+        _write(tmp_path, "Bracket.step+", _part(wall=5.0))
+        v.checkpoint("five")
+        branches.switch_branch(v, "main")
+        v.release(iid, "frozen")
+        seen = branches.merge_branches(v, "alt", preview=True)
+        assert [c["reason"] for c in seen["conflict_items"]] == ["released"]
+        branches.merge_branches(v, "alt", choices={iid: "src"})
+        item = _item(v, "Bracket.step+")
+        assert (item["lifecycle"], item["rev"]) == ("In work", "A")
+        assert _wall(tmp_path / "Bracket.step+") == 5.0
+    finally:
+        v.close()
+
+
+def test_merge_combines_planning(tmp_path):
+    v = _open_seeded(tmp_path, _part())
+    try:
+        v.plan("create", "task", data={"title": "shared"})
+        branches.branch_create(tmp_path, "alt", switch=True)
+        v.plan("create", "task", data={"title": "from alt"})
+        branches.switch_branch(v, "main")
+        v.plan("create", "task", data={"title": "from main"})
+        assert branches.merge_branches(v, "alt")["conflicts"] == []
+        titles = {t["title"] for t in v.plan("list", "task")["items"]}
+        assert titles == {"shared", "from alt", "from main"}
+    finally:
+        v.close()
+
+
+def test_delete_only_what_lives_on_elsewhere(tmp_path):
+    v = _open_seeded(tmp_path, _part(wall=3.0))
+    try:
+        branches.branch_create(tmp_path, "alt", switch=True)
+        for name in ("alt", "main"):   # the one in use, and the main line
+            with pytest.raises(VaultError) as ei:
+                branches.delete_branch(v, name)
+            assert ei.value.reason == "invalid_mode"
+        _write(tmp_path, "Bracket.step+", _part(wall=5.0))
+        v.checkpoint("five")
+        branches.switch_branch(v, "main")
+        with pytest.raises(VaultError) as ei:
+            branches.delete_branch(v, "alt")
+        assert ei.value.reason == "not_merged"
+        branches.merge_branches(v, "alt")
+        assert branches.delete_branch(v, "alt")["ok"]
+        assert [b["name"] for b in branches.list_branches(v)["branches"]] == ["main"]
+        with pytest.raises(VaultError):
+            branches.delete_branch(v, "alt")
+    finally:
+        v.close()
+
+
+def test_sync_refuses_to_publish_a_branch(tmp_path):
+    from services.plm import remote
+
+    project, shared = tmp_path / "project", tmp_path / "shared"
+    project.mkdir()
+    shared.mkdir()
+    v = _open_seeded(project, _part())
+    try:
+        assert remote.seed_remote(project, shared)["ok"]
+        added = remote.add_remote(project, "team", shared)
+        assert added["ok"], added
+        branches.branch_create(project, "alt", switch=True)
+        refused = remote.sync(project, "team")
+        assert (refused["ok"], refused["reason"]) == (False, "on_branch")
+        branches.switch_branch(v, "main")
+        assert remote.sync(project, "team")["ok"]
+    finally:
+        v.close()
+
+
+def test_version_diff_names_what_was_added_changed_and_deleted(tmp_path):
+    from services.plm.worker_rpc import WORKER_METHODS
+
+    v = _open_seeded(tmp_path, _part(wall=3.0))
+    try:
+        seed = v._bind.head_commit()
+        branches.branch_create(tmp_path, "alt", switch=True)
+        _write(tmp_path, "Bracket.step+", _part(wall=5.0))
+        _write(tmp_path, "Pin.step+", {**_part(), "id": "pin"})
+        new = v.checkpoint("pin")["commit"]
+        branches.switch_branch(v, "main")
+
+        def diff(**p):
+            r = WORKER_METHODS["plm_version_diff"]({"path": str(tmp_path), **p}, lambda *_: None)
+            assert r["ok"], r
+            return [(c["path"], c["change"]) for c in r["changes"]]
+
+        assert diff(to=new) == [("Bracket.step+", "M"), ("Pin.step+", "A")]
+        assert diff(**{"from": new, "to": seed}) == [("Bracket.step+", "M"), ("Pin.step+", "D")]
+        assert diff(**{"from": seed, "to": seed}) == []
+    finally:
+        v.close()
+
+
+def test_version_names_are_whatever_a_person_types(tmp_path):
+    from services.plm import versions
+
+    v = _open_seeded(tmp_path, _part())
+    try:
+        names = ["Demo for the fair", "1.0", "50% lighter?", ".hidden", "Größe ~2"]
+        for name in names:
+            assert v.tag_version(name=name)["name"] == name
+        assert {row["name"] for row in versions.list_versions(v)} == set(names)
+        with pytest.raises(VaultError):
+            v.tag_version(name="Demo for the fair")
+    finally:
+        v.close()
+
+
+def test_both_sides_can_add_to_the_same_design():
+    def doc(*added):
+        return {"id": "doc-1", "features": [{"id": "f1", "type": "box", "params": {}}, *added]}
+
+    base = doc()
+    src = {**doc({"id": "f2", "type": "sketch", "params": {}},
+                 {"id": "f3", "type": "extrude", "refs": {"sketch": "f2"}}), "id": "doc-7"}
+    dst = doc({"id": "f2", "type": "cylinder", "params": {"radius": 4}})
+    merged, conflicts = branches.merge_document(base, src, dst)
+    assert conflicts == []
+    assert [(f["id"], f["type"]) for f in merged["features"]] == [
+        ("f1", "box"), ("f2", "cylinder"), ("f4", "sketch"), ("f3", "extrude")]
+    assert merged["features"][3]["refs"] == {"sketch": "f4"}
+    assert merged["id"] == "doc-1" and src["features"][1]["id"] == "f2"
+
+    # An id inside a longer string could mean anything: leave it alone and ask.
+    src["features"][2]["refs"] = {"edge": "f2#3"}
+    merged, conflicts = branches.merge_document(base, src, dst)
+    assert [c["id"] for c in conflicts] == ["f2"]
+    assert merged["features"][1]["type"] == "cylinder"
+
+    # The same addition on both sides is one addition.
+    merged, conflicts = branches.merge_document(base, dst, {**dst, "id": "doc-9"})
+    assert conflicts == [] and len(merged["features"]) == 2

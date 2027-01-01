@@ -405,7 +405,8 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/plm/home_page.cpp   # PLM Home page: project state, designs, activity
   src/ui/plm/plm_pages.cpp   # plmDraw*Page implementations (split out of plm_workspace)
   src/ui/plm/plm_state.cpp   # plmInvalidate/plmEnsureOverview/plmProjectName
-  src/ui/plm/versions_tab.cpp # PLM Versions and history commit DAG
+  src/ui/plm/history_graph.cpp # PLM History page, Graph view: versions, branches, merging
+  src/ui/plm/version_lanes.cpp # which lane each version of that graph sits in (headless)
   src/ui/plm/plm_compare.cpp # PLM Compare page: rendered geometry diff of two revisions
   src/ui/plm/plm_quickbar.cpp # per-doc PLM controls (feature-tree badge popover, status-bar presence)
   src/ui/plm/graph_tab.cpp     # PLM Product map page
@@ -1863,6 +1864,13 @@ target_compile_definitions(test_saved_result PRIVATE
 set_target_properties(test_saved_result PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_saved_result COMMAND test_saved_result
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+add_executable(test_version_lanes tests/test_version_lanes.cpp src/ui/plm/version_lanes.cpp)
+target_include_directories(test_version_lanes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_version_lanes PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_version_lanes COMMAND test_version_lanes
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 add_executable(test_legend_layout tests/test_legend_layout.cpp)
