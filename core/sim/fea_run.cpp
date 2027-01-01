@@ -9394,7 +9394,8 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
             };
             // A dent of a thin curved wall can lie above the shapes that were asked for and still give way first. So the search goes on
             // until every higher shape would carry more even with the lowest share that a wall of this part can get.
-            constexpr int kMostSearched = 40;
+            // One shape takes about as long to find as sixteen, so the search widens in two steps.
+            constexpr int kSearchedNext = 16, kMostSearched = 40;
             const double least = walls.least_factor();
             int judged = 0;
             bool all = false;
@@ -9402,7 +9403,7 @@ nlohmann::json fea_run_buckling(const nlohmann::json& study, int n_modes,
                 for (; judged < result.n_modes; ++judged) judge(judged);
                 all = result.n_modes < searched || result.load_factors.back() * least >= design;  // fewer than asked for: there are no more
                 if (all || searched >= kMostSearched) break;
-                searched = std::min(2 * searched, kMostSearched);
+                searched = searched < kSearchedNext ? kSearchedNext : kMostSearched;
                 FeaBucklingResult more = solve(searched);
                 if (job.cancelled()) return fail("fea_buckling: cancelled");
                 if (!more.ok || more.n_modes < judged) break;

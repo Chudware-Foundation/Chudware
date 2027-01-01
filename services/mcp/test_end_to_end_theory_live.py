@@ -552,6 +552,52 @@ def test_outside_pressure_that_crushes_a_tube(tools):
     assert any(w.startswith("mesh_too_coarse:") for w in coarse["warnings"])
 
 
+def _free_end_share(radius, wall, height, nu=0.3) -> float:
+    """Load at which a pressed tube buckles that is clamped at one end and free at the other, over 2 sqrt(D E t) / R.
+
+    Donnell's equations: w = sum c_i e^(p_i x) cos(n y / R), with (p^2 - k^2)^4 + 2 L p^2 (p^2 - k^2)^2 + p^4 = 0 for the eight p
+    and lengths in (D R^2 / (E t))^(1/4). Nothing holds the free end: no moment, no shear beside the load's own, which keeps its
+    direction, and no forces along the wall. The other end neither moves nor turns."""
+    poly = np.polynomial.Polynomial
+    unit = math.sqrt(radius * wall) / (12 * (1 - nu**2)) ** 0.25
+    tall = height / unit
+
+    def misfit(share, k):
+        q = poly([-k * k, 1.0])
+        root = np.sqrt((q**4 + poly([0.0, 2.0 * share]) * q**2 + poly([0.0, 0.0, 1.0])).roots().astype(complex))
+        p, near = np.concatenate([-root, root]), np.arange(8) < 4  # four fade away from the free end, four from the clamp
+        force = p**2 / (p**2 - k * k) ** 2
+        free = np.array([p**2 - nu * k * k, p**3 - (2 - nu) * k * k * p + 2 * share * p, force, force * p])
+        held = np.array([p**0, p, force * (p**2 + nu * k * k), force * (p**3 - (2 + nu) * k * k * p)])
+        rows = np.vstack([free * np.exp(np.where(near, 0, -p * tall)), held * np.exp(np.where(near, p * tall, 0))])
+        return np.linalg.svd(rows / np.abs(rows).max(axis=0), compute_uv=False)[-1]
+
+    found, likely = [], 0.31 * radius / unit
+    for waves in range(int(0.7 * likely), int(1.5 * likely) + 1):
+        k, shares = waves * unit / radius, np.linspace(0.34, 0.5, 161)
+        for _ in range(5):  # the misfit is zero where the eight conditions have a common solution
+            best = int(np.argmin([misfit(share, k) for share in shares]))
+            shares = np.linspace(shares[max(best - 1, 0)], shares[min(best + 1, len(shares) - 1)], 21)
+        if misfit(shares[10], k) < 1e-5:
+            found.append(shares[10])
+    return min(found)
+
+
+@pytest.mark.parametrize("flange", [False, True])
+def test_a_very_thin_tube_buckles_first_at_its_free_end(tools, flange):
+    # Nachbar and Hoff, Quarterly of Applied Mathematics 20 (1962): 0.38 where the other end is far away.
+    assert _free_end_share(1.0, 1 / 2000, 1.0) == pytest.approx(0.380, abs=0.002)
+    # Wall 1/300 of the radius, at the element size that Chudware picks. Tubes this thin once took minutes to mesh, or had no mesh at all.
+    radius, wall, height, area = 150.0, 0.5, 45.0, 2 * math.pi * 150.0 * 0.5
+    foot = [_rod("Flange", radius + 10.0, 8.0, -8.0, "add")] if flange else []
+    doc = _part(tools, "thin tube", _rod("Body", radius + wall / 2, height), *foot,
+                _rod("Bore", radius - wall / 2, height + 20.0, -10.0, "cut"))
+    out = _run(tools, "run_fea_buckling", doc_id=doc, fixtures=["-z"], n_modes=1, load=[{"face": "+z", "force": [0, 0, -area]}],
+               material={"E_mpa": 7e4, "nu": 0.3, "yield_mpa": 250.0})
+    theory = _free_end_share(radius, wall, height) * 7e4 * wall / (radius * math.sqrt(3 * (1 - 0.3**2)))
+    assert out["critical_load_factor"] == pytest.approx(theory, rel=0.02), out["mesh_error_percent"]
+
+
 def test_a_tube_that_bends_first_is_still_judged_by_its_wall(tools):
     """Euler for the bend, pi^2 E R^2 / (8 L^2) as a stress, with Engesser's shear (half of a thin tube carries it). The free rim dents a little above it, and of that load tests of real tubes
     leave 0.76 (NASA SP-8007, equation 9). Only the bend was asked for."""
