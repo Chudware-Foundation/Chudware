@@ -762,6 +762,26 @@ components with 612,000 triangles the search takes 2.4 s instead of 15.7 s, for 
 of 0.6 s. With four threads it needs about 0.5 GB more memory; meshes of more than a million triangles get fewer.
 The rankings of 306 random meshes with different beds, goals and load directions have the same digits as before.
 
+### Checking G-code
+
+`verify_gcode`, which `slice_part` also runs, puts every layer on a grid of 0.2 mm cells to see what it rests on. For a
+part as large as the bed that is a million cells, and each layer had a distance map over all of them and two or more
+dilations. Lines are at most a few cells wide, so the grid is now shifted that many times and combined (`_grow`), and a
+distance is only looked up for the samples that have nothing below them (`_beyond`). A move written the way slicers write
+it is recognized by one pattern and skips the search for unsafe commands. CPU time for files from PrusaSlicer, medians
+of three alternating runs on a busy computer:
+
+| File | Lines | Layers | Before | Now |
+| --- | ---: | ---: | ---: | ---: |
+| tray, 200 x 180 mm, with supports | 725,000 | 320 | 26.0 s | 8.6 s |
+| four copies of a part | 317,000 | 92 | 6.0 s | 2.0 s |
+| detailed part with supports | 1,555,000 | 365 | 12.9 s | 7.3 s |
+| tall part | 642,000 | 754 | 11.5 s | 5.8 s |
+
+The time was and is linear in the length of the file. All replies for these files and 660 generated
+programs are the same, and so is everything that is read from them. What is left is reading the lines, about 4 s for a
+million, and sampling the lines of each layer.
+
 ### Stress risers around holes
 
 `find_stress_risers` asks the engine for the distance from each hole to the nearest wall and to every other
