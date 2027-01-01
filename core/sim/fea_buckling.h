@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <memory>
 #include <vector>
 #include "sim/fea_static.h"
 #include "sim/load_stiffness.h"
@@ -37,12 +38,27 @@ FeaBucklingResult fea_buckling_solve(
     const SimCancelToken& cancel_token = {}, const std::vector<int>& roller_dofs = {},
     const std::vector<BondSpring>& ties = {});
 
-// The lowest load factor, `most` or less, at which the part gives way when its metal softens wherever the stress is above half of `yield_mpa`,
-// by the rule of buckling_with_yielding. That one asks how much each elastic shape loses; here the shape is free, so this finds a stocky limb
-// that yields beside a slender one that buckles first. `reference_displacement` and `pressure_turns` are those of fea_buckling_solve, for the
-// same arguments. Throws std::runtime_error when there is no answer, also when cancelled.
-double fea_buckling_softened_load(const std::vector<double>& points, const std::vector<int>& tets, double E_mpa, double nu, double yield_mpa,
-                                  const std::vector<int>& fixed_nodes, const SteadyLoad& load, const std::vector<double>& reference_displacement,
-                                  bool pressure_turns, double most, int nodes_per_elem, const SimCancelToken& cancel_token = {},
-                                  const std::vector<int>& roller_dofs = {}, const std::vector<BondSpring>& ties = {});
+// The part under the growing load that fea_buckling_solve was given, with the `reference_displacement` and `pressure_turns` that it answered.
+// Keeps references to the mesh and the load. Its calls throw std::runtime_error when there is no answer, also when cancelled.
+class LoadedPart {
+public:
+    LoadedPart(const std::vector<double>& points, const std::vector<int>& tets, double E_mpa, double nu, const std::vector<int>& fixed_nodes,
+               const SteadyLoad& load, const std::vector<double>& reference_displacement, bool pressure_turns, int nodes_per_elem,
+               const SimCancelToken& cancel_token = {}, const std::vector<int>& roller_dofs = {}, const std::vector<BondSpring>& ties = {});
+    ~LoadedPart();
+    LoadedPart(const LoadedPart&) = delete;
+    LoadedPart& operator=(const LoadedPart&) = delete;
+
+    // How far the elastic part moves under `factor` times the load, over `factor`. A load beside the axis of a column bends it, and then
+    // stands farther beside it: (K + factor G) u = f. Empty when the part buckles at that load or below it.
+    std::vector<double> movement(double factor);
+    // The lowest load factor, `most` or less, at which the part gives way when its metal softens wherever the stress of that movement is above
+    // half of `yield_mpa`, by the rule of buckling_with_yielding. That one asks how much each elastic shape loses; here the shape is free, so
+    // this finds a stocky limb that yields beside a slender one that buckles first.
+    double gives_way_at(double yield_mpa, double most);
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
 }
