@@ -768,6 +768,11 @@ bool validate_faceset_input(const json& fs, std::string& error) {
             return false;
         }
     }
+    if (fs.contains("outward") &&
+        (!fs["outward"].is_number() || std::fabs(fs["outward"].get<double>()) != 1.0)) {
+        error = "faceset outward must be 1 or -1";
+        return false;
+    }
     if (fs.contains("plane_edges")) {
         const json& edges = fs["plane_edges"];
         if (!fs.contains("face_normal") || fs.contains("surface") ||
@@ -808,6 +813,12 @@ bool validate_faceset_input(const json& fs, std::string& error) {
         if (!finite_vec3_json(surface.value("origin", json::array()))) {
             error = "faceset surface requires a finite origin";
             return false;
+        }
+        if (surface.contains("trim")) {
+            if (!faceset_trim_valid(fs)) {
+                error = "invalid surface trim: expected x, y and z directions, the least coordinates and edges of [angle, place] pairs";
+                return false;
+            }
         }
         if (type == "sphere") {
             if (!positive_number("radius")) {
@@ -1665,17 +1676,25 @@ struct FacesetPlane {
     std::array<double, 3> normal{};
     double offset = 0.0;
 };
-struct PlanarTrim {
+struct FaceTrim {
     struct Segment { double x, y, y2, dx, dy, length2, eps; };
     int u = 0, v = 1;
     std::vector<Segment> segments;
-    bool contains(const double* point) const;
+    // A curved face, unrolled: across its axis (x) and round it (y), both in mm.
+    FacesetSurface surface;
+    double first[3] = {}, second[3] = {}, axis[3] = {};  // where the angle is 0, 90 degrees, and the axis
+    double from = 0.0, middle = 0.0, tube_from = 0.0;    // least angle and its middle; round the tube of a torus
+    double around = 1.0, across = 1.0;                   // mm per unit of each
+    void add(double x, double y, double x2, double y2, double eps);
+    bool contains(const double* point, double reach = 0.0) const;
+    bool holds(double x, double y, double reach) const;
 };
 struct FacesetFacetGroup {
     std::vector<int> nodes;
     FacesetSurface surface;
     FacesetPlane plane;  // flat faces that carry their normal
-    PlanarTrim trim;
+    FaceTrim trim;
+    double outward = 0.0;  // 1 where the part's outside lies along the normal, -1 against it, 0 unknown
 };
 using FacesetFacetGroups = std::vector<FacesetFacetGroup>;
 FacesetFacetGroups compound_faceset_groups(const json& fs,
@@ -2741,8 +2760,13 @@ bool faceset_plane(const nlohmann::json& fs, FacesetPlane& out) {
 // Project onto the coordinate plane with the greatest area. A ray crosses
 // all wires, so inner loops remove holes and no winding convention is needed.
 // Keep nodes on the trim, including the chord error of a sampled curved edge.
-PlanarTrim planar_trim(const json& edges, const std::array<double, 3>& normal) {
-    PlanarTrim trim;
+void FaceTrim::add(double x, double y, double x2, double y2, double eps) {
+    const double dx = x2 - x, dy = y2 - y, length2 = dx * dx + dy * dy;
+    if (length2 > 0.0) segments.push_back({x, y, y2, dx, dy, length2, eps});
+}
+
+FaceTrim planar_trim(const json& edges, const std::array<double, 3>& normal) {
+    FaceTrim trim;
     int drop = 0;
     for (int i = 1; i < 3; ++i)
         if (std::abs(normal[i]) > std::abs(normal[drop])) drop = i;
@@ -2750,21 +2774,100 @@ PlanarTrim planar_trim(const json& edges, const std::array<double, 3>& normal) {
     const int v = trim.v = (drop + 2) % 3;
     for (const auto& line : edges) {
         const double eps = line.size() == 2 ? 1e-6 : 0.001;
-        for (size_t i = 1; i < line.size(); ++i) {
-            const double x = line[i - 1][u].get<double>(), y = line[i - 1][v].get<double>();
-            const double dx = line[i][u].get<double>() - x;
-            const double y2 = line[i][v].get<double>(), dy = y2 - y;
-            const double length2 = dx * dx + dy * dy;
-            if (length2 > 0.0) trim.segments.push_back({x, y, y2, dx, dy, length2, eps});
-        }
+        for (size_t i = 1; i < line.size(); ++i)
+            trim.add(line[i - 1][u].get<double>(), line[i - 1][v].get<double>(),
+                     line[i][u].get<double>(), line[i][v].get<double>(), eps);
     }
     return trim;
 }
 
-bool PlanarTrim::contains(const double* point) const {
-    const double x = point[u], y = point[v];
+// The outline of a curved face from surface["trim"]: {x, y, z: where the angle about the axis
+// is 0 and 90 degrees, and the axis; from: the least of both coordinates; edges: polylines of
+// [angle, place]}. The place is the height above the surface's origin for a cylinder or cone,
+// and an angle from the equator for a sphere or the tube of a torus. False when it is malformed.
+bool curved_trim(const json& fs, const FacesetSurface& surface, FaceTrim& out) {
+    const json& j = fs["surface"]["trim"];
+    if (!j.is_object()) return false;
+    for (const char* key : {"x", "y", "z"})
+        if (!j.contains(key) || !finite_vec3_json(j[key])) return false;
+    const auto pair = [](const json& p) {
+        return p.is_array() && p.size() == 2 && p[0].is_number() && p[1].is_number() &&
+               std::isfinite(p[0].get<double>()) && std::isfinite(p[1].get<double>());
+    };
+    if (!j.contains("from") || !pair(j["from"]) || !j.contains("edges") ||
+        !j["edges"].is_array() || j["edges"].empty()) return false;
+    out.surface = surface;
+    for (int i = 0; i < 3; ++i) {
+        out.first[i] = j["x"][i].get<double>();
+        out.second[i] = j["y"][i].get<double>();
+        out.axis[i] = j["z"][i].get<double>();
+    }
+    out.from = j["from"][0].get<double>();
+    out.tube_from = j["from"][1].get<double>();
+    double farthest = 0.0, most = out.from;
+    for (const auto& line : j["edges"]) {
+        if (!line.is_array() || line.size() < 2 || !std::all_of(line.begin(), line.end(), pair))
+            return false;
+        for (const auto& p : line) {
+            most = std::max(most, p[0].get<double>());
+            farthest = std::max(farthest, std::fabs(p[1].get<double>()));
+        }
+    }
+    out.middle = 0.5 * (out.from + most);
+    switch (surface.kind) {
+        case FacesetSurface::kCylinder: out.around = surface.r1; break;
+        case FacesetSurface::kCone:
+            out.around = farthest * std::tan(surface.semi_angle);
+            out.across = 1.0 / std::cos(surface.semi_angle);
+            break;
+        case FacesetSurface::kSphere: out.around = out.across = surface.r1; break;
+        case FacesetSurface::kTorus:
+            out.around = surface.r1 + surface.r2;
+            out.across = surface.r2;
+            break;
+        default: return false;
+    }
+    for (const auto& line : j["edges"])
+        for (size_t i = 1; i < line.size(); ++i)
+            out.add(line[i - 1][1].get<double>() * out.across, line[i - 1][0].get<double>() * out.around,
+                    line[i][1].get<double>() * out.across, line[i][0].get<double>() * out.around, 0.001);
+    return !out.segments.empty() && out.around > 0.0;
+}
+
+// Within `reach` of the outline counts as inside.
+bool FaceTrim::contains(const double* point, double reach) const {
+    if (surface.kind == FacesetSurface::kNone) return holds(point[u], point[v], reach);
+    double h = 0.0, a = 0.0, b = 0.0;
+    for (int i = 0; i < 3; ++i) {
+        const double d = point[i] - surface.origin[i];
+        h += d * axis[i];
+        a += d * first[i];
+        b += d * second[i];
+    }
+    const double turn = 2.0 * std::acos(-1.0), radial = std::hypot(a, b);
+    const auto wrapped = [&](double angle, double least) {
+        return angle - turn * std::floor((angle - least) / turn);
+    };
+    // The tip of a cone and the poles of a sphere lie at every angle.
+    const double angle = radial > 1e-6 * around ? wrapped(std::atan2(b, a), from) : middle;
+    double place = h;
+    if (surface.kind == FacesetSurface::kSphere) place = std::atan2(h, radial);
+    const bool tube = surface.kind == FacesetSurface::kTorus;
+    if (tube) place = wrapped(std::atan2(h, radial - surface.r1), tube_from);
+    // A point a hair before the first edge has wrapped to the far end: look there as well.
+    for (const double y : {angle, angle - turn})
+        for (const double x : {place, place - turn}) {
+            if (holds(x * across, y * around, reach)) return true;
+            if (!tube) break;
+        }
+    return false;
+}
+
+// The ray runs along x. On a curved face that is along the seam, which it therefore never crosses.
+bool FaceTrim::holds(double x, double y, double reach) const {
     bool inside = false;
-    for (const auto& s : segments) {
+    for (auto s : segments) {
+        s.eps = std::max(s.eps, reach);
         const double a = x - s.x, b = y - s.y;
         if (b < std::min(0.0, s.dy) - s.eps || b > std::max(0.0, s.dy) + s.eps ||
             a > std::max(0.0, s.dx) + s.eps) continue;
@@ -2847,7 +2950,15 @@ std::vector<int> cached_membership(const json& fs, const std::vector<double>& po
         FacesetSurface surf;
         if (faceset_surface(fs, surf)) {
             const double perp0 = fs.value("perp_tol_mm", 1.5);
-            if (std::isfinite(perp0) && perp0 > 0.0)
+            FaceTrim trim;
+            if (fs["surface"].contains("trim") && curved_trim(fs, surf, trim)) {
+                // The nodes may miss the outline by as much as the surface. Which facets
+                // belong to the face is decided by their middles.
+                for (size_t i = 0; 3 * i < points.size(); ++i)
+                    if (faceset_surface_distance(surf, &points[3 * i]) <= perp0 &&
+                        trim.contains(&points[3 * i], perp0))
+                        ids.push_back(static_cast<int>(i));
+            } else if (std::isfinite(perp0) && perp0 > 0.0)
                 ids = nodes_in_faceset_surface(points, sample, tol, surf, perp0);
         } else {
             std::array<double, 3> fn{};
@@ -2879,6 +2990,12 @@ std::vector<int> cached_membership(const json& fs, const std::vector<double>& po
 }
 }  // namespace
 
+bool faceset_trim_valid(const nlohmann::json& fs) {
+    FacesetSurface surface;
+    FaceTrim trim;
+    return faceset_surface(fs, surface) && curved_trim(fs, surface, trim);
+}
+
 std::vector<int> faceset_membership(const nlohmann::json& fs,
                                     const std::vector<double>& points) {
     return cached_membership(fs, points, FacesetLookup(points));
@@ -2888,12 +3005,15 @@ namespace {
 FacesetFacetGroups compound_faceset_groups(const json& fs,
                                           const std::vector<double>& points) {
     FacesetFacetGroups groups;
-    if (!fs.contains("facesets") && !fs.contains("plane_edges")) return groups;
+    const bool curved = fs.contains("surface") && fs["surface"].contains("trim");
+    if (!fs.contains("facesets") && !fs.contains("plane_edges") && !curved) return groups;
     const FacesetLookup lookup(points);
     auto append = [&](const json& child) {
         FacesetFacetGroup group;
         group.nodes = cached_membership(child, points, lookup);
+        group.outward = child.value("outward", 0.0);
         if (!faceset_surface(child, group.surface)) faceset_plane(child, group.plane);
+        else if (child["surface"].contains("trim")) curved_trim(child, group.surface, group.trim);
         if (group.plane.valid && child.contains("plane_edges"))
             group.trim = planar_trim(child["plane_edges"], group.plane.normal);
         groups.push_back(std::move(group));
@@ -2901,7 +3021,7 @@ FacesetFacetGroups compound_faceset_groups(const json& fs,
     if (fs.contains("facesets")) {
         groups.reserve(fs["facesets"].size());
         for (const auto& child : fs["facesets"]) append(child);
-    } else if (fs.contains("plane_edges")) {
+    } else {
         append(fs);
     }
     return groups;
@@ -2911,7 +3031,9 @@ FacesetFacetGroups compound_faceset_groups(const json& fs,
 // is a generous reach for a mesh that missed the CAD surface. On its own it also takes the
 // adjoining sides' nodes beside the face, which clamps the part 1.5 mm deep, and the far
 // side of a sheet that thin. So the facet must face the way the surface does, and its
-// corners must be close to the surface relative to the facet's own size.
+// corners must be close to the surface relative to the facet's own size. That size can be
+// more than a thin wall, so a face that says where its outside is takes no facet of the
+// other side, which faces the opposite way.
 enum class FacetFit { kOff, kNear, kOn };
 FacetFit facet_fit(const FacesetFacetGroup& target, const std::vector<double>& points,
                    const int* element, const int* face, int corners) {
@@ -2935,8 +3057,17 @@ FacetFit facet_fit(const FacesetFacetGroup& target, const std::vector<double>& p
     const auto& plane = target.plane;
     double want[3] = {plane.normal[0], plane.normal[1], plane.normal[2]};
     if (curved && !faceset_surface_normal(target.surface, center, want)) return FacetFit::kOff;
-    const double alignment = std::fabs(normal[0] * want[0] + normal[1] * want[1] +
-                                       normal[2] * want[2]) / norm;
+    double alignment = (normal[0] * want[0] + normal[1] * want[1] + normal[2] * want[2]) / norm;
+    if (target.outward != 0.0) {
+        const int count = corners == 4 ? 8 : 4;  // corners of the element
+        double out = 0.0;  // the facet's normal towards its own element: negative is outwards
+        for (int i = 0; i < count; ++i)
+            for (int c = 0; c < 3; ++c)
+                out += normal[c] * (points[static_cast<size_t>(element[i]) * 3 + c] - center[c]);
+        alignment *= out < 0.0 ? target.outward : -target.outward;
+    } else {
+        alignment = std::fabs(alignment);
+    }
     if (alignment < 0.5) return FacetFit::kOff;
     // All three corners can be on the boundary of a hole.
     if (!target.trim.segments.empty() && !target.trim.contains(center)) return FacetFit::kOff;
@@ -3004,6 +3135,7 @@ std::vector<int> boundary_faceset_membership(
     if (targets.empty()) {
         local.emplace_back();
         local[0].nodes = ids;
+        local[0].outward = fs.value("outward", 0.0);
         if (!faceset_surface(fs, local[0].surface)) faceset_plane(fs, local[0].plane);
     }
     // Per selected face: the nodes of facets that lie on it, and those the generous reach

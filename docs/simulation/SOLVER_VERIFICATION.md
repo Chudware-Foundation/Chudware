@@ -1713,6 +1713,28 @@ higher and the von Mises stress a little lower.
 
 To run it again: `test_mesh_shape`, and `benchmarks/simsuite/mesh_fidelity.py` for the table.
 
+### Which elements belong to a face
+
+A load or support names a face of the CAD part, and the solver has to find the element faces on it. Three things decide: the element face lies on the CAD surface,
+its middle lies inside the outline of the CAD face, and it looks outwards on the same side.
+
+- The outline is exact. A cylinder, cone, ball or torus is unrolled into an angle and a height (or a second angle), its edges become lines within 0.002 mm, and a ray
+  from the point counts how many it crosses: an odd number is inside. The ray runs along the seam where the surface closes, so it never crosses that one.
+  Free-form faces still go by points on them.
+- The side matters where the wall is thinner than the reach in which an element face counts as being on the surface, 0.15 of its own size.
+
+| Case | Exact | Before | Now |
+|---|---|---|---|
+| Pressure inside a tube, radius 100, wall 1, hole of 10 mm: share of the face | 1 | 0.79 | 1.000 |
+| The same: movement, for a free tube without a hole 0.50 µm | | 1.92 µm | 0.70 |
+| Radius 100, wall 10, with a hole and a slot, outside: share of the face | 1 | 0.85 to 0.88 | 1.000 |
+| Floor of a can, 0.5 mm thick, elements of 6 mm: force of the pressure inside | 78 N | 23 | 78 |
+| The same: movement (1.37 mm with fine elements) | | 0.04 mm | 1.11 |
+
+The last row is what such wide elements are worth, and the result says so. Bores, cones, dimples, grooves and bosses, mirrored and read from STEP, are covered to 0.1 %.
+
+To run it again: `test_fea_prepare`; `test_end_to_end_theory_live.py -k pressure`.
+
 ### Sharp inner corners
 
 The peak stress at a sharp inward corner has no finite value (A8), however exact the mesh is. The angle of
