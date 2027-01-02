@@ -2274,6 +2274,23 @@ The contours of 1,200 random surfaces are the same, including the order of the l
 points. 529 of them have points exactly on a level, 247 have flat triangles on one, and 588 have
 holes or missing triangles.
 
+Every touch of a facet and a level was still kept in a list, and so was every point of every contour,
+although `civil_surface_analyze` only reports how many there are unless `detail` is set. The facets are
+now cut with arrays, 50,000 touches at a time, and only the joining walks from point to point. Without
+`detail` nothing but the counts is kept. Saving the unchanged site in the document again after an
+analysis that only reads took another 140 MB for 80,000 points; it is now left out. Memory of the call
+above its start, interval 1 m:
+
+| Surface | Peak before | Peak after | CPU before | CPU after |
+|---|---:|---:|---:|---:|
+| 20,000 points, random heights | 113 MB | 24 MB | 4.6 s | 0.6 s |
+| 80,000 points, random heights | 486 MB | 83 MB | 41 s | 3.1 s |
+| 80,000 points, smooth hills | 224 MB | 63 MB | 1.9 s | 0.9 s |
+
+4,300 random surfaces gave the same contours to the last bit and in the same order, among them 1,733
+with repeated points, 1,323 with holes, 1,168 with points exactly on a level and 700 with flat facets on one.
+Daylight lines of graded pads use the same joining; 20,000 random sets of segments and 25 pads came out the same.
+
 ### Internal pipe flow
 
 The built-in solver is a steady finite-volume solver on cut cells. It budgets
