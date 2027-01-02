@@ -93,6 +93,12 @@ uint64_t process_rss_bytes();
 // line no knob may cross). UINT64_MAX when the governor is disabled.
 uint64_t budget_bytes();
 
+// The bytes one import may still take. Unlike a study it may use all that is free now: at least
+// 1 GB, less a CHUDWARE_HEADROOM_GB that was set, no more than a CHUDWARE_MEM_CAP_GB that was
+// set, and never past a cgroup limit. UINT64_MAX when the governor is off or the platform is
+// unknown.
+uint64_t free_bytes();
+
 // Admission check for a projected peak. Returns true when the job fits (or the
 // governor is off / the platform is unknown). On refusal, `why` gets a
 // user-facing message with the numbers and the knobs that would change the

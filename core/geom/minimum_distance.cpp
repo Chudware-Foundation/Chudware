@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -214,10 +215,69 @@ DistanceOperand::DistanceOperand(const TopoDS_Shape& s) : shape(s) {
     hull.remove_repeated();
 }
 
+DistanceBounds distance_bounds(const DistanceOperand& a, const DistanceOperand& b) {
+    if (!a.hull.known() || !b.hull.known()) return {};
+    const HullGap gap = hull_gap(a.hull, b.hull);
+    const auto corner = [](const DistanceOperand& s, const gp_Pnt& at) {
+        std::optional<gp_Pnt> nearest;
+        for (int i = 1; i <= s.vertices.shapes.Extent(); ++i) {
+            const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(s.vertices.shapes(i)));
+            if (!nearest || p.SquareDistance(at) < nearest->SquareDistance(at)) nearest = p;
+        }
+        return nearest;
+    };
+    DistanceBounds bounds{gap.at_least};
+    const auto on_a = corner(a, gap.on_a), on_b = corner(b, gap.on_b);
+    if (on_a && on_b) bounds.at_most = on_a->Distance(*on_b);
+    return bounds;
+}
+
+std::vector<HulledFace> hulled_faces(const TopoDS_Shape& shape) {
+    TopTools_IndexedMapOfShape edges;
+    TopExp::MapShapes(shape, TopAbs_EDGE, edges);
+    std::vector<Hull> edge_hulls(edges.Extent());
+    std::vector<double> tolerances;
+    for (int i = 1; i <= edges.Extent(); ++i) {
+        const TopoDS_Edge& edge = TopoDS::Edge(edges(i));
+        edge_hulls[i - 1].add_edge(edge, pieces_of(edge));
+        double tolerance = BRep_Tool::Tolerance(edge);
+        for (TopExp_Explorer end(edge, TopAbs_VERTEX); end.More(); end.Next())
+            tolerance = std::max(tolerance, BRep_Tool::Tolerance(TopoDS::Vertex(end.Current())));
+        tolerances.push_back(tolerance);
+    }
+    std::vector<HulledFace> faces;
+    for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
+        const TopoDS_Face& face = TopoDS::Face(it.Current());
+        HulledFace& found = faces.emplace_back();
+        found.tolerance = BRep_Tool::Tolerance(face);
+        Hull around;
+        double pad = 0.0;
+        for (TopExp_Explorer of(face, TopAbs_EDGE); of.More(); of.Next()) {
+            const int edge = edges.FindIndex(of.Current()) - 1;
+            around.add(edge_hulls[edge], tolerances[edge]);
+            pad = std::max(pad, tolerances[edge]);
+        }
+        found.tolerance = std::max(found.tolerance, pad);
+        Bnd_Box box;
+        BRepBndLib::Add(face, box);
+        found.hull.add_face(face, around, pad, box);
+        found.hull.remove_repeated();
+    }
+    return faces;
+}
+
+bool faces_apart(const HulledFace& a, const HulledFace& b) {
+    if (!a.hull.known() || !b.hull.known()) return false;
+    const double enough = a.tolerance + b.tolerance + 10.0 * Precision::Confusion();
+    return hull_gap(a.hull, b.hull, enough).at_least >= enough;
+}
+
 double minimum_distance(const DistanceOperand& a, const DistanceOperand& b, bool boundaries_only,
-                        const Between& between) {
+                        const Between& between, double limit) {
     constexpr double kNone = std::numeric_limits<double>::max();
-    double best = kNone;
+    // The search takes the limit for a distance found already. What it rules out is at least that
+    // far, so a distance below the limit comes out the same as without one.
+    double best = limit;
     // Two shapes side by side are as far apart as their convex hulls, if the nearest points of
     // the hulls are points of the shapes. That needs no search.
     double least = Precision::Confusion();
@@ -229,8 +289,9 @@ double minimum_distance(const DistanceOperand& a, const DistanceOperand& b, bool
         gp_Pnt on_a, on_b;
         if (apart) {
             least = gap.at_least + kSame;
+            if (gap.at_least > limit) return std::numeric_limits<double>::infinity();
             if (nearest_on(a, gp_Pnt(gap.on_a), on_a) && nearest_on(b, gp_Pnt(gap.on_b), on_b))
-                best = on_a.Distance(on_b);
+                best = std::min(best, on_a.Distance(on_b));
         }
     }
     for (int i = 1; i <= a.vertices.shapes.Extent() && best > least; ++i) {
@@ -261,7 +322,7 @@ double minimum_distance(const DistanceOperand& a, const DistanceOperand& b, bool
     if (!boundaries_only && !apart &&
         (holds_corner_of(a, b, between) || holds_corner_of(b, a, between))) return 0.0;
     if (best == kNone) throw std::runtime_error("no distance found");
-    return best;
+    return best < limit ? best : std::numeric_limits<double>::infinity();
 }
 
 }  // namespace geom

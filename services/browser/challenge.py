@@ -129,6 +129,14 @@ _LOGIN_FORM_MARKERS: tuple[str, ...] = (
 )
 
 
+# An invisible reCAPTCHA loads its challenge window with the page and parks it off screen,
+# hidden. Google makes the same box visible when it does challenge somebody, and only
+# then is the page a challenge (ServoCity and 80/20 product pages, 2027-01-02).
+_HIDDEN_BFRAME_RE = re.compile(
+    r'<div style="visibility: hidden;[^">]*\btop: -10000px;[^">]*">\s*<div[^>]*></div>\s*<div[^>]*>\s*'
+    r'<iframe\b[^>]*\brecaptcha/api2/bframe[^>]*>')
+
+
 def _is_auth_url(url: str) -> bool:
     u = (url or "").lower()
     return any(frag in u for frag in _AUTH_URL_FRAGMENTS)
@@ -151,7 +159,7 @@ def classify_challenge(html: str | None, url: str = "") -> str | None:
 
     if not html:
         return None
-    hay = html.lower()
+    hay = _HIDDEN_BFRAME_RE.sub("", html.lower())
     # AWS WAF's integration script can be passive. Require its active challenge
     # container as well, rather than treating every page loading the script as a wall.
     if ("challenge-container" in hay
@@ -179,7 +187,8 @@ def classify_challenge(html: str | None, url: str = "") -> str | None:
         # catalog/product pages too — those must not be misread as a captcha wall
         # regardless of URL. An active challenge always brings a bframe popup or a
         # visible (non-invisible) anchor checkbox, neither of which this branch matches.
-        recaptcha_only = all(m in ("g-recaptcha", "recaptcha/api2/bframe") for m in hit_markers)
+        # Cloudflare's passive script (below) may be on the same page.
+        recaptcha_only = all(m in ("g-recaptcha", "recaptcha/api2/bframe", "challenge-platform") for m in hit_markers)
         invisible_badge = ("grecaptcha-badge" in hay
                            or ("recaptcha/api2/anchor" in hay and "size=invisible" in hay))
         if (recaptcha_only and invisible_badge and "recaptcha/api2/bframe" not in hay

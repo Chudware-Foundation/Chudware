@@ -1386,7 +1386,8 @@ json doc_activate(const std::string& doc_id, bool with_exact, bool with_tree) {
         return ops_response_assembly(s, json::object(), /*with_tess=*/true, nullptr, with_tree);
     }
     if (s.compiled && s.compiled_rev == s.revision)
-        return reply(ops_response(s, *s.compiled, json::object(), /*with_tess=*/true, nullptr, with_exact));
+        return reply(ops_response(s, *s.compiled, json::object(), /*with_tess=*/true, nullptr, with_exact,
+                                  with_tree));
     CompileCache* cache = inc_rebuild_enabled() ? s.compile_cache.get() : nullptr;
     try {
         refresh_sketch_external_refs(s.doc, cache, s.display_quality, &s.external_projection_cache);
@@ -1396,7 +1397,7 @@ json doc_activate(const std::string& doc_id, bool with_exact, bool with_tree) {
     } catch (...) { /* keep last-good ground points */ }
     CompileResult r = compile_session(s);
     return reply(warm_and_respond(s, std::move(r), json::object(), /*with_tess=*/true,
-                                  /*restoring_cache=*/false, with_exact));
+                                  /*restoring_cache=*/false, with_exact, with_tree));
 }
 
 // Total display triangles currently attached to `shapes`. BRepMesh writes its

@@ -1633,6 +1633,41 @@ The service still holds its peak when the import ends, before and after this cha
 400 random STL, 3MF, OBJ, GLB and PLY meshes (holes, noise, missing triangles, two bodies) and the
 meshes of 15 imported parts, each then cut, exported in four formats, saved and opened again, gave the same replies, display meshes and files.
 
+#### Meshes of curved surfaces
+
+A curved surface has no flat sides to merge: each triangle becomes a face. An STL with 1,000,000 such
+triangles made the engine grow to 31 GB. Most of that is now gone or never starts:
+
+- `BRepCheck_Analyzer` keeps its findings for the whole shape until it is done, 13 KB for each face.
+  `brep_valid` checks the faces in groups above 1,024 faces, as it does for plates with many holes.
+- The text of the solid was copied again while the feature was added, checked and compiled, and for
+  `compact_tree` once more only to be thrown away. It is now moved or read in place.
+
+What is left grows with the faces and edges of the body, so some meshes cannot fit. `MeshMemory`
+(`core/doc/formats.h`) estimates the need from the faces, edges and triangles of the body before it is
+built, for all bodies of a file together: 4.5 KB, 18 KB and 0.3 KB each, about a tenth below what was measured. It
+counts the autosave that follows an import, because that is the peak: the kernel's model of
+`geometry.step` takes four times what the import does. The limit is `governor::free_bytes()`: all the
+memory that is free, and not the share a study may take, so a file that fits is not refused. Above it
+STL, OBJ and PLY files open as a mesh reference, and other formats fail; both name the two figures.
+
+Peak of a new daemon with tcmalloc in MB (24 MB when it starts), and processor seconds of the import:
+
+| STL | Triangles | `import_part` | App | Autosave after it | CPU |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| curved | 19,320 | 457 → 193 | 519 → 316 | 750 → 728 | 3.4 → 3.9 |
+| curved | 48,840 | 1,108 → 447 | 1,171 → 745 | 1,888 → 1,758 | 8.3 → 8.9 |
+| curved | 99,224 | – → 883 | | – → 3,350 | 18.8 |
+| curved top, flat sides | 50,172 | 589 → 247 | 668 → 419 | 958 → 935 | 4.6 → 4.5 |
+| plate with holes | 64,512 | 290 → 265 | 331 → 325 | 723 → 722 | 8.6 → 9.3 |
+| block | 50,172 | 48 | 56 → 55 | 66 | 0.2 |
+| open surface, sewn | 20,000 | 296 | 392 → 407 | 735 → 736 | 18.9 → 18.6 |
+| curved, 4 GB limit | 998,000 | 476, as a reference | 476 | 410 | 1.7 |
+
+The app's reply still carries the text of the solid, 1.7 KB for each triangle. 400 random STL, OBJ, PLY
+and 3MF meshes (holes, noise, missing, doubled and turned triangles, several shells, other units) and
+STL exports of 15 imported parts gave the same replies, volumes and display meshes as before. 250
+curved bodies with one damaged face got the same verdict from `brep_valid` as from the kernel's check.
 ### Chamfers and fillets on plates with many holes
 
 OCCT's blend builder and its self-intersection check go through every edge of a flat face for each
@@ -1828,6 +1863,39 @@ rounds differently, by at most 1e-14 of the value.
 A result is not reused for copies of the same two parts elsewhere in the assembly. It would be
 exact only where the relative placement agrees to the last bit, and the location of the overlap
 would be rounded differently. 300 parts made of 50 copies of one unit take about 1 s in all.
+
+**The first check of imported parts.** An assembly of 75 detailed imported parts took about 185 s of
+CPU. The same questions were asked several times, and some did not need their exact answer:
+
+* Two solids whose faces have overlapping boxes went to a Boolean. Now each such pair of faces is
+  first held against a plane between their convex hulls. The hulls contain the faces, and the plane
+  must leave the tolerances of both plus 1e-6 mm free, so faces that touch or nearly touch never
+  pass. Corners of every shell then tell whether one solid lies inside the other. Without that
+  proof the Boolean runs as before. It answers 298 of the 664 pairs of solids here.
+* Only the tightest gaps are listed (20 by default), but every gap was measured exactly. The search
+  now stops for a pair once its gap is proven larger than the last one that is listed.
+* A pair whose Common lost material is measured along lines. The mesh for that was made twice. It
+  is now kept until the pair is done, and stores each corner once.
+* The kernel tested each solid for being inside out again in every Boolean. That is now asked once.
+* The faces around an overlap are first tried by the distance to their plane, cylinder, cone, sphere
+  or torus.
+
+Ranges of three alternating runs in a daemon on Linux, memory in MB:
+
+| 75 imported parts, 2,775 pairs, 89 clashes | Before | After |
+|---|---:|---:|
+| CPU seconds | 183-187 | 133-139 |
+| seconds | 26.5-28.3 | 23.2-25.1 |
+| memory at the start | 108-109 | 108-110 |
+| peak | 797-891 | 689-717 |
+| right after | 592-800 | 256-261 |
+| some seconds later | 169-171 | 165 |
+
+Assemblies of 300 simple parts take as long and as much memory as before. The remaining time is
+mostly Booleans of parts that do touch.
+
+A gap that is not listed is no longer measured, so a failure to measure it no longer makes the
+report incomplete. A pair that a plane separates no longer mentions a Boolean that failed.
 
 ### Assembly edits and open documents
 

@@ -870,3 +870,15 @@ def test_cell_get_cannot_bypass_acquire_method_admission(monkeypatch):
     monkeypatch.setattr(request_context, "in_cell", lambda: True)
     out = worker_rpc._part_get({"part_id": "bearing:bundle:one", "acquire": True}, _noop_emit)
     assert not out["ok"] and "part_acquire" in out["reason"]
+
+
+def test_a_part_with_only_a_datasheet_says_so(monkeypatch):
+    from services import parts
+    from services.parts import parts_library, worker_rpc
+    url = "https://www.sameskydevices.com/product/audio/buzzers/cmi-1295-12th"
+    monkeypatch.setattr(parts, "get", lambda part_id, include_live=True: include_live and {
+        "part_id": part_id, "geometry_ref": None, "params": {"datasheet_path": "/downloads/cmi.pdf"}})
+    monkeypatch.setattr(parts_library, "_authorize_network", lambda tool: None)
+    result = worker_rpc._part_acquire({"part_id": "catalog:cui::" + url}, _noop_emit)
+    assert (result["ok"], result["reason"], result["url"]) == (False, "datasheet_only", url)
+    assert result["datasheet_path"] == "/downloads/cmi.pdf" and "import_part" in result["hint"]

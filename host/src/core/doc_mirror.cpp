@@ -187,6 +187,7 @@ void DocMirror::reset() {
     lastOpenedAicm_.clear();
     lastOpenedMeshUsable_ = false;
     lastOpenedCacheReported_ = lastOpenedCacheHit_ = lastOpenedWarm_ = false;
+    lastOpenedReferenceNote_.clear();
     lastOpenedCacheMissReason_.clear();
     lastOpenedWriteback_ = 0;
     lastOpenedWritebackReason_.clear();
@@ -1090,6 +1091,13 @@ bool DocMirror::adoptOpenResponse(const nlohmann::json& res, std::string& err) {
                 lastOpenedWritebackReason_ = jstr(*wb, "reason");
             }
         }
+    }
+    lastOpenedReferenceNote_.clear();
+    if (jstr(res, "import_fidelity") == "mesh_reference") {
+        const auto warnings = res.find("warnings");
+        if (warnings != res.end() && warnings->is_array() && !warnings->empty() &&
+            warnings->front().is_string())
+            lastOpenedReferenceNote_ = warnings->front().get<std::string>();
     }
     // W12+ — stash any restored drawings so the open caller can re-create their Drawing tabs.
     if (res.contains("drawings") && res["drawings"].is_array())

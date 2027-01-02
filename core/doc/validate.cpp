@@ -1635,12 +1635,11 @@ vector<string> validate_feature(const json& f, const string& where,
         errs.push_back(where + ".suppressed: required bool");
     }
 
-    json params = get(f, "params");
+    static const json no_params = json::object();
+    const json& authored_params = get(f, "params");
+    const json& params = authored_params.is_object() ? authored_params : no_params;
     json refs = get(f, "refs");
-    if (!params.is_object()) {
-        errs.push_back(where + ".params: must be an object");
-        params = json::object();
-    }
+    if (!authored_params.is_object()) errs.push_back(where + ".params: must be an object");
     if (!refs.is_object()) {
         errs.push_back(where + ".refs: must be an object");
         refs = json::object();

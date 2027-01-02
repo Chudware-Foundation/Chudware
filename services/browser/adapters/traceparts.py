@@ -180,7 +180,8 @@ class TracePartsAdapter:
                       link[1] == "zip" or (not member and (not requested or link[1] == requested))]
         if not candidates:
             return fail(SITE, "acquire", "unsupported",
-                        "No direct link for the requested CAD format was found for this configured part.", url=url)
+                        "TraceParts builds this file on its own page, for members (free). Download it there and add it "
+                        "to your saved parts.", url=url)
         if len(candidates) != 1:
             names = [unquote(urlsplit(link[0]).path).rsplit('/', 1)[-1] or link[2] or link[0]
                      for link in candidates]

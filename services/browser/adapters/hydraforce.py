@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import html
 import re
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 from . import register
 from ._retail import card_blocks
@@ -43,6 +43,10 @@ class HydraForceAdapter(_IndustrialAdapter):
     distributor_url = DISTRIBUTORS_URL
     login_markers = ("Please log in", "Log in to download", "Sign in to your account")
     result_kinds = ("series", "category", "document", "page")
+
+    def search_url(self, query: str) -> str:
+        # Their server answers a "+" between two words with an error page.
+        return self.search_url_tmpl.format(query=quote(" ".join(query.split()), safe=""))
 
     def parse_search(self, content: str, base: str) -> list[dict]:
         blocks = card_blocks(content, "div", "search-page-result")

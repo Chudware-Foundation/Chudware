@@ -92,12 +92,14 @@
 #include "doc/dwg.h"
 #include "doc/dwg_native.h"
 #include "doc/formats.h"
+#include "geom/booleans.h"
 #include "geom/exact_volume.h"
 #include "doc/session.h"
 #include "doc/stepplus.h"
 #include "doc/sldprt_native.h"
 #include "environment_test_support.h"
 #include "geom/repeated_rims.h"
+#include "util/resource_governor.h"
 #include "util/source_paths.h"
 #ifdef CHUDWARE_WITH_POLYMESH
 #include "sim/mesher.h"
@@ -1559,6 +1561,120 @@ TEST_CASE("mesh_to_shape refuses to sew an open soup over the sewing limit") {
     const TopoDS_Shape shell = mesh_to_shape(open, 3);
     REQUIRE_FALSE(shell.IsNull());
     CHECK_FALSE(TopExp_Explorer(shell, TopAbs_SOLID).More());
+}
+
+// A closed, round mesh: no two triangles in one plane.
+static chudware::doc::MeshData torus_mesh(std::uint32_t rings, std::uint32_t sides) {
+    chudware::doc::MeshData torus;
+    for (std::uint32_t i = 0; i < rings; ++i)
+        for (std::uint32_t j = 0; j < sides; ++j) {
+            const double a = 6.283185307179586 * i / rings, b = 6.283185307179586 * j / sides;
+            const double tube = 15 + std::sin(3 * a + 2 * b), r = 40 + tube * std::cos(b);
+            torus.verts.insert(torus.verts.end(), {r * std::cos(a), r * std::sin(a), tube * std::sin(b)});
+            const std::uint32_t i1 = (i + 1) % rings, j1 = (j + 1) % sides;
+            torus.tris.insert(torus.tris.end(), {i * sides + j, i1 * sides + j, i1 * sides + j1,
+                                                 i * sides + j, i1 * sides + j1, i * sides + j1});
+        }
+    return torus;
+}
+
+// The kernel's check kept 13 KB for each face of an imported mesh until it was done.
+TEST_CASE("a mesh of many curved triangles becomes a solid in little memory") {
+    const auto torus = torus_mesh(100, 100);
+#ifdef __linux__
+    const auto peak_mb = [] {
+        std::ifstream status("/proc/self/status");
+        for (std::string line; std::getline(status, line);)
+            if (line.rfind("VmHWM:", 0) == 0) return std::stod(line.substr(6)) / 1024;
+        return 0.0;
+    };
+    std::ofstream("/proc/self/clear_refs") << 5;  // forget the peak so far
+    const double before = peak_mb();
+#endif
+    const TopoDS_Shape solid = chudware::doc::mesh_to_shape(torus);
+#ifdef __linux__
+    const double added = peak_mb() - before;
+    MESSAGE("MB added: ", added);
+    CHECK(added < 150);  // about 300 with the kernel's check over the whole solid
+#endif
+    CHECK(TopExp_Explorer(solid, TopAbs_SOLID).More());
+    int faces = 0;
+    for (TopExp_Explorer ex(solid, TopAbs_FACE); ex.More(); ex.Next()) ++faces;
+    CHECK(faces > 19'000);
+    CHECK(::geom::brep_valid(solid));
+    // One face in the middle loses an edge.
+    BRep_Builder builder;
+    TopoDS_Shell shell;
+    builder.MakeShell(shell);
+    int i = 0;
+    for (TopExp_Explorer ex(solid, TopAbs_FACE); ex.More(); ex.Next()) {
+        if (i++ != 12'345) { builder.Add(shell, ex.Current()); continue; }
+        TopoDS_Wire wire;
+        builder.MakeWire(wire);
+        TopExp_Explorer edge(ex.Current(), TopAbs_EDGE);
+        for (edge.Next(); edge.More(); edge.Next()) builder.Add(wire, edge.Current());
+        TopoDS_Shape face = ex.Current().EmptyCopied();
+        builder.Add(face, wire);
+        builder.Add(shell, face);
+    }
+    TopoDS_Solid bad;
+    builder.MakeSolid(bad);
+    builder.Add(bad, shell);
+    REQUIRE_FALSE(BRepCheck_Analyzer(bad).IsValid());
+    CHECK_FALSE(::geom::brep_valid(bad));
+}
+
+// The body of a large scan can need more memory than the computer has. The import says so before it
+// builds anything, and lets through what fits.
+TEST_CASE("a mesh whose body does not fit in the free memory is refused before it is built") {
+    namespace governor = chudware::governor;
+    using chudware::doc::MeshMemory;
+    using chudware::doc::OpError;
+    static constexpr std::uint64_t kGb = 1ull << 30;
+    struct Probe {
+        governor::HostMemoryProbe previous;
+        explicit Probe(governor::HostMemoryProbe probe)
+            : previous(governor::set_host_memory_probe(probe)) {}
+        ~Probe() { governor::set_host_memory_probe(previous); }
+    };
+    const auto refused = [](MeshMemory& memory, std::size_t triangles) {
+        try {
+            memory.admit(triangles, triangles, triangles * 3 / 2);
+            return false;
+        } catch (const OpError& e) {
+            CHECK(e.code == "mesh_too_large");
+            CHECK(e.detail.at("reason") == "memory");
+            CHECK(e.detail.at("triangles") == triangles);
+            CHECK(e.detail.at("needed_bytes") > e.detail.at("free_bytes"));
+            CHECK(std::string(e.what()).find("mesh reference") != std::string::npos);
+            return true;
+        }
+    };
+    {
+        Probe probe([] { return governor::HostMem{8 * kGb, 2 * kGb}; });
+        if (governor::free_bytes() != 2 * kGb) return;  // limited from outside, or switched off
+        MeshMemory one;
+        CHECK_FALSE(refused(one, 50'000));
+        CHECK(refused(one, 1'000'000));  // the same mesh, counted again
+        CHECK_FALSE(refused(one, 50'000));
+        one.next_mesh();
+        CHECK(refused(one, 50'000));  // two such bodies do not fit
+        const char* set = std::getenv("CHUDWARE_GOVERNOR");
+        const std::string previous = set ? set : "";
+        chudware::test::setOrUnsetEnvironment("CHUDWARE_GOVERNOR", "0");
+        MeshMemory unlimited;
+        CHECK_FALSE(refused(unlimited, 1'000'000));
+        chudware::test::setOrUnsetEnvironment("CHUDWARE_GOVERNOR", set ? previous.c_str() : nullptr);
+    }
+    Probe probe([] { return governor::HostMem{8 * kGb, kGb / 4}; });
+    REQUIRE(governor::free_bytes() == kGb);  // what a small import may always try
+    const auto torus = torus_mesh(160, 160);
+    const std::uint64_t before = governor::process_rss_bytes();
+    const std::clock_t started = std::clock();
+    MeshMemory memory;
+    CHECK_THROWS_AS(chudware::doc::mesh_to_shape(torus, chudware::doc::kAnyMeshSize, &memory), OpError);
+    CHECK(double(std::clock() - started) / CLOCKS_PER_SEC < 5.0);
+    CHECK(governor::process_rss_bytes() < before + 200'000'000);
 }
 
 // A faceted cylinder wound INSIDE-OUT — exactly the shape a SolidWorks saved-display import

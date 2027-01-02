@@ -11,7 +11,8 @@ from .. import challenge, session as _session
 from ..cad_validate import classify_artifact
 from . import (download_path, fail, is_login_wall, login_required, make_hit,
                provenance_envelope, quote_query, register, source_failure)
-from ._retail import RetailAdapter, _challenge, _price, _stock, card_image, find_datasheet_url, visible_text
+from ._rendered_cards import first, parse
+from ._retail import RetailAdapter, _challenge, _price, _stock, find_datasheet_url, visible_text
 
 SITE = "lcsc"
 BASE_URL = "https://www.lcsc.com"
@@ -28,9 +29,7 @@ _LOGIN_WALL_MARKERS = ('id="login-email"', 'class="login-dialog"')
 _CHALLENGE_MARKERS = ("Access Denied", "Pardon Our Interruption", "Just a moment")
 # The product cell of the rendered result table identifies the LCSC SKU.
 _RESULT_RE = re.compile(
-    r'''<\w+\b(?=[^>]*\baria-label=["'](?P<title>[^"']+?)\s+detail page["'])'''
-    r'''(?=[^>]*\btitle=["'](?P<lcsc>C\d+)["'])[^>]*>''', re.IGNORECASE)
-_ROW_RE = re.compile(r'<tr\b[^>]*>.*?</tr>', re.IGNORECASE | re.DOTALL)
+    r'''<\w+\b(?=[^>]*\baria-label=["'][^"']+?\s+detail page["'])(?=[^>]*\btitle=["']C\d+["'])''', re.IGNORECASE)
 _LCSC_RE = re.compile(r'<span[^>]*class="[^"]*lcsc-number[^"]*"[^>]*>(?P<lcsc>C\d+)</span>',
                       re.IGNORECASE)
 _PRICE_RE = re.compile(r'<span[^>]*class="[^"]*price[^"]*"[^>]*>\s*\$(?P<price>[0-9,.]+)\s*</span>',
@@ -38,11 +37,48 @@ _PRICE_RE = re.compile(r'<span[^>]*class="[^"]*price[^"]*"[^>]*>\s*\$(?P<price>[
 _STOCK_RE = re.compile(
     r'<span[^>]*class="[^"]*stock[^"]*"[^>]*>\s*(?P<stock>[0-9,]+)\s*(?:in stock)?\s*</span>',
     re.IGNORECASE)
-_MPN_RE = re.compile(r'<span[^>]*class="[^"]*\bmpn\b[^"]*"[^>]*>([^<]+)</span>', re.IGNORECASE)
-_MANUFACTURER_RE = re.compile(
-    r'<span[^>]*class="[^"]*\bmanufacturer\b[^"]*"[^>]*>([^<]+)</span>', re.IGNORECASE)
 _SKU_IN_URL_RE = re.compile(r'(?:^|[/_-])(C\d+)(?:\.html)?(?:[?#]|$)', re.IGNORECASE)
 _NO_RESULTS_RE = re.compile(r'\b(?:no results(?: found)?|no products found|0 results)\b', re.IGNORECASE)
+
+
+def _rows(content: str) -> list[dict]:
+    """A hit per part in the result table. Each row holds a small table of prices by quantity."""
+    hits, seen = [], set()
+    root = parse(content)
+
+    def names(node) -> bool:
+        return (node.attrs.get("aria-label") or "").endswith(" detail page")
+
+    # Without a table, the label alone still names the part.
+    for row in list(root.find_all(lambda n: n.tag == "tr")) or root.find_all(names):
+        labels = [row] if names(row) else list(row.find_all(names))
+        part = next((n for n in labels if re.fullmatch(r"C\d+", n.attrs.get("title") or "", re.I)), None)
+        if part is None or (sku := part.attrs["title"].upper()) in seen:
+            continue
+        seen.add(sku)
+        tiers = []
+        for line in row.find_all(lambda n: n.tag == "tr"):
+            tier = re.fullmatch(r"\s*([\d,]+)\+\s*\$\s*([\d,.]+)\s*", line.text())
+            if tier and (price := _price(tier.group(2))) is not None:
+                tiers.append({"quantity": int(tier.group(1).replace(",", "")), "unit_price": price, "currency": "USD"})
+        mpn = next((n.attrs["title"] for n in labels if n is not part and n.attrs.get("title")), None)
+        brand = first(row, lambda n: n.tag == "a" and "/brand-detail/" in (n.attrs.get("href") or ""))
+        about = first(row, lambda n: n.tag == "div" and n.has_class("ellipsis-6"))
+        picture = first(row, lambda n: "background-image" in (n.attrs.get("style") or "")
+                        and "no_goods" not in n.attrs["style"])
+        image = re.search(r"url\([\"']?([^\"')]+)", picture.attrs["style"]) if picture else None
+        stock = next((n.text() for n in row.find_all(lambda n: n.tag == "span" and n.has_class("font-Bold-600"))
+                      if re.fullmatch(r"[\d,]+", n.text())), None)
+        extra = {"description": about.text()} if about else {}
+        if tiers:
+            extra.update(price_breaks=tiers, moq=tiers[0]["quantity"])
+        hits.append(make_hit(
+            SITE, title=part.attrs["aria-label"].removesuffix(" detail page").strip(),
+            url=f"{BASE_URL}/product-detail/{sku}.html", sku=sku, mpn=mpn,
+            manufacturer=brand.attrs.get("title") or brand.text() if brand else None,
+            price=tiers[0]["unit_price"] if tiers else None, currency="USD" if tiers else None,
+            stock=_stock(stock), thumbnail=image.group(1) if image else None, extra=extra))
+    return hits
 
 
 class LcscAdapter:
@@ -66,28 +102,7 @@ class LcscAdapter:
                 is_login_wall(content, _LOGIN_WALL_MARKERS) and not _RESULT_RE.search(content)):
             return [source_failure(SITE, "search", login_required(SITE, page_url), url=page_url)]
 
-        hits = []
-        seen: set[str] = set()
-        rows = list(_ROW_RE.finditer(content))
-        matches = [(m, row.group()) for row in rows for m in _RESULT_RE.finditer(row.group())]
-        if not matches:
-            matches = [(m, m.group()) for m in _RESULT_RE.finditer(content)]
-        for match, row in matches:
-            sku = match.group("lcsc").upper()
-            if sku in seen:
-                continue
-            seen.add(sku)
-            price, stock = _PRICE_RE.search(row), _STOCK_RE.search(row)
-            mpn, manufacturer = _MPN_RE.search(row), _MANUFACTURER_RE.search(row)
-            hits.append(make_hit(
-                SITE, title=html.unescape(match.group("title")).strip(),
-                url=f"{BASE_URL}/product-detail/{sku}.html", kind="product", sku=sku,
-                mpn=html.unescape(mpn.group(1)).strip() if mpn else None,
-                manufacturer=html.unescape(manufacturer.group(1)).strip() if manufacturer else None,
-                price=_price(price.group("price")) if price else None,
-                currency="USD" if price else None, stock=_stock(stock.group("stock")) if stock else None,
-                thumbnail=card_image(row, result.get("final_url") or url),
-            ))
+        hits = _rows(content)
         if not hits and not _NO_RESULTS_RE.search(visible_text(content)):
             return [fail(SITE, "search", "parse_failed", "No recognizable LCSC results were rendered.", url=url)]
         return hits

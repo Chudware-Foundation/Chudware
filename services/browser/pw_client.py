@@ -23,6 +23,7 @@ from . import challenge, profiles, stealth
 
 NAVIGATION_TIMEOUT_MS = 30_000
 DOWNLOAD_TIMEOUT_MS = 90_000
+PROFILE_RELEASE_S = 6.0
 _DEFAULT_PROFILE = "playwright-headless"
 
 
@@ -88,16 +89,32 @@ class PlaywrightClient:
         return profiles.ensure_profile(profile or self._profile or _DEFAULT_PROFILE)
 
     @staticmethod
-    def _launch_context(pw: Any, profile_dir: Path) -> tuple[Any, str, str]:
+    def _launch(pw: Any, **kwargs: Any) -> Any:
+        """Start the browser; wait while the one before it still closes on the same profile.
+
+        Edge on Windows lets go of a profile a moment after ``close()`` returns. Until
+        then a new one exits at once with Chromium's "profile in use" code.
+        """
+        deadline = time.monotonic() + PROFILE_RELEASE_S
+        while True:
+            try:
+                return pw.chromium.launch_persistent_context(**kwargs)
+            except Exception as exc:  # noqa: BLE001 - only the one exit code is retried
+                if "exitCode=21" not in str(exc) or time.monotonic() >= deadline:
+                    raise
+            time.sleep(0.5)
+
+    @classmethod
+    def _launch_context(cls, pw: Any, profile_dir: Path) -> tuple[Any, str, str]:
         from .driver import system_channel
         channel = system_channel()
         if channel:
-            context = pw.chromium.launch_persistent_context(
-                user_data_dir=str(profile_dir), channel=channel, headless=True)
+            context = cls._launch(pw, user_data_dir=str(profile_dir), channel=channel, headless=True)
             return context, "", ""
         version = stealth.chromium_version_sync(pw)
         user_agent = stealth.user_agent(version)
-        context = pw.chromium.launch_persistent_context(
+        context = cls._launch(
+            pw,
             user_data_dir=str(profile_dir),
             headless=True,
             args=stealth.launch_args(headless=True),

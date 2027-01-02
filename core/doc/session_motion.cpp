@@ -8,6 +8,7 @@
 #include "geom/airfoil.h"
 #include "geom/assembly_clearance.h"
 #include "geom/common_check.h"
+#include "geom/line_volumes.h"
 #include "geom/minimum_distance.h"
 #include "geom/near_part.h"
 #include "geom/optimal_box.h"
@@ -16,6 +17,7 @@
 #include "util/thread_pool.h"
 
 #include <BOPAlgo_Alerts.hxx>
+#include <BOPTools_AlgoTools.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
@@ -52,10 +54,17 @@
 #include <TopoDS_Iterator.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Vertex.hxx>
+#include <gp_Ax3.hxx>
+#include <gp_Cone.hxx>
+#include <gp_Cylinder.hxx>
 #include <gp_Mat.hxx>
+#include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Pnt2d.hxx>
+#include <gp_Sphere.hxx>
+#include <gp_Torus.hxx>
 #include <gp_Trsf.hxx>
+#include <gp_Vec.hxx>
 
 #include <algorithm>
 #include <array>
@@ -217,11 +226,42 @@ bool interference_same_topology(const TopoDS_Shape& a, const TopoDS_Shape& b) {
            a.Orientation() == b.Orientation();
 }
 
+// What only some of the checks of a solid need, made when the first one asks.
+class InterferenceDetail {
+public:
+    const std::vector<::geom::HulledFace>& faces(const TopoDS_Shape& solid) {
+        std::call_once(hulled_, [&] {
+            try {
+                faces_ = ::geom::hulled_faces(solid);
+            } catch (const Standard_Failure&) {
+                faces_.clear();
+            }
+        });
+        return faces_;
+    }
+    // False as well when that cannot be told.
+    bool outward(const TopoDS_Shape& solid) {
+        std::call_once(oriented_, [&] {
+            try {
+                outward_ = !BOPTools_AlgoTools::IsInvertedSolid(TopoDS::Solid(solid));
+            } catch (const Standard_Failure&) {
+            }
+        });
+        return outward_;
+    }
+
+private:
+    std::once_flag hulled_, oriented_;
+    std::vector<::geom::HulledFace> faces_;
+    bool outward_ = false;
+};
+
 struct InterferenceSolid {
     TopoDS_Shape shape;
     Bnd_Box box;
-    std::vector<Bnd_Box> faces;  // empty: not known (an overlap piece)
-    std::shared_ptr<const geom::NearPart> part = nullptr;  // as above
+    std::vector<Bnd_Box> faces;  // of each face, or empty: not known
+    std::shared_ptr<const geom::NearPart> part = nullptr;  // null: not known (an overlap piece)
+    std::shared_ptr<InterferenceDetail> detail = std::make_shared<InterferenceDetail>();
 };
 
 InterferenceSolid interference_solid(const TopoDS_Shape& shape) {
@@ -239,6 +279,16 @@ InterferenceSolid interference_solid(const TopoDS_Shape& shape) {
     return solid;
 }
 
+// The boxes of the faces of a solid, or none when one of them has no extent.
+std::vector<Bnd_Box> interference_face_boxes(const TopoDS_Shape& solid) {
+    std::vector<Bnd_Box> faces;
+    for (TopExp_Explorer it(solid, TopAbs_FACE); it.More(); it.Next()) {
+        BRepBndLib::Add(it.Current(), faces.emplace_back(), Standard_False);
+        if (faces.back().IsVoid()) return {};
+    }
+    return faces;
+}
+
 std::vector<InterferenceSolid> interference_solids(const TopoDS_Shape& shape) {
     TopTools_IndexedMapOfShape solids;
     TopExp::MapShapes(shape, TopAbs_SOLID, solids);
@@ -247,16 +297,7 @@ std::vector<InterferenceSolid> interference_solids(const TopoDS_Shape& shape) {
     for (int i = 1; i <= solids.Extent(); ++i) {
         try {
             result.push_back(interference_solid(solids.FindKey(i)));
-            std::vector<Bnd_Box>& faces = result.back().faces;
-            for (TopExp_Explorer it(solids.FindKey(i), TopAbs_FACE); it.More(); it.Next()) {
-                Bnd_Box box;
-                BRepBndLib::Add(it.Current(), box, Standard_False);
-                if (box.IsVoid()) {
-                    faces.clear();
-                    break;
-                }
-                faces.push_back(box);
-            }
+            result.back().faces = interference_face_boxes(solids.FindKey(i));
             result.back().part = std::make_shared<const geom::NearPart>(solids.FindKey(i));
         } catch (const std::exception& e) {
             throw std::runtime_error("solid " + std::to_string(i) + ": " + e.what());
@@ -271,38 +312,63 @@ std::vector<InterferenceSolid> interference_solids(const TopoDS_Shape& shape) {
 
 // Proves that two solids share no material without a Boolean. Where no face of one comes near
 // a face of the other their boundaries cannot cross, so either one solid lies inside the other
-// or they are apart, and one point of each tells which. A part in an open housing is the usual
+// or they are apart, and points of each tell which. A part in an open housing is the usual
 // case: its box lies in the housing's box, its faces near none of the housing's.
+// Faces whose boxes meet can still be proven apart by a plane between their convex hulls. That
+// plane has more than the tolerances of both on either side, so faces that touch never pass.
 class InterferenceApart {
 public:
     bool operator()(const InterferenceSolid& a, const InterferenceSolid& b) {
         if (a.faces.empty() || b.faces.empty()) return false;
-        std::vector<const Bnd_Box*> near_b;
-        for (const Bnd_Box& face : a.faces)
-            if (!face.IsOut(b.box)) near_b.push_back(&face);
-        for (const Bnd_Box& face : b.faces)
-            for (const Bnd_Box* other : near_b)
-                if (!face.IsOut(*other)) return false;
+        std::vector<std::size_t> close_a;
+        for (std::size_t i = 0; i < a.faces.size(); ++i)
+            if (!a.faces[i].IsOut(b.box)) close_a.push_back(i);
+        for (std::size_t j = 0; j < b.faces.size(); ++j)
+            for (const std::size_t i : close_a) {
+                if (b.faces[j].IsOut(a.faces[i])) continue;
+                const auto &of_a = a.detail->faces(a.shape), &of_b = b.detail->faces(b.shape);
+                if (of_a.size() != a.faces.size() || of_b.size() != b.faces.size() ||
+                    !::geom::faces_apart(of_a[i], of_b[j])) return false;
+            }
         return outside(a, b) && outside(b, a);
     }
 
 private:
+    // Each shell lies wholly inside or outside, so one corner tells. Three must agree.
     bool outside(const InterferenceSolid& inner, const InterferenceSolid& outer) {
-        const TopExp_Explorer vertex(inner.shape, TopAbs_VERTEX);
-        if (!vertex.More()) return false;
-        const gp_Pnt point = BRep_Tool::Pnt(TopoDS::Vertex(vertex.Current()));
-        if (outer.box.IsOut(point)) return true;
+        const TopoDS_Shape close = outer.part ? outer.part->close_to(inner.box) : outer.shape;
+        bool any = false;
+        for (TopExp_Explorer shell(inner.shape, TopAbs_SHELL); shell.More(); shell.Next()) {
+            TopTools_IndexedMapOfShape corners;
+            TopExp::MapShapes(shell.Current(), TopAbs_VERTEX, corners);
+            if (corners.IsEmpty()) return false;
+            const int count = std::min(3, corners.Extent());
+            for (int k = 0; k < count; ++k)
+                if (!outside(BRep_Tool::Pnt(TopoDS::Vertex(corners(1 + k * corners.Extent() / count))), close,
+                             outer.box))
+                    return false;
+            any = true;
+        }
+        return any;
+    }
+    bool outside(const gp_Pnt& point, const TopoDS_Shape& solid, const Bnd_Box& box) {
+        if (box.IsOut(point)) return true;
         try {
-            auto& classifier = classifiers_.try_emplace(&outer, outer.shape).first->second;
-            classifier.Perform(point, Precision::Confusion());
-            return classifier.State() == TopAbs_OUT;
+            auto known = std::find_if(classifiers_.begin(), classifiers_.end(),
+                                      [&](const auto& entry) { return entry.first.IsEqual(solid); });
+            if (known == classifiers_.end()) {
+                classifiers_.emplace_back(solid, std::make_unique<BRepClass3d_SolidClassifier>(solid));
+                known = std::prev(classifiers_.end());
+            }
+            known->second->Perform(point, Precision::Confusion());
+            return known->second->State() == TopAbs_OUT;
         } catch (const Standard_Failure&) {
             return false;
         }
     }
 
     // Building one costs far more than asking it.
-    std::map<const InterferenceSolid*, BRepClass3d_SolidClassifier> classifiers_;
+    std::vector<std::pair<TopoDS_Shape, std::unique_ptr<BRepClass3d_SolidClassifier>>> classifiers_;
 };
 
 // An UnableToOrientTheShape alert carries the (split, original) pair that
@@ -447,7 +513,8 @@ std::string interference_boolean_evidence(const Handle(Message_Report)& report,
     return text;
 }
 
-template <typename Boolean>
+// `outward`: neither solid is inside out, so the kernel need not find that out again.
+template <typename Boolean, bool outward = false>
 bool interference_boolean(const char* operation, const TopoDS_Shape& a, const TopoDS_Shape& b,
                           TopoDS_Shape& result, bool& warnings,
                           std::string& reason, std::string& detail, double fuzzy,
@@ -484,6 +551,7 @@ bool interference_boolean(const char* operation, const TopoDS_Shape& a, const To
         boolean.SetTools(tools);
         boolean.SetNonDestructive(Standard_True);
         boolean.SetToFillHistory(Standard_False);
+        if (outward) boolean.SetCheckInverted(Standard_False);
         if (fuzzy > 0.0) boolean.SetFuzzyValue(fuzzy);
         if (budget.IsNull()) boolean.Build();
         else boolean.Build(budget->Start());
@@ -645,7 +713,7 @@ template <typename Boolean>
 bool interference_boolean_with_fallback(
     const char* operation, const TopoDS_Shape& a, const TopoDS_Shape& b,
     TopoDS_Shape& result, bool& warnings, std::string& reason, std::string& detail,
-    InterferenceFallbackBudget& budget, bool is_common,
+    InterferenceFallbackBudget& budget, bool is_common, bool outward,
     const InterferenceBooleanAttempt& exact_override = nullptr,
     const InterferenceBooleanAttempt& retry_override = nullptr) {
     const InterferenceBooleanAttempt exact =
@@ -653,7 +721,10 @@ bool interference_boolean_with_fallback(
     const auto exact_start = std::chrono::steady_clock::now();
     Handle(SelfIntersectBudget) exact_progress = new SelfIntersectBudget(budget.exact_seconds_left);
     const bool exact_ok =
-        exact(operation, a, b, result, warnings, reason, detail, 0.0, exact_progress);
+        outward && !exact_override
+            ? interference_boolean<Boolean, true>(operation, a, b, result, warnings, reason, detail,
+                                                  0.0, exact_progress)
+            : exact(operation, a, b, result, warnings, reason, detail, 0.0, exact_progress);
     budget.exact_seconds_left -= std::chrono::duration<double>(
         std::chrono::steady_clock::now() - exact_start).count();
     if (exact_progress->broke()) {
@@ -787,7 +858,7 @@ bool interference_boolean_with_fallback(
 // other. False when that leaves nothing out, or the Boolean is not clean: the whole solids decide.
 bool interference_near_common(const InterferenceSolid& a, const InterferenceSolid& b,
                               TopoDS_Shape& common, InterferenceFallbackBudget& budget,
-                              bool overridden) {
+                              bool outward, bool overridden) {
     if (overridden || !a.part || !b.part) return false;
     const TopoDS_Shape near_a = a.part->close_to(b.box), near_b = b.part->close_to(a.box);
     if (near_a.IsEqual(a.shape) && near_b.IsEqual(b.shape)) return false;
@@ -796,8 +867,10 @@ bool interference_near_common(const InterferenceSolid& a, const InterferenceSoli
     bool warnings = false;
     std::string reason, detail;
     TopoDS_Shape result;
-    const bool ok = interference_boolean<BRepAlgoAPI_Common>(
-        "Common", near_a, near_b, result, warnings, reason, detail, 0.0, progress);
+    const auto common_of = outward ? &interference_boolean<BRepAlgoAPI_Common, true>
+                                   : &interference_boolean<BRepAlgoAPI_Common>;
+    const bool ok =
+        common_of("Common", near_a, near_b, result, warnings, reason, detail, 0.0, progress);
     budget.exact_seconds_left -= std::chrono::duration<double>(
         std::chrono::steady_clock::now() - start).count();
     if (!ok || warnings || progress->broke()) return false;
@@ -900,6 +973,7 @@ struct session_detail::InterferenceMemo {
         TopoDS_Shape overlap;
         json row;
         int kind = 0;  // InterferenceKind
+        double beyond = 0.0;  // more than 0: no gap in the row, which is larger than this
         std::uint64_t used = 0;
     };
     // Reports an unused entry survives, so checking a few members between two whole
@@ -1134,8 +1208,40 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
         TopoDS_Shape overlap;
         bool reused = false;
         std::optional<InterferenceOverlap> shared;  // measured here
+        enum class Gap { known, open, beyond } gap = Gap::known;
+        bool boundaries_only = false;  // how to measure an open gap
+        double beyond = 0.0;  // the gap is larger than this, or was when a report left it open
     };
-    const auto check_pair = [&](const PairCandidate& candidate) -> PairOutcome {
+    // Whether only the tightest gaps are listed. The others need not be measured.
+    const bool limited = clearance_rows != 0 && (n < 2 ? 0 : n * (n - 1) / 2) > clearance_rows;
+    // Fills the row of a pair without an overlap, or returns nothing when the gap is larger than
+    // `limit`.
+    const auto measure_gap = [&](const PairCandidate& candidate, json& pair, bool boundaries_only,
+                                 double limit = std::numeric_limits<double>::max())
+        -> std::optional<InterferenceKind> {
+        // For proven-disjoint solids the minimum set distance is on
+        // their boundaries (also for hollow/multi-solid members).
+        const double value = ::geom::minimum_distance(operand_at(candidate.i), operand_at(candidate.j),
+                                                      boundaries_only, {}, limit);
+        if (value > limit) return std::nullopt;
+        pair["distance"] = value;
+        if (classify_threshold) pair["distance_status"] = "exact";
+        if (min_clearance_mm > 0.0) {
+            pair["clearance_tolerance_mm"] = kClearanceTol;
+            if (value < min_clearance_mm - kClearanceTol) {
+                pair["clearance_status"] = "below";
+                pair["warning"] = "below min clearance";
+            } else if (value <= min_clearance_mm + kClearanceTol) {
+                pair["clearance_status"] = "within_tolerance";
+                pair["warning"] = "within min clearance tolerance";
+            } else {
+                pair["clearance_status"] = "above";
+            }
+        }
+        return include_coincident && value <= kCoincidentTol ? InterferenceKind::contact
+                                                             : InterferenceKind::clearance;
+    };
+    const auto check_pair = [&](const PairCandidate& candidate, bool again = false) -> PairOutcome {
         const std::size_t i = candidate.i, j = candidate.j;
         if (sweep_cache && usable[i] && usable[j]) {
             const auto& known = sweep_cache->pairs[candidate.index];
@@ -1160,14 +1266,19 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
         if (!usable[i] || !usable[j]) return fail("member_geometry_unavailable");
         if (memo) {
             const auto found = memo->pairs.find({identities[i], identities[j]});
-            if (found != memo->pairs.end()) {
+            if (found != memo->pairs.end() && !(found->second.beyond > 0.0 && (again || !limited))) {
                 const InterferenceMemo::Pair& known = found->second;
                 json row = known.row;
                 row.update(pair);  // a member may have been renamed since
                 if (include_overlap_mesh && static_cast<InterferenceKind>(known.kind) == InterferenceKind::interference)
                     row["overlap_mesh"] = eval_overlap_mesh(known.overlap);
-                return PairOutcome{static_cast<InterferenceKind>(known.kind), std::move(row),
-                                   known.overlap, true};
+                PairOutcome outcome{static_cast<InterferenceKind>(known.kind), std::move(row),
+                                    known.overlap, true};
+                if (known.beyond > 0.0) {
+                    outcome.gap = PairOutcome::Gap::open;
+                    outcome.beyond = known.beyond;
+                }
+                return outcome;
             }
         }
         if (cached && cached->holds(members[i].second, members[j].second)) {
@@ -1221,6 +1332,7 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                 const auto& solids_b = solids_at(j);
                 std::vector<InterferenceSolid> occupied;
                 InterferenceApart apart;
+                geom::LineMeshes line_meshes;
                 std::string reason, detail;
                 bool warnings = false, found_solid = false;
                 // Set when a Common that reported success has lost material.
@@ -1234,18 +1346,20 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                             members[i].first + "), b=" + std::to_string(b + 1) + " (" +
                             members[j].first + ")";
                         phase = constituents + "; first operand = a, second operand = b";
+                        const bool outward = solids_a[a].detail->outward(solids_a[a].shape) &&
+                                             solids_b[b].detail->outward(solids_b[b].shape);
                         TopoDS_Shape common;
                         if (!interference_near_common(solids_a[a], solids_b[b], common, fallback,
-                                                      overrides != nullptr) &&
+                                                      outward, overrides != nullptr) &&
                             !interference_boolean_with_fallback<BRepAlgoAPI_Common>(
                                 "Common", solids_a[a].shape, solids_b[b].shape,
-                                common, warnings, reason, detail, fallback, true,
+                                common, warnings, reason, detail, fallback, true, outward,
                                 overrides ? overrides->common : nullptr,
                                 overrides ? overrides->retry : nullptr))
                             break;
                         if (geom::corrected_common_volume(solids_a[a].shape, solids_b[b].shape,
                                                           common, solids_a[a].faces,
-                                                          solids_b[b].faces)) {
+                                                          solids_b[b].faces, &line_meshes)) {
                             lost = true;
                             detail = "Common lost material that both solids hold";
                             break;
@@ -1256,16 +1370,27 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                         for (int k = 1; k <= common_solids.Extent() && reason.empty(); ++k) {
                             std::vector<InterferenceSolid> pending;
                             pending.push_back(interference_solid(common_solids.FindKey(k)));
+                            const auto with_faces = [](InterferenceSolid& piece) {
+                                if (piece.faces.empty())
+                                    piece.faces = interference_face_boxes(piece.shape);
+                            };
                             // Successive pairwise intersections may cover the same
                             // material when either member contains overlapping solids.
                             // Subtract the already-counted, disjoint pieces before
                             // appending, never Boolean an overlapping compound as a whole.
-                            for (const InterferenceSolid& prior : occupied) {
+                            for (InterferenceSolid& prior : occupied) {
                                 if (pending.empty() || !reason.empty()) break;
                                 std::vector<InterferenceSolid> remaining;
                                 remaining.reserve(pending.size());
                                 for (InterferenceSolid& candidate : pending) {
                                     if (candidate.box.IsOut(prior.box)) {
+                                        remaining.push_back(std::move(candidate));
+                                        continue;
+                                    }
+                                    // Pieces that are apart have nothing to subtract.
+                                    with_faces(candidate);
+                                    with_faces(prior);
+                                    if (!overrides && InterferenceApart()(candidate, prior)) {
                                         remaining.push_back(std::move(candidate));
                                         continue;
                                     }
@@ -1276,7 +1401,8 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                                     if (!interference_boolean_with_fallback<BRepAlgoAPI_Cut>(
                                             "Overlap deduplication Cut", candidate.shape,
                                             prior.shape, residue, warnings, reason, detail,
-                                            fallback, false, overrides ? overrides->cut : nullptr,
+                                            fallback, false, false,
+                                            overrides ? overrides->cut : nullptr,
                                             overrides ? overrides->retry : nullptr))
                                         break;
                                     TopTools_IndexedMapOfShape residual_solids;
@@ -1296,7 +1422,8 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
                 }
                 std::optional<double> by_lines;
                 if ((!reason.empty() || lost) && (!overrides || overrides->lines))
-                    by_lines = geom::shared_volume_by_lines(members[i].second, members[j].second);
+                    by_lines = geom::shared_volume_by_lines(members[i].second, members[j].second,
+                                                            &line_meshes);
                 if (!by_lines && (!reason.empty() || lost))
                     return fail(lost ? "boolean_failed" : reason.c_str(), phase + ": " + detail);
                 phase = "overlap volume";
@@ -1410,35 +1537,17 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
             remember(InterferenceKind::clearance);
             return classified(InterferenceKind::clearance);
         } else {
+            if (limited && !cached) {
+                PairOutcome open = classified(InterferenceKind::clearance);
+                open.gap = PairOutcome::Gap::open;
+                open.boundaries_only = boundary_distance_safe;
+                return open;
+            }
             try {
-                // For proven-disjoint solids the minimum set distance is on
-                // their boundaries (also for hollow/multi-solid members).
-                const double value = ::geom::minimum_distance(operand_at(i), operand_at(j),
-                                                              boundary_distance_safe);
-                if (!std::isfinite(value) || value < 0.0) {
-                    return fail("distance_invalid");
-                }
-                pair["distance"] = value;
-                if (classify_threshold) pair["distance_status"] = "exact";
-                if (min_clearance_mm > 0.0) {
-                    pair["clearance_tolerance_mm"] = kClearanceTol;
-                    if (value < min_clearance_mm - kClearanceTol) {
-                        pair["clearance_status"] = "below";
-                        pair["warning"] = "below min clearance";
-                    } else if (value <= min_clearance_mm + kClearanceTol) {
-                        pair["clearance_status"] = "within_tolerance";
-                        pair["warning"] = "within min clearance tolerance";
-                    } else {
-                        pair["clearance_status"] = "above";
-                    }
-                }
-                if (include_coincident && value <= kCoincidentTol) {
-                    remember(InterferenceKind::contact);
-                    return classified(InterferenceKind::contact);
-                } else {
-                    remember(InterferenceKind::clearance);
-                    return classified(InterferenceKind::clearance);
-                }
+                const auto kind = measure_gap(candidate, pair, boundary_distance_safe);
+                if (!kind) return fail("distance_invalid");
+                remember(*kind);
+                return classified(*kind);
             } catch (const Standard_Failure&) {
                 return fail("distance_failed");
             } catch (const std::exception&) {
@@ -1446,6 +1555,7 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
             }
         }
     };
+
     std::vector<PairCandidate> candidates;
     candidates.reserve(n < 2 ? 0 : n * (n - 1) / 2);
     for (std::size_t i = 0; i < n; ++i)
@@ -1453,6 +1563,104 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
     // The pairs are independent and only read the members (every Boolean is non-destructive),
     // so they run on the pool; the report keeps the pair order.
     std::vector<PairOutcome> outcomes;
+    // Tightest clearances not yet listed for another reason, by gap and then pair order.
+    std::vector<std::pair<double, std::size_t>> tightest_rows;
+    const double always_mm = std::max(kCoincidentTol, min_clearance_mm + kClearanceTol);
+    const auto row_gap = [](const json& row) {
+        for (const char* key : {"distance", "distance_lower_bound_mm"})
+            if (const auto it = row.find(key); it != row.end() && it->is_number())
+                return it->get<double>();
+        return std::numeric_limits<double>::infinity();
+    };
+    // Measures the gaps that were left open, those that are surely small first: once enough are
+    // known, another one only has to be proven larger than the last that is listed.
+    const auto measure_open = [&](std::size_t first, std::size_t last) {
+        std::mutex lock;
+        std::multiset<double> tightest;
+        const auto add = [&](double gap) {
+            if (!(gap > always_mm)) return;
+            tightest.insert(gap);
+            if (tightest.size() > clearance_rows) tightest.erase(std::prev(tightest.end()));
+        };
+        for (const auto& [gap, pair] : tightest_rows) add(gap);
+        struct Open {
+            ::geom::DistanceBounds bounds;
+            std::size_t k;
+        };
+        std::vector<Open> open;
+        for (std::size_t k = first; k < last; ++k) {
+            if (outcomes[k].gap == PairOutcome::Gap::open) open.push_back({{outcomes[k].beyond}, k});
+            else if (outcomes[k].kind == InterferenceKind::clearance) add(row_gap(outcomes[k].row));
+        }
+        chudware::pool::shared().parallel_for(static_cast<int>(open.size()), [&](int index) {
+            auto& [bounds, k] = open[index];
+            try {
+                if (!outcomes[k].reused)
+                    bounds = ::geom::distance_bounds(operand_at(candidates[k].i), operand_at(candidates[k].j));
+            } catch (const Standard_Failure&) {
+            } catch (const std::exception&) {
+            }
+        });
+        // So many pairs are surely listed with a gap of at most this.
+        std::vector<double> at_most(tightest.begin(), tightest.end());
+        for (const Open& pair : open)
+            if (pair.bounds.at_least > always_mm) at_most.push_back(pair.bounds.at_most);
+        std::sort(at_most.begin(), at_most.end());
+        const double enough = at_most.size() < clearance_rows ? std::numeric_limits<double>::max()
+                                                              : at_most[clearance_rows - 1];
+        // Parts around or inside each other take the longest search: last.
+        std::sort(open.begin(), open.end(), [](const Open& a, const Open& b) {
+            const bool a_apart = a.bounds.at_least > 0.0, b_apart = b.bounds.at_least > 0.0;
+            return a_apart != b_apart ? a_apart
+                                      : std::pair(a.bounds.at_least, a.k) < std::pair(b.bounds.at_least, b.k);
+        });
+        double enough_now = enough;
+        const auto measure = [&](int index) {
+            const std::size_t k = open[index].k;
+            PairOutcome& outcome = outcomes[k];
+            if (outcome.gap == PairOutcome::Gap::beyond) outcome.gap = PairOutcome::Gap::open;
+            double limit = enough_now;
+            {
+                std::lock_guard<std::mutex> guard(lock);
+                if (tightest.size() >= clearance_rows) limit = std::min(limit, *tightest.rbegin());
+            }
+            // A gap as large as the last one listed still counts: the pair order decides.
+            if (limit < std::numeric_limits<double>::max()) limit += kClearanceTol;
+            if (outcome.reused && limit > outcome.beyond) outcome = check_pair(candidates[k], true);
+            if (outcome.gap != PairOutcome::Gap::open) return;
+            const auto fail = [&](const char* reason) {
+                outcome.kind = InterferenceKind::none;
+                outcome.gap = PairOutcome::Gap::known;
+                outcome.row["reason"] = reason;
+            };
+            try {
+                const auto kind = outcome.reused ? std::nullopt
+                                                 : measure_gap(candidates[k], outcome.row,
+                                                               outcome.boundaries_only, limit);
+                if (!kind && limit == std::numeric_limits<double>::max())
+                    return fail("distance_invalid");
+                outcome.gap = kind ? PairOutcome::Gap::known : PairOutcome::Gap::beyond;
+                if (!kind) {
+                    if (!outcome.reused) outcome.beyond = limit;
+                    return;
+                }
+                outcome.kind = *kind;
+            } catch (const Standard_Failure&) {
+                return fail("distance_failed");
+            } catch (const std::exception&) {
+                return fail("distance_failed");
+            }
+            std::lock_guard<std::mutex> guard(lock);
+            add(row_gap(outcome.row));
+        };
+        const auto pairs = static_cast<int>(open.size());
+        chudware::pool::shared().parallel_for(pairs, measure);
+        // A pair counted above could not be measured: another one may take its row.
+        if (enough < std::numeric_limits<double>::max() && tightest.size() < clearance_rows) {
+            enough_now = std::numeric_limits<double>::max();
+            chudware::pool::shared().parallel_for(pairs, measure);
+        }
+    };
     const auto check_from = [&](std::size_t first, std::size_t last) {
         outcomes.resize(last);
         chudware::pool::shared().parallel_for(static_cast<int>(last - first), [&](int k) {
@@ -1464,18 +1672,10 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
             if (outcomes[k].kind == InterferenceKind::none &&
                 outcomes[k].row.value("reason", std::string()) == "pair_timeout")
                 outcomes[k] = check_pair(candidates[k]);
+        if (limited) measure_open(first, last);
     };
-    // Tightest clearances not yet listed for another reason, by gap and then pair order.
-    std::vector<std::pair<double, std::size_t>> tightest_rows;
     std::size_t pairs_far = 0;
-    const double always_mm = std::max(kCoincidentTol, min_clearance_mm + kClearanceTol);
-    const auto row_gap = [](const json& row) {
-        for (const char* key : {"distance", "distance_lower_bound_mm"})
-            if (const auto it = row.find(key); it != row.end() && it->is_number())
-                return it->get<double>();
-        return std::numeric_limits<double>::infinity();
-    };
-    if (clearance_rows == 0 || candidates.size() <= clearance_rows) {
+    if (!limited) {
         check_from(0, candidates.size());
     } else {
         // Nearest boxes first, until no pair left can be among the rows. A box may leave out
@@ -1504,7 +1704,8 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
             if (last == done) break;
             check_from(done, last);
             for (; done < last; ++done) {
-                if (outcomes[done].kind != InterferenceKind::clearance) continue;
+                if (outcomes[done].kind != InterferenceKind::clearance ||
+                    outcomes[done].gap == PairOutcome::Gap::beyond) continue;
                 const double gap = row_gap(outcomes[done].row);
                 if (gap > always_mm) tightest_rows.emplace_back(gap, candidates[done].index);
             }
@@ -1530,7 +1731,6 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
         outcomes.swap(sorted_outcomes);
     }
     std::size_t clearances_unlisted = pairs_far;
-    const bool limited = clearance_rows != 0 && n * (n - 1) / 2 > clearance_rows;
     for (std::size_t k = 0; k < candidates.size(); ++k) {
         PairOutcome& outcome = outcomes[k];
         if (outcome.kind == InterferenceKind::none) {
@@ -1550,7 +1750,8 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
             InterferenceMemo::Pair& kept = memo->pairs[key];
             if (!outcome.reused) {
                 kept = {members[i].second, members[j].second, outcome.overlap, outcome.row,
-                        static_cast<int>(outcome.kind)};
+                        static_cast<int>(outcome.kind),
+                        outcome.gap == PairOutcome::Gap::beyond ? outcome.beyond : 0.0};
                 kept.row.erase("overlap_mesh");
             }
             kept.used = memo->report;
@@ -1560,6 +1761,8 @@ json interference_report(const std::vector<std::pair<std::string, TopoDS_Shape>>
             if (overlap_shapes) overlap_shapes->push_back(outcome.overlap);
         } else if (outcome.kind == InterferenceKind::contact) {
             contacts.push_back(std::move(outcome.row));
+        } else if (outcome.gap == PairOutcome::Gap::beyond) {
+            ++clearances_unlisted;
         } else if (limited && [&] {
                        const double gap = row_gap(outcome.row);
                        return gap > always_mm &&
@@ -1838,6 +2041,53 @@ bool interference_face_point(const TopoDS_Face& face, gp_Pnt& out) {
     return false;
 }
 
+// How far a point is at least from a face: its distance to the whole plane, cylinder, cone, sphere
+// or torus, less the tolerance that the edges may lie off that. 0 for another surface.
+class InterferenceFaceReach {
+public:
+    explicit InterferenceFaceReach(const TopoDS_Face& face) : surface_(face, Standard_False) {
+        tolerance_ = BRep_Tool::Tolerance(face);
+        for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next())
+            tolerance_ = std::max(tolerance_, BRep_Tool::Tolerance(TopoDS::Edge(it.Current())));
+        for (TopExp_Explorer it(face, TopAbs_VERTEX); it.More(); it.Next())
+            tolerance_ = std::max(tolerance_, BRep_Tool::Tolerance(TopoDS::Vertex(it.Current())));
+    }
+    double operator()(const gp_Pnt& point) const { return to_surface(point) - tolerance_; }
+
+private:
+    double to_surface(const gp_Pnt& point) const {
+        const auto along = [&](const gp_Ax3& at) {  // from the axis, and along it
+            const gp_Vec to(at.Location(), point);
+            const double height = to.Dot(gp_Vec(at.Direction()));
+            return std::pair(to.Crossed(gp_Vec(at.Direction())).Magnitude(), height);
+        };
+        switch (surface_.GetType()) {
+            case GeomAbs_Plane: return surface_.Plane().Distance(point);
+            case GeomAbs_Sphere:
+                return std::abs(point.Distance(surface_.Sphere().Location()) - surface_.Sphere().Radius());
+            case GeomAbs_Cylinder:
+                return std::abs(along(surface_.Cylinder().Position()).first - surface_.Cylinder().Radius());
+            case GeomAbs_Cone: {
+                const gp_Cone cone = surface_.Cone();
+                const auto [out, height] = along(cone.Position());
+                const double c = std::cos(cone.SemiAngle()), s = std::sin(cone.SemiAngle());
+                return std::min(std::abs((out - cone.RefRadius()) * c - height * s),
+                                std::abs((-out - cone.RefRadius()) * c - height * s));
+            }
+            case GeomAbs_Torus: {
+                const gp_Torus torus = surface_.Torus();
+                const auto [out, height] = along(torus.Position());
+                return std::min(std::abs(std::hypot(out - torus.MajorRadius(), height) - torus.MinorRadius()),
+                                std::abs(std::hypot(out + torus.MajorRadius(), height) - torus.MinorRadius()));
+            }
+            default: return 0.0;
+        }
+    }
+
+    BRepAdaptor_Surface surface_;
+    double tolerance_ = 0.0;
+};
+
 // 1-based TopExp indices of the faces of `member` that the overlap `common` lies on: each
 // face of the common solid is part of a face of one operand (or both, where they touch).
 std::set<int> interference_bounding_faces(const TopoDS_Shape& member, const TopoDS_Shape& common) {
@@ -1849,12 +2099,18 @@ std::set<int> interference_bounding_faces(const TopoDS_Shape& member, const Topo
         overlap_box.Enlarge(1e-3);
         TopTools_IndexedMapOfShape faces;
         TopExp::MapShapes(member, TopAbs_FACE, faces);
-        std::vector<std::pair<int, Bnd_Box>> nearby_faces;
+        struct Nearby {
+            int face;
+            Bnd_Box box;
+            InterferenceFaceReach reach;
+        };
+        std::vector<Nearby> nearby_faces;
         for (int k = 1; k <= faces.Extent(); ++k) {
             Bnd_Box box;
             BRepBndLib::Add(faces.FindKey(k), box);
             box.Enlarge(1e-3);
-            if (!box.IsOut(overlap_box)) nearby_faces.emplace_back(k, box);
+            if (!box.IsOut(overlap_box))
+                nearby_faces.push_back({k, box, InterferenceFaceReach(TopoDS::Face(faces.FindKey(k)))});
         }
         TopTools_IndexedMapOfShape common_faces;
         TopExp::MapShapes(common, TopAbs_FACE, common_faces);
@@ -1862,10 +2118,11 @@ std::set<int> interference_bounding_faces(const TopoDS_Shape& member, const Topo
             gp_Pnt point;
             if (!interference_face_point(TopoDS::Face(common_faces.FindKey(c)), point)) continue;
             const TopoDS_Vertex vertex = BRepBuilderAPI_MakeVertex(point);
-            for (const auto& [k, box] : nearby_faces) {
-                if (found.count(k) || box.IsOut(point)) continue;
+            for (const auto& [k, box, reach] : nearby_faces) {
+                constexpr double kOn = 1e-4;
+                if (found.count(k) || box.IsOut(point) || reach(point) > 2.0 * kOn) continue;
                 BRepExtrema_DistShapeShape distance(vertex, faces.FindKey(k));
-                if (distance.IsDone() && distance.Value() <= 1e-4) found.insert(k);
+                if (distance.IsDone() && distance.Value() <= kOn) found.insert(k);
             }
         }
     } catch (const Standard_Failure&) {

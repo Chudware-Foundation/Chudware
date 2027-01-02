@@ -514,3 +514,17 @@ def test_stealth_headed_init_script_skips_webgl_hook():
         assert tell in headed
     assert "37445" not in headed and "getParameter" not in headed
     assert "37445" in stealth.INIT_SCRIPT  # headless still spoofs
+
+
+@pytest.mark.parametrize(("place", "expected"), [
+    ("visibility: hidden; position: absolute; width: 100%; top: -10000px;", None),
+    ("visibility: visible; position: absolute; width: 100%; top: 10px;", "captcha"),
+])
+def test_the_challenge_window_counts_only_while_it_shows(place, expected):
+    """Google loads it hidden with every page that has an invisible reCAPTCHA (ServoCity, 2027-01-02)."""
+    from services.browser.challenge import classify_challenge
+    page = ('<script src="/cdn-cgi/challenge-platform/scripts/precursor/main.js"></script><h1>Ball Bearing</h1>'
+            '<div class="grecaptcha-badge"></div><textarea name="g-recaptcha-response"></textarea>'
+            f'<div style="{place} opacity: 0;"><div style="opacity: 0.5;"></div><div style="position: fixed;">'
+            '<iframe title="recaptcha challenge" src="https://www.google.com/recaptcha/api2/bframe?k=6Lc"></iframe></div></div>')
+    assert classify_challenge(page, "https://www.servocity.com/ball-bearing/") == expected

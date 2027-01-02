@@ -610,6 +610,26 @@ uint64_t budget_bytes() {
     return compute_budget(m).bytes;
 }
 
+uint64_t free_bytes() {
+    if (disabled()) return UINT64_MAX;
+    const HostMem m = host_mem();
+    if (m.total == 0 || m.avail == 0) return UINT64_MAX;
+    const uint64_t headroom = gb_bytes(env_f("CHUDWARE_HEADROOM_GB", 0.0));
+    uint64_t out = std::max(kGB, m.avail > headroom ? m.avail - headroom : 0);
+    if (const double cap = env_f("CHUDWARE_MEM_CAP_GB", 0.0); cap > 0.0)
+        out = std::min(out, gb_bytes(cap));
+    if (const CgroupMem cg = cgroup_mem(); cg.capped()) {
+        const uint64_t own = process_anon_rss_bytes();
+        out = std::min(out, cg.claimable() > own ? cg.claimable() - own : 0);
+    }
+#if defined(__linux__)
+    visit_memory_limits([&](uint64_t limit, uint64_t used) {
+        out = std::min(out, limit > used ? limit - used : 0);
+    });
+#endif
+    return out;
+}
+
 bool admit(uint64_t estimate_bytes, const char* what, std::string& why) {
     const uint64_t budget = budget_bytes();
     if (estimate_bytes <= budget) {

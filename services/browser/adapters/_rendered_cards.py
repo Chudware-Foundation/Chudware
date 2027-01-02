@@ -55,5 +55,10 @@ def parse(content):
     return parser.root
 
 
+def spaced(node) -> str:
+    """The text of ``node`` with a single space between its pieces."""
+    return " ".join(" ".join(child if isinstance(child, str) else spaced(child) for child in node.children).split())
+
+
 def first(node, predicate):
     return next(node.find_all(predicate), None)

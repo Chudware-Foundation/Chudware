@@ -45,8 +45,10 @@ def _wall(content: str, url: str, op: str) -> dict | None:
     challenge = classify_challenge(content, url)
     if challenge == "captcha":
         return fail(SITE, op, "captcha", "The site presented a security challenge.", url=url)
-    if re.search(r"\baccess denied\b|request blocked|automated access denied", content, re.I):
-        return fail(SITE, op, "blocked", "The site blocked this request.", url=url)
+    # "Site Maintenance" with an error code is what it shows Chudware while ordinary browsers get in.
+    if re.search(r"\baccess denied\b|request blocked|automated access denied|<title>\s*Site Maintenance", content, re.I):
+        return fail(SITE, op, "blocked", "3D ContentCentral does not let Chudware search it. Open the search on its site.",
+                    url=url)
     if challenge == "2fa" or re.search(
             r"you must be logged in to download|please (?:log|sign) in to (?:continue|download)|"
             r'class=["\'][^"\']*login-form', content, re.I):
