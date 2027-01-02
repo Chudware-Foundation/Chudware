@@ -29,6 +29,7 @@
 #include "doc/stepplus.h"
 #include "geom/aicm.h"
 #include "geom/booleans.h"
+#include "geom/cut_builder.h"
 #include "geom/dress.h"
 #include "geom/op_history.h"
 #include "geom/profile3d.h"
@@ -1454,6 +1455,8 @@ CompileResult DocumentCompiler::compile(::geom::DisplayQuality quality,
     // Face/edge ownership is tracked for the host owner_map (display) or for a component
     // owner lookup (with_owners); a plain geometry-only component compile skips it.
     const bool attribute_owners = with_display || with_owners;
+    const MeasureOnce measure_once;
+    const ::geom::CutMemory cut_memory;
 
     // --- post-compile solid sanity (Bug N2) -------------------------------------
     // A deep feature tree could silently commit a B-rep with INVERTED shell

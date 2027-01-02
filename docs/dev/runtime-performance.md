@@ -374,11 +374,49 @@ laptop that was also running other work:
 | 100 pockets | 1190 | 808 |
 | 225 pockets | 3692 | 1834 |
 
-Hole features and patterns pick no regions and gain little: 0 to 20 % with 100 and 400 holes.
+Hole features and patterns pick no regions and gain little: 0 to 20 % with 100 and 400 holes. Holes that
+are features of their own are under [Plates with hundreds of hole features](#plates-with-hundreds-of-hole-features).
 
 11,000 random cuts gave the same result as `BRepAlgoAPI_Cut` to the byte, with the same history.
 600 random plates with holes, rings, pockets, bosses and stray picks, each built and then edited,
 gave the same replies and display meshes as before.
+
+### Plates with hundreds of hole features
+
+Every hole feature is a cut of its own, so an edit of the first feature makes n cuts in a plate with up to
+n holes. In each of them the kernel looked at every earlier hole again. These steps are now left out or
+done once:
+
+* **Which wires are holes.** A face is split by classifying each of its wires. `geom::CutMemory`
+  remembers the answers for the length of a compile, and `geom::CutOperation` splits faces with eight
+  wires or more itself, in the kernel's order. It leaves a face to the kernel when a wire lies inside
+  the face without bounding it, or when no face surrounds a hole.
+* **Tolerances.** The kernel's last step checks the curves of the whole result and then changes only new
+  edges and vertices. It now gets only the faces and wires that have some.
+* **Inside out or not.** The cut of a hole feature now takes the answer from `outward_solids`, as the cuts
+  of other features did.
+* **Measuring for a pick.** A hole on "the top face" measures every face. `MeasureOnce` keeps the
+  size and centroid of each face and edge for the length of a compile.
+
+Seconds and, in brackets, CPU seconds of one Linux daemon on a 12-thread machine that was also running
+other work. The runs took turns: medians of three for 300 holes, means of two for 600.
+
+| Step | 300 holes, before | After | 600 holes, before | After |
+|---|---:|---:|---:|---:|
+| Add the holes in one batch | 8.6 (28) | 5.3 (17) | 35.3 (95) | 20.7 (54) |
+| Change the thickness, the first feature | 8.2 (28) | 4.7 (18) | 35.5 (92) | 20.3 (50) |
+| Switch to a configuration of another thickness | 8.7 (28) | 5.1 (18) | 34.0 (95) | 23.0 (55) |
+
+Memory stays the same: with 600 holes the process peaks at 173-181 MB, 283-289 MB and 381-392 MB in these steps.
+With 1,000 holes the steps took 76, 98 and 77 s and peaked at 331, 575 and 803 MB.
+
+The time still grows with the square of the number of holes: what is left is mostly the kernel's
+intersection of the tool with the plate. The same holes as a pattern are one cut, and much faster.
+Merging separate holes into one cut was not done: the order of wires and faces in the result could change.
+
+24,376 random cuts in 912 chains gave the same result as `BRepAlgoAPI_Cut` to the byte, with the same
+tolerances and history. 320 random parts with failing and suppressed features, edits, undo and configurations, and
+random cuts in 16 models, gave the same statuses, warnings, face ids, owners, areas and saved files as before.
 
 ### Editing plates with hundreds of pockets
 
