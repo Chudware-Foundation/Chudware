@@ -830,6 +830,19 @@ def test_a_strip_that_a_block_presses_on_stretches_too(tools, load, friction, ex
     assert pull == pytest.approx([-exact_pull_n, exact_pull_n], rel=0.02)
 
 
+# A strip of 100 x 20 x 1 mm between walls that sags under a pressure, after a change of temperature: small vibrations about the sagged state by von Karman's
+# equations, solved with 100 beam elements. Without the stretch of the sag all of them read 546 Hz, and less where it is warm.
+@pytest.mark.parametrize("pressure, warmer, exact_hz", [(0.02, 0, (586.8, 1523.4, 2972.2)), (0.1, 0, (893.6, 1704.3, 3192.6)), (0.3, 0, (1325.8, 2045.9, 3611.9)),
+                                                        (0.05, 15, (745.7, 1441.6, 2910.1)), (0.1, -20, (904.6, 1898.7, 3411.4))])
+def test_a_sheet_that_a_load_stretches_vibrates_faster(tools, pressure, warmer, exact_hz):
+    out = _run(tools, "run_fea_modal", doc_id=_part(tools, f"vibrating strip {pressure} {warmer}", _box("Strip", (100, 20, 1), (0, 0, 0))), n_modes=3,
+               material={"E_mpa": 2e5, "nu": 0.3, "density_g_cm3": 7.8, "yield_mpa": 15000}, loads=[{"face": "+z", "pressure": pressure}],
+               fixtures=["-x", "+x", {"face": "-y", "dofs": [1]}, {"face": "+y", "dofs": [1]}],
+               **({"temperature": {"uniform_c": 20 + warmer, "reference_c": 20, "alpha_per_k": 1.2e-5}} if warmer else {}))
+    assert (out.get("frequencies_hz") or out.get("freqs_hz"))[:3] == pytest.approx(exact_hz, rel=0.02)
+    assert any(text.startswith("large_movement") for text in out["warnings"])
+
+
 @pytest.mark.parametrize("yield_mpa", [15000, 250])
 def test_a_strip_that_may_yield_says_that_it_stretches(tools, yield_mpa):
     """The strip above, told to follow yielding. While it does not yield the answer is the same. Once it does nobody knows the pull, but it says so."""

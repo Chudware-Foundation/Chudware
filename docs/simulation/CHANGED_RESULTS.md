@@ -68,5 +68,6 @@ and on which side.
 | Static with yielding metal | A thin sheet that stretches got no warning and no pull on its supports | Unsafe for what holds the sheet: 863 N of pull for a strip of 20 x 1 mm were not shown | 0.4.2 and older | after 0.4.2 |
 | Static with a temperature | A thin sheet that stretches got no warning and no pull on its supports | Unsafe for what holds the sheet: a warm strip pulls with 676 N where the result had a push of 344 N | 0.4.2 and older | after 0.4.2 |
 | Static with contact and no bolts | A thin sheet that stretches got no warning and no pull on its supports | Unsafe for what holds the sheet: 824 N for a strip of 20 x 1 mm that a block presses on with 100 N | 0.4.2 and older | after 0.4.2 |
+| Frequencies under a steady load | A thin sheet that the load stretches read as if it did not, without a warning | 39 % too low for a strip of 100 x 20 x 1 mm under 0.1 MPa (546 Hz for 894), and 60 % too low for a warm one | 0.4.2 and older | after 0.4.2 |
 
 A solver version stands in every saved result (`result_version`); `core/sim/result_version.h` says when it is raised.

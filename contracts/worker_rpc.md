@@ -5933,3 +5933,9 @@ warning `large_movement:` without them.
 Static studies with a temperature give `summary.max_disp_large_movement_mm`, `stretch_force_n` and the warning
 `large_movement:` too, unless the heat alone bends the part until it stretches.
 Contact studies without bolts give them too, unless a gap closes or only the friction between parts holds them where they are.
+
+## Frequencies of a sheet that the load stretches (append-only, 2027-01-02)
+
+Where a steady load changes the shape and the stress of a part enough to matter, `sim_run_modal` gives the frequencies about that state. Where the
+movement differs by more than 2 % from the linear one it also gives `steady_load.max_disp_large_movement_mm` and the warning
+`large_movement:`. `steady_load.max_disp_mm` stays the linear movement.

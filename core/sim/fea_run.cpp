@@ -9159,6 +9159,16 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     if (loaded) {
         out["steady_load"] = {{"force_n", steady_force}, {"max_disp_mm", movement.largest_mm}};
         if (turns) out["steady_load"]["rpm"] = body_loads.rpm;
+        if (std::abs(r.stretched_share - 1.0) > 0.02) {
+            const double real = r.stretched_share * movement.largest_mm;
+            out["steady_load"]["max_disp_large_movement_mm"] = real;
+            char text[500];
+            std::snprintf(text, sizeof text,
+                          "large_movement: the load changes the shape and the stress of the part so far that it gets stiffer or softer. It moves about %.3g mm, "
+                          "%.2g times the %.3g mm of the linear result. The frequencies count that. Where the supports hold it from moving inwards they are pulled as well: a static study gives "
+                          "that pull", real, r.stretched_share, movement.largest_mm);
+            warn(text);
+        }
         out["plausibility"] = movement.evidence();
         if (!body_load.is_null()) out["body_load"] = body_load;
         if (heated) out["temperature_load"] = heat.report;

@@ -1636,6 +1636,24 @@ strip with half the load at each edge of the block:
 A cover that lies on its supports without bolts can pull on them with no more than the friction there. That pull is not given. Checked by
 `services/mcp/test_end_to_end_theory_live.py::test_a_strip_that_a_block_presses_on_stretches_too`.
 
+**Frequencies under such a load.** A sheet that stretches is stiffer, and a frequency study with a steady load did not know that. It now finds `w = a u + a² v` in the same way and takes
+the modes about the part as it really stands: `K = ∫ B(w)ᵀ C B(w) + ∇Nᵀ S ∇N`, with `B(w)` the strain of a small movement on top of `w` and `S = C(ε(w) + η(w) − αΔT)`. The strip between its
+walls, against small vibrations about the exact sagged strip. First frequency:
+
+| Pressure | Warmer by | Exact | Said | Before |
+|---|---|---|---|---|
+| none | 0 | 545.6 Hz | 546.4 | 546.4 |
+| 0.02 MPa | 0 | 586.8 Hz | 587.6 | 546.4 |
+| 0.05 MPa | 0 | 711.1 Hz | 713.4 | 546.4 |
+| 0.1 MPa | 0 | 893.6 Hz | 898.1 | 546.5 |
+| 0.3 MPa | 0 | 1325.8 Hz | 1321.7 | 546.7 |
+| 0.1 MPa | −20 °C | 904.6 Hz | 909.0 | |
+| 0.05 MPa | 15 °C, 1.4 times from buckling | 745.7 Hz | 743.7 | 296.6 |
+| 0.02 MPa | 15 °C | 535.7 Hz | 525.9 | 296.6 |
+
+The second and third are within 2 % too. Not for a part that turns. The stress that a vibration study adds from the steady load, and what its supports carry of it, stay those of the
+linear solve. Checked by `services/mcp/test_end_to_end_theory_live.py::test_a_sheet_that_a_load_stretches_vibrates_faster`.
+
 **With friction that is solved for** the feet slide outwards a little in the linear solve, and the pull of the lid goes against that, so they grip again. The pull is therefore solved with
 everything gripping that touches, and each clamped face has to hold all of it. The lid of the table at 0.1 MPa on one M5 bolt at each end pulls with 799 N (CalculiX):
 

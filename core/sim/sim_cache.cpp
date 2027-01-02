@@ -175,7 +175,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // look for that pull.
 // /143: heated static studies look for the pull of a sheet that stretches.
 // /144: contact studies without bolts look for it too.
-constexpr const char* kCacheSchema = "chudware-simcache/144";
+// /145: frequencies under a load that stretches the part are those of the stretched part.
+constexpr const char* kCacheSchema = "chudware-simcache/145";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

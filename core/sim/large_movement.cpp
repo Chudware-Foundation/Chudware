@@ -194,6 +194,37 @@ std::optional<LargeMovement> large_movement(const std::vector<double>& points, c
     return out;
 }
 
+bool stiffness_when_moved(const std::array<Eigen::Vector3d, 10>& at, const Eigen::Matrix<double, 6, 6>& C, const Eigen::Matrix<double, 30, 1>& moved,
+                          const double* held_heat, Eigen::Matrix<double, 30, 30>& more) {
+    more.setZero();
+    for (int g = 0; g < 4; ++g) {
+        Eigen::Matrix<double, 6, 30> B, turned;
+        double weight = 0.0;
+        if (!fea_element_gauss_b(10, at.data(), g, B, weight) || !(weight > 0.0)) return false;
+        Eigen::Matrix<double, 3, 10> gradient;
+        for (int i = 0; i < 10; ++i) gradient.col(i) << B(0, 3 * i), B(1, 3 * i + 1), B(2, 3 * i + 2);
+        Eigen::Matrix3d slope = Eigen::Matrix3d::Zero();  // of movement i along axis j
+        for (int i = 0; i < 10; ++i) slope += moved.segment<3>(3 * i) * gradient.col(i).transpose();
+        const Eigen::Matrix3d square = 0.5 * slope.transpose() * slope;
+        Strain stretch = B * moved;
+        stretch += (Strain() << square(0, 0), square(1, 1), square(2, 2), 2 * square(0, 1), 2 * square(1, 2), 2 * square(0, 2)).finished();
+        Strain stress = C * stretch;
+        if (held_heat) stress.head<3>().array() -= fea_held_heat_at(held_heat, 10, g);
+        for (int i = 0; i < 10; ++i)
+            for (int k = 0; k < 3; ++k) {
+                const Eigen::Vector3d by = gradient.col(i), s = slope.row(k).transpose();
+                turned.col(3 * i + k) << s(0) * by(0), s(1) * by(1), s(2) * by(2), s(0) * by(1) + s(1) * by(0), s(1) * by(2) + s(2) * by(1), s(0) * by(2) + s(2) * by(0);
+            }
+        const Eigen::Matrix<double, 6, 30> half = C * (B + 0.5 * turned);
+        const Eigen::Matrix<double, 30, 30> cross = turned.transpose() * half;
+        more += weight * (cross + cross.transpose());
+        const Eigen::Matrix<double, 10, 10> same = weight * (gradient.transpose() * as_matrix(stress) * gradient);
+        for (int a = 0; a < 10; ++a)
+            for (int b = 0; b < 10; ++b) more.block<3, 3>(3 * a, 3 * b).diagonal().array() += same(a, b);
+    }
+    return more.allFinite();
+}
+
 Eigen::VectorXd solve_by_steps(const Eigen::SparseMatrix<double>& K, const std::function<void(const Eigen::MatrixXd&, Eigen::MatrixXd&)>& precondition,
                                const Eigen::VectorXd& right, const std::function<bool()>& cancelled, int threads) {
     Eigen::MatrixXd left = right, ahead, next, held;

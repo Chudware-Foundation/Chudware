@@ -3,6 +3,7 @@
 // scaled by `a` and helped by the movement v that relieves the stretch most, which takes one more solve with the same stiffness.
 #pragma once
 
+#include <array>
 #include <cmath>
 #include <functional>
 #include <optional>
@@ -36,6 +37,11 @@ std::optional<LargeMovement> large_movement(const std::vector<double>& points, c
                                             const std::vector<double>& forces, const std::function<Eigen::Matrix<double, 6, 6>(int)>& stiffness_of_element,
                                             const std::vector<double>& moved, const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& solve, int threads,
                                             const std::vector<double>& held_heat = {});
+
+// What the movement `moved` of a ten-node tet adds to its stiffness against further small movements: it carries stress (less `held_heat`, its
+// four corners, if not null) and stands in another shape. False when the element is folded.
+bool stiffness_when_moved(const std::array<Eigen::Vector3d, 10>& at, const Eigen::Matrix<double, 6, 6>& C, const Eigen::Matrix<double, 30, 1>& moved,
+                          const double* held_heat, Eigen::Matrix<double, 30, 30>& more);
 
 // K^-1 r by conjugate gradients, for a K without a factor (PressedPart::buckles_at names the arguments). Empty when it does not settle.
 Eigen::VectorXd solve_by_steps(const Eigen::SparseMatrix<double>& K, const std::function<void(const Eigen::MatrixXd&, Eigen::MatrixXd&)>& precondition,
