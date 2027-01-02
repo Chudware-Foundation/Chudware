@@ -986,6 +986,10 @@ nlohmann::json doc_dep_unregister(const std::string& dep_doc_id, const std::stri
 // sources are harmless; repeated calls are idempotent.
 void doc_mark_history_published(const std::string& doc_id);
 
+// Whether replies of this thread's current request carry the geometry text of imports in `tree`
+// (contracts/worker_rpc.md, omit_geometry_text). The dispatcher sets it for every request.
+void doc_reply_geometry_text(bool keep);
+
 // Kinematic motion study: drive one angle/distance mate across [start, stop] in
 // `steps` samples, solve the assembly mate graph on an immutable document snapshot,
 // and collect per-body world transforms for every frame. Optionally checks

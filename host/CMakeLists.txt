@@ -1282,7 +1282,8 @@ add_executable(test_async_rpc
   tests/test_async_rpc.cpp)
 target_include_directories(test_async_rpc PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src
-  ${CMAKE_CURRENT_SOURCE_DIR}/../services/worker)
+  ${CMAKE_CURRENT_SOURCE_DIR}/../services/worker
+  ${CMAKE_CURRENT_SOURCE_DIR}/../core)
 target_link_libraries(test_async_rpc PRIVATE nlohmann_json::nlohmann_json)
 find_package(Threads REQUIRED)
 target_link_libraries(test_async_rpc PRIVATE Threads::Threads)

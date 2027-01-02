@@ -1109,6 +1109,43 @@ TEST_CASE("doc_save cache policy leaves the rebuild caches out and the part reop
     CHECK(zip_members(path).count("cache.ckpt") == 1);
 }
 
+TEST_CASE("a document is hashed and measured as the text it is saved as, without its id") {
+    using namespace chudware::doc;
+    const auto hash = [](json doc) {
+        if (doc.is_object()) doc.erase("id");
+        std::uint64_t h = 1469598103934665603ULL;
+        for (const unsigned char c : doc.dump(2)) h = (h ^ c) * 1099511628211ULL;
+        char text[17];
+        std::snprintf(text, sizeof(text), "%016llx", static_cast<unsigned long long>(h));
+        return std::string(text);
+    };
+    for (const char* text : {R"({})", R"({"id": "a"})", R"({"id": "a", "z": {}})", R"({"a": []})",
+                             R"({"a": {"id": [1, {"b": null}, []]}, "id": "x", "q\"\n": "\u00e9\u65e5"})",
+                             R"({"a": 0.1, "b": [1e300, -0.0, 12345678901234567890], "i": {}, "id": {"id": 1}})",
+                             R"([1, {"id": 2}])", R"("id")", R"(null)",
+                             R"({"features": [], "id": 1})", R"({"features": [{}, 1, {"id": "f1", "params": {}}]})",
+                             R"({"features": [{"id": "f1", "params": {"embedded_brep": "QUJD+/==", "r": {"a": [1]}}},
+                                 {"embedded_brep": "QQ==", "params": {"embedded_brep": "a\"\n\u00e9"}}], "id": "d"})"}) {
+        const json doc = json::parse(text);
+        CAPTURE(text);
+        CHECK(stepplus_doc_hash(doc) == hash(doc));
+        CHECK(editable_document_json(doc) == doc.dump(2));
+    }
+
+    // A document above the limit of an entry is refused as the archive writer refuses it, but
+    // before a save builds its STEP model.
+    json doc{{"schema", "aicad.part/1"}, {"features", json::array()}, {"note", ""}};
+    doc["note"] = std::string(kMaxEditableEntryBytes - editable_document_json(doc).size(), 'n');
+    CHECK_NOTHROW(require_savable_size(doc));
+    doc["note"].get_ref<std::string&>() += 'n';
+    CHECK_THROWS_WITH_AS(require_savable_size(doc), doctest::Contains("exceed archive limits"), OpError);
+    AppearanceFiles files("too-large");
+    const auto path = files.dir / "large.step+";
+    CHECK_THROWS_WITH_AS(stepplus_save(doc, path.string(), {}), doctest::Contains("exceed archive limits"),
+                         OpError);
+    CHECK_FALSE(std::filesystem::exists(path));
+}
+
 TEST_CASE("fillet correction is one undoable literal edit with matching saved geometry") {
     using namespace chudware::doc;
     const std::string id = make_box_doc();

@@ -6,6 +6,7 @@
 #include "doc/byte_budget.h"
 #include "doc/document.h"
 #include "doc/formats.h"
+#include "doc/geometry_text.h"
 #include "doc/past_meshes.h"
 #include "doc/picks.h"
 #include "doc/selectors.h"
@@ -561,8 +562,11 @@ const json& exact_geometry_stats(const CompileResult& r,
 json ops_response(Session& s, const CompileResult& r, const json& id_map, bool with_tess,
                   const CompileResult* display_result = nullptr, bool with_exact = true,
                   bool with_tree = true);
+// The document as the caller of this thread's request wants it in the reply (doc_reply_geometry_text).
+json reply_tree(const json& doc);
 void push_undo_document(Session& s, const json& pre_edit_doc);
 void push_undo(Session& s);
+const JsonSnapshot* newest_snapshot(const Session& s);
 std::string config_active_name(const json& doc);
 json rollback_suffix(const json& doc);
 std::string rollback_save_warning(const json& rollback);
