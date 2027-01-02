@@ -7728,12 +7728,13 @@ static nlohmann::json fea_run_static_impl(
         }
         const double shown = out["summary"].value("max_disp_mm", 0.0);
         if (contact_report.free_motion_mm > 0.05 * shown && contact_report.free_motion_mm > 1e-4) {
-            char text[400];
+            char text[500];
             std::snprintf(text, sizeof(text),
                 "free_motion: a part can still slide or turn where it touches, and nothing in this "
                 "study says how far. %.3g mm of such motion was left out of the movement shown. The "
-                "stresses don't depend on it. Fix or bolt the part if it must not move",
-                contact_report.free_motion_mm);
+                "stresses don't depend on it. Fix or bolt the part if it must not move%s",
+                contact_report.free_motion_mm,
+                r.buckles_without_sliding ? ". The buckling check takes it as not sliding" : "");
             if (!out.contains("warnings") || !out["warnings"].is_array())
                 out["warnings"] = json::array();
             out["warnings"].push_back(text);
