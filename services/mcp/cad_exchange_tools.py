@@ -910,7 +910,7 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
         or non-manifold mesh over 50,000 triangles (a scan) is not sewn: STL/OBJ/PLY land as a
         mesh reference instead (`import_fidelity="mesh_reference"`, see cad_guide('scan_reference')),
         and glTF fails with `mesh_too_large`. The same happens to any mesh whose body needs more
-        memory than is free (about 35 KB for each triangle of a curved surface, far less for flat
+        memory than is free (about 18 KB for each triangle of a curved surface, far less for flat
         ones): the `warnings` or the error give both figures. 3MF and the other formats fail then;
         import a coarser mesh, or an STL/OBJ/PLY as a mesh reference. An import too large for a
         part file is refused the same way, as `geometry_too_large` (from about 580,000 curved

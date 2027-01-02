@@ -3823,7 +3823,7 @@ void MeshMemory::admit(std::size_t triangles, std::size_t faces, std::size_t edg
     // Measured with 5,000 to 100,000 triangles (docs/dev/runtime-performance.md), rounded down:
     // a file that fits must not be refused. Most of it is the kernel's model of geometry.step,
     // which the save right after an import writes.
-    constexpr double kFaceBytes = 4500, kEdgeBytes = 18000, kTriangleBytes = 300;
+    constexpr double kFaceBytes = 1000, kEdgeBytes = 11000, kTriangleBytes = 100;
     const double body = kFaceBytes * static_cast<double>(faces) +
                         kEdgeBytes * static_cast<double>(edges) +
                         kTriangleBytes * static_cast<double>(triangles);

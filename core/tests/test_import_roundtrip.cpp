@@ -1771,11 +1771,11 @@ TEST_CASE("a mesh whose body does not fit in the free memory is refused before i
         Probe probe([] { return governor::HostMem{8 * kGb, 2 * kGb}; });
         if (governor::free_bytes() != 2 * kGb) return;  // limited from outside, or switched off
         MeshMemory one;
-        CHECK_FALSE(refused(one, 50'000));
+        CHECK_FALSE(refused(one, 100'000));  // measured: 1.7 GB with the autosave after it
         CHECK(refused(one, 1'000'000));  // the same mesh, counted again
-        CHECK_FALSE(refused(one, 50'000));
+        CHECK_FALSE(refused(one, 100'000));
         one.next_mesh();
-        CHECK(refused(one, 50'000));  // two such bodies do not fit
+        CHECK(refused(one, 100'000));  // two such bodies do not fit
         const char* set = std::getenv("CHUDWARE_GOVERNOR");
         const std::string previous = set ? set : "";
         chudware::test::setOrUnsetEnvironment("CHUDWARE_GOVERNOR", "0");
@@ -1785,7 +1785,7 @@ TEST_CASE("a mesh whose body does not fit in the free memory is refused before i
     }
     Probe probe([] { return governor::HostMem{8 * kGb, kGb / 4}; });
     REQUIRE(governor::free_bytes() == kGb);  // what a small import may always try
-    const auto torus = torus_mesh(160, 160);
+    const auto torus = torus_mesh(200, 200);
     const std::uint64_t before = governor::process_rss_bytes();
     const std::clock_t started = std::clock();
     MeshMemory memory;

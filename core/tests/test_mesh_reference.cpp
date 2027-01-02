@@ -672,7 +672,7 @@ TEST_CASE("a closed mesh that does not fit in memory as a body opens as a mesh r
         ~Probe() { governor::set_host_memory_probe(previous); }
     } probe;
     if (governor::free_bytes() != 1ull << 30) return;  // limited from outside, or switched off
-    constexpr int kRings = 160, kSides = 160;
+    constexpr int kRings = 200, kSides = 200;
     const std::uint32_t triangles = 2 * kRings * kSides;
     const fs::path stl = f.dir / "ring.stl";
     {

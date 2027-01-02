@@ -1666,9 +1666,12 @@ triangles made the engine grow to 31 GB. Most of that is now gone or never start
 
 What is left grows with the faces and edges of the body, so some meshes cannot fit. `MeshMemory`
 (`core/doc/formats.h`) estimates the need from the faces, edges and triangles of the body before it is
-built, for all bodies of a file together: 4.5 KB, 18 KB and 0.3 KB each, about a tenth below what was measured. It
-counts the autosave that follows an import, because that is the peak: the kernel's model of
-`geometry.step` takes four times what the import does. The limit is `governor::free_bytes()`: all the
+built, for all bodies of a file together. It counts the autosave that follows an import, because that is
+the peak: with the kernel's model of `geometry.step` it takes twice what the import does. The first figures were
+4.5 KB, 18 KB and 0.3 KB each. Since replies leave the geometry text out and the STEP snapshot takes half the
+memory (below), they are 1 KB, 11 KB and 0.1 KB: 17.6 KB for each triangle of a curved mesh, where 17.8 to 18.3
+were measured with 48,840 to 99,856 triangles. Of nine meshes, no estimate is above the measured need and the
+lowest is two thirds of it. The limit is `governor::free_bytes()`: all the
 memory that is free, and not the share a study may take, so a file that fits is not refused. Above it
 STL, OBJ and PLY files open as a mesh reference, and other formats fail; both name the two figures.
 

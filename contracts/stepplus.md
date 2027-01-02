@@ -770,7 +770,7 @@ be worked on and could never be saved (§48).
   member are still limited to 64 MiB. Readers check that on the inflated bytes, before they parse them.
 - What these members hold above 64 MiB each is limited to 960 MiB (`kMaxGeometryTextBytes`) for the whole archive,
   apart from the 256 MiB for everything else, of which each of them takes at most 64 MiB. So the budget of the caches
-  does not shrink. 960 MiB is a mesh of about 580,000 curved triangles, whose body needs 18 GB to build.
+  does not shrink. 960 MiB is a mesh of about 580,000 curved triangles, whose body needs about 10 GB until it is saved.
 - A document member above 64 MiB may inflate to at most 20 times its compressed size, in place of 200. Geometry text
   has a ratio of about 3. A writer stores a member that deflates further, as in §48.
 - Every document up to 64 MiB is read and written exactly as before, and the container version stays. Readers from before
