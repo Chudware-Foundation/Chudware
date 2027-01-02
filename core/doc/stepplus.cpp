@@ -13,6 +13,7 @@
 #endif
 #include "doc/stepplus.h"
 #include "doc/foreign_shapes.h"
+#include "doc/geometry_text.h"
 #include "util/portable_ref.h"
 #include "doc/formats.h"
 
@@ -753,40 +754,12 @@ std::string iso_utc_now() {
 //   - nlohmann::json uses std::map → keys are already sorted alphabetically.
 //   - The resulting string is deterministic for the same document tree.
 //
-// That text takes as much memory as the document, twice while it grows. This is its size, or the
-// hash of it, taken while it is written.
-struct CanonicalText final : nlohmann::detail::output_adapter_protocol<char> {
-    std::size_t size = 0;
-    std::uint64_t fnv1a = 1469598103934665603ULL;
-
-    void write_character(char c) override { write_characters(&c, 1); }
-    void write_characters(const char* text, std::size_t length) override {
-        size += length;
-        for (std::size_t i = 0; i < length; ++i) {
-            fnv1a ^= static_cast<unsigned char>(text[i]);
-            fnv1a *= 1099511628211ULL;
-        }
-    }
-    void write(const std::string& text) { write_characters(text.data(), text.size()); }
-};
-
-// Without the root entry `skip`, when there is one.
-std::shared_ptr<CanonicalText> canonical_text(const json& doc, const char* skip = nullptr) {
-    const auto text = std::make_shared<CanonicalText>();
-    nlohmann::detail::serializer<json> serializer(text, ' ');
-    if (!skip || !doc.is_object() || !doc.contains(skip)) {
-        serializer.dump(doc, /*pretty_print=*/true, /*ensure_ascii=*/false, /*indent_step=*/2);
-        return text;
-    }
-    bool any = false;
-    for (const auto& [key, value] : doc.items()) {
-        if (key == skip) continue;
-        text->write((any ? ",\n  " : "{\n  ") + json(key).dump() + ": ");
-        serializer.dump(value, true, false, 2, /*current_indent=*/2);
-        any = true;
-    }
-    text->write(any ? "\n}" : "{}");
-    return text;
+// document_json (geometry_text.h) makes the text; write_document_json hands it on in pieces, here to
+// count it and below to hash it, without keeping it.
+std::size_t document_text_bytes(const json& doc) {
+    std::size_t bytes = 0;
+    write_document_json(doc, [&bytes](const char*, std::size_t size) { bytes += size; }, 2);
+    return bytes;
 }
 
 // meta.json for a fresh write (timestamps are fixed-width, so its size does not depend
@@ -829,14 +802,14 @@ mz_uint64 optional_cache_budget(std::size_t document_bytes, std::size_t meta_byt
 
 }  // namespace
 std::string editable_document_json(const json& doc) {
-    return doc.dump(2);
+    return document_json(doc, 2);
 }
 
 static constexpr const char* kTooLarge =
     "doc_save: required document and build-state payloads exceed archive limits";
 
 void require_savable_size(const json& doc) {
-    if (canonical_text(doc)->size > kMaxEntryExpandedBytes) io_error(kTooLarge);
+    if (document_text_bytes(doc) > kMaxEntryExpandedBytes) io_error(kTooLarge);
 }
 
 void configure_native_policy(const std::string& root, const std::string& state_dir) {
@@ -1305,7 +1278,7 @@ std::size_t stepplus_optional_cache_budget(const json& doc,
     const auto th = extra.find("thumbnail.png");
     const std::size_t thumb_bytes = th != extra.end() ? th->second.size() : placeholder_bytes;
     return static_cast<std::size_t>(optional_cache_budget(
-        canonical_text(doc)->size, container_meta(doc, kContainer, kind).dump(2).size(),
+        document_text_bytes(doc), container_meta(doc, kContainer, kind).dump(2).size(),
         thumb_bytes, all_members(extra, large), /*owns_geometry_step=*/true));
 }
 
@@ -2101,15 +2074,27 @@ json native_file_operations(const json& params) {
 namespace {
 // FNV-1a 64-bit — deterministic across runs/platforms (unlike std::hash), which matters
 // because this value is written into the file and compared on a later open.
-std::string hex64(std::uint64_t h) {
-    char buf[17];
-    std::snprintf(buf, sizeof(buf), "%016llx", (unsigned long long)h);
-    return std::string(buf);
-}
+struct Fnv1a {
+    uint64_t at = 1469598103934665603ULL;
+    void add(const char* text, std::size_t size) {
+        uint64_t h = at;
+        for (std::size_t i = 0; i < size; ++i) {
+            h ^= static_cast<unsigned char>(text[i]);
+            h *= 1099511628211ULL;
+        }
+        at = h;
+    }
+    std::string hex() const {
+        char buf[17];
+        std::snprintf(buf, sizeof(buf), "%016llx", (unsigned long long)at);
+        return std::string(buf);
+    }
+};
+
 std::string fnv1a_hex(const std::string& s) {
-    CanonicalText hash;
-    hash.write(s);
-    return hex64(hash.fnv1a);
+    Fnv1a hash;
+    hash.add(s.data(), s.size());
+    return hash.hex();
 }
 }  // namespace
 
@@ -2119,7 +2104,9 @@ std::string stepplus_doc_hash(const json& doc) {
     // the volatile top-level "id": doc_open re-stamps it to the new session id BEFORE the hash
     // check, and it never affects geometry — leaving it in would miss every cache. Nested "id"
     // keys remain part of the hash.
-    return hex64(canonical_text(doc, "id")->fnv1a);
+    Fnv1a hash;
+    write_document_json(doc, [&hash](const char* text, std::size_t size) { hash.add(text, size); }, 2, "id");
+    return hash.hex();
 }
 
 std::string brep_cache_encode(const std::vector<TopoDS_Shape>& bodies) {

@@ -65,6 +65,9 @@ Response (also returned by `doc_undo`/`doc_redo`/`doc_rebuild`):
   Documents with `sketch3d` `external_refs` always rebuild completely.
 - `with_exact` is an optional request boolean (default `true`); `false` omits the `exact`
   statistics from the reply (interactive clients that never read them).
+- `omit_geometry_text` is an optional request boolean (default `false`); `true` leaves the geometry text
+  of imports out of `tree` and `rejected_tree` (worker_rpc.md, "Replies without the geometry text of
+  imports").
 - `preview_through` is an optional request feature id for property-manager previews. A batch that
   only edits that feature (`edit_feature`) and is not the last feature compiles the history only
   up to it, with the same reply shape and transient-rollback rules as `sketch_session_id`; the

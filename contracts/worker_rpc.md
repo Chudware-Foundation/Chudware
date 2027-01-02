@@ -5841,6 +5841,33 @@ and names it does not have are ignored. The other fields of both replies stay as
 mates the document can be megabytes, so a caller that only needs the mesh handle or the components
 should say so. An engine without these parameters ignores them and sends everything.
 
+## Replies without the geometry text of imports (append-only, 2027-01-02)
+
+An import keeps its geometry as text in the feature's `embedded_brep`, 1.7 KB for each triangle of a
+mesh. `omit_geometry_text?:bool` (default false) leaves it out of `tree` and `rejected_tree` in the
+replies of `doc_tree`, `doc_activate`, `doc_apply_ops`, `doc_undo`, `doc_redo`, `doc_revert`,
+`doc_rebuild`, `doc_open`, `doc_reload`, `doc_push_pull`, `doc_set_display_quality`,
+`doc_refresh_derived`, `doc_mesh_ref_add`, `doc_mesh_ref_update`, `doc_mesh_ref_remove`, `import_file`,
+`vendor_part_insert`, `sketch_drag_commit`, `sketch_exit`, `config_add`, `config_delete`,
+`config_activate`, `config_set_override` and `config_set_suppression`; other methods ignore it. The
+desktop app sends it with every such call.
+
+- The key `embedded_brep` is then absent, not empty, and nothing else of the features changes. The
+  document itself is not touched. `edit_feature` keeps every parameter a call does not name, so a
+  client can send back the parameters it was given and the geometry stays.
+- `tree.omitted_geometry = {key, features}` is present only when something was left out. `features` maps
+  the feature id to the bytes left out. `key` is the identity of the whole document with the text, as
+  16 hex digits: FNV-1a over the name and compact JSON of each top-level member except `id`, `name`
+  and `studies`, each followed by a zero byte. Two trees with the same features and the same `key`
+  have the same geometry. With `keys` of `doc_tree` it covers the members that were asked for. It is not a
+  member of the document and is never saved in `document.json`.
+- The `tree` of `doc.changed` and `doc.cache_refreshed` events and of `doc_snapshot` is always in this
+  form, whoever made the change.
+- `id_map` of `copy_feature` keeps the text, because a paste needs it.
+
+An engine without the parameter ignores it and sends the text, and a client that does not send it
+gets the text as before.
+
 ## Render diffs the kernel cannot split (append-only, 2027-01-01)
 
 Each Boolean of `doc_render_diff` may take 60 s, tested between two pairs of faces as above. One
@@ -5897,3 +5924,54 @@ highest stress is read at a fixed face from metal that a tight bolt presses toge
 `contact_edge_peak:`, `contact_edge_stress:` and `summary.contact_edges` also name an edge with a small share of
 the whole contact force: one that takes more than three quarters of the force near it, with a stress within a
 tenth of the peak.
+
+## Buckling before a gap closes (append-only, 2027-01-01)
+
+In a contact study without bolts `summary.buckling_load_factor` is that of the parts as they stand before the first
+gap closes, where they buckle at a lower load than the one that closes it. The warning `buckles_under_this_load:`
+then says "before it gets help from what it touches later".
+
+## Thin flat plates (append-only, 2027-01-02)
+
+`mesh_quality.underresolved_wall` and `resolution_caveat` are left out for a flat plate with bores and for a part with
+flat faces alone and no sharp inner corners, both in quadratic elements: one element through them bends as the wall does. `thin_wall_ratio` is given as before.
+
+## Buckling with friction (append-only, 2027-01-02)
+
+A contact study with friction gives `summary.buckling_load_factor` too. Without bolts it also gives
+`summary.buckling_load_factor_without_friction`, for parts that slide freely where they touch (null at 100 and above).
+Where that is more than a tenth lower and below 10, a warning starts with `held_by_friction:`.
+Where a part lies loose and would slide off, these factors take the touching parts not to slide, and the warning
+`free_motion:` says so.
+
+## Buckling in load cycles (append-only, 2027-01-02)
+
+A static study with `reverses: true` and without contact gives `summary.buckling_load_factor_reversed`, for the load the
+other way round. A fatigue study asks for it when its cycle changes sign. Its `near_buckling:` and
+`buckles_under_this_load:` warnings are those of the end of the cycle that comes closest to buckling.
+
+## Pull of bolted covers with friction (append-only, 2027-01-02)
+
+Bolted studies with friction give `summary.max_disp_large_movement_mm`, `stretch_force_n` and the warning `large_movement:`
+too. `friction_needed_n` and `slip_safety_factor` of the clamped faces under `bolts` then count the pull of a cover that
+stretches. `contact.pairs[].friction` stays that of the linear solve.
+A study with `plasticity` and without contact gives the same fields while nothing yields. Once something does, it gives the
+warning `large_movement:` without them.
+
+## Sheets that stretch, with heat (append-only, 2027-01-02)
+
+Static studies with a temperature give `summary.max_disp_large_movement_mm`, `stretch_force_n` and the warning
+`large_movement:` too, unless the heat alone bends the part until it stretches.
+Contact studies without bolts give them too, unless a gap that closes takes up more than 5 % of the
+movement or only the friction between parts holds them where they are.
+
+## Frequencies of a sheet that the load stretches (append-only, 2027-01-02)
+
+Where a steady load changes the shape and the stress of a part enough to matter, `sim_run_modal` gives the frequencies about that state. Where the
+movement differs by more than 2 % from the linear one it also gives `steady_load.max_disp_large_movement_mm` and the warning
+`large_movement:`. `steady_load.max_disp_mm` stays the linear movement.
+
+## Pull of bolted covers above a gap (append-only, 2027-01-02)
+
+Bolted studies give the fields of "The pull of a bolted cover" and "Pull of bolted covers with friction" also where joints had gaps that the bolts
+closed. They are left out where gaps that the load closes take up more than 5 % of the movement.

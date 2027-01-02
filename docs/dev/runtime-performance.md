@@ -1633,6 +1633,87 @@ The service still holds its peak when the import ends, before and after this cha
 400 random STL, 3MF, OBJ, GLB and PLY meshes (holes, noise, missing triangles, two bodies) and the
 meshes of 15 imported parts, each then cut, exported in four formats, saved and opened again, gave the same replies, display meshes and files.
 
+#### Meshes of curved surfaces
+
+A curved surface has no flat sides to merge: each triangle becomes a face. An STL with 1,000,000 such
+triangles made the engine grow to 31 GB. Most of that is now gone or never starts:
+
+- `BRepCheck_Analyzer` keeps its findings for the whole shape until it is done, 13 KB for each face.
+  `brep_valid` checks the faces in groups above 1,024 faces, as it does for plates with many holes.
+- The text of the solid was copied again while the feature was added, checked and compiled, and for
+  `compact_tree` once more only to be thrown away. It is now moved or read in place.
+
+What is left grows with the faces and edges of the body, so some meshes cannot fit. `MeshMemory`
+(`core/doc/formats.h`) estimates the need from the faces, edges and triangles of the body before it is
+built, for all bodies of a file together: 4.5 KB, 18 KB and 0.3 KB each, about a tenth below what was measured. It
+counts the autosave that follows an import, because that is the peak: the kernel's model of
+`geometry.step` takes four times what the import does. The limit is `governor::free_bytes()`: all the
+memory that is free, and not the share a study may take, so a file that fits is not refused. Above it
+STL, OBJ and PLY files open as a mesh reference, and other formats fail; both name the two figures.
+
+Peak of a new daemon with tcmalloc in MB (24 MB when it starts), and processor seconds of the import:
+
+| STL | Triangles | `import_part` | App | Autosave after it | CPU |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| curved | 19,320 | 457 → 193 | 519 → 316 | 750 → 728 | 3.4 → 3.9 |
+| curved | 48,840 | 1,108 → 447 | 1,171 → 745 | 1,888 → 1,758 | 8.3 → 8.9 |
+| curved | 99,224 | – → 883 | | – → 3,350 | 18.8 |
+| curved top, flat sides | 50,172 | 589 → 247 | 668 → 419 | 958 → 935 | 4.6 → 4.5 |
+| plate with holes | 64,512 | 290 → 265 | 331 → 325 | 723 → 722 | 8.6 → 9.3 |
+| block | 50,172 | 48 | 56 → 55 | 66 | 0.2 |
+| open surface, sewn | 20,000 | 296 | 392 → 407 | 735 → 736 | 18.9 → 18.6 |
+| curved, 4 GB limit | 998,000 | 476, as a reference | 476 | 410 | 1.7 |
+
+400 random STL, OBJ, PLY and 3MF meshes (holes, noise, missing, doubled and turned triangles, several
+shells, other units) and STL exports of 15 imported parts gave the same replies, volumes and display meshes
+as before. 250 curved bodies with one damaged face got the same verdict from `brep_valid` as from the kernel's check.
+
+#### Working on a part with a large import
+
+An import keeps its solid as text in the document, 1.7 KB for each triangle of a mesh. Every open, edit, undo and
+change of tab sent that text to the app, which never reads it, and the service kept another copy for each open
+document to send with its events.
+
+* The app now asks for replies without it (`omit_geometry_text`, `contracts/worker_rpc.md`). The key is absent and
+  not empty, so parameters that come back from a dialog cannot replace the geometry. `omitted_geometry` carries
+  the identity of the whole document, which the app compares and saves with topology runs.
+* Events and the service's last reply of each document never hold the text. `cache.json` in a saved file had it a
+  second time, beside `document.json`.
+* The undo and the redo list each kept a whole copy of the document. The first entry of one now shares the text of
+  the other, and so do the snapshots for Cancel.
+* `json::dump()` of a large document needs up to three times its size while the string grows. `document_json` and
+  `DocumentJsonWriter` (`core/doc/geometry_text.h`) reserve the size or hash the text where it is stored. Hashes and
+  files stay the same to the byte.
+
+Service with tcmalloc, 24 MB when it starts: peak in MB and seconds of each step, before and after. Both were
+measured without the change under [Memory while saving and opening a part](#memory-while-saving-and-opening-a-part).
+
+| Step | 19,320 triangles | 48,840 triangles | STEP file of 4 MB |
+| --- | ---: | ---: | ---: |
+| import | 316 → 196, 2.2 → 1.8 s | 746 → 444, 6.1 → 5.1 s | 159 → 160 |
+| small edit | 451 → 229, 0.9 → 0.25 s | 1,237 → 618, 2.0 → 0.7 s | 137 → 126 |
+| undo | 451 → 350, 1.1 → 0.6 s | 1,196 → 771, 2.5 → 1.4 s | 133 → 114 |
+| change of tab | 483 → 161, 0.7 → 0.1 s | 1,135 → 363, 1.5 → 0.3 s | 110 → 87 |
+| save | 703 → 576, 5.1 → 3.8 s | refused, see below | 149 → 138 |
+| open again | 414 → 345, 1.3 → 0.8 s | | 113 → 106 |
+| at rest after the edits | 218 → 155 | 505 → 345 | 93 → 87 |
+
+The app itself, 138 MB when it starts, with edits from a second client and its own undo and redo:
+
+| App | 19,320 triangles | 48,840 triangles |
+| --- | ---: | ---: |
+| highest during an edit | 452 → 195 | 533 → 274 |
+| at rest after the edits | 390 → 193 | 524 → 267 |
+| highest during undo or redo | 490 → 196 | not measured |
+
+An ordinary part takes the same memory and time as before, and the 3D view and the feature tree show the same picture.
+
+510 random documents with imported meshes and STEP files went through edits, refused edits, undo, redo, copy and
+paste, configurations, saving and opening in the old engine, the new one, and the new one with short replies.
+Replies and files were the same apart from the text, and each engine opened the files of the other.
+
+`document.json` of the larger mesh is 85 MB, above the 64 MB a file may have in one entry, so it cannot be saved,
+before and after this change. Tools of the agent still get the text in their replies.
 ### Chamfers and fillets on plates with many holes
 
 OCCT's blend builder and its self-intersection check go through every edge of a flat face for each
@@ -3060,6 +3141,55 @@ this way.
 Highlights and picking drew from two equal copies of the model on the graphics card. They now share one,
 which saves 52 MB of graphics memory for the plate with 3,000 faces. A running motion study still has its own.
 
+Picking and the 3D view also had a copy each of the same vertices, triangles and edges. Picking now draws from the
+buffers of the 3D view when they hold exactly the same model, and adds only its numbers
+(`render::ModelBuffers` in `host/src/render/buffer_batch.h`). A preview, a motion study or a result plot puts
+other geometry on screen and then gets buffers of its own, so picking keeps the model. Memory of the app on the
+graphics card in MB, of which about 170 are pictures and not the model (AMD, Mesa):
+
+| Model | Before | Now |
+|---|---:|---:|
+| Plate, 1,600 holes | 243-245 | 217 |
+| 300 members of one part | 257 | 223 |
+| 1,000 members of one part | 446 | 338 |
+| 1,000 different parts | 436-446 | 342 |
+
+Integrated graphics take this from the computer's memory, and OpenGL in software from that of the app.
+
+### Memory of the app with a large model open
+
+The app keeps the mesh of every open tab, for sketch snapping, thumbnails, motion studies and a quick return to
+the tab. With it, it kept the arrays that only the upload to the graphics card reads: the pick number of every
+vertex and edge point, and the edges as a line list. They are half as large again as the mesh. They are freed after
+the upload now (`releaseUploadArrays` in `host/src/render/aicm_loader.h`), and a return to the tab makes them
+again, exactly the same. A part that an assembly shows once is moved to its place instead of copied, so its mesh
+is no longer in memory twice while an assembly of different parts loads. Free memory left from loading goes back to
+the system: each thread keeps at most 2 MB of its own, as in the engine, and the app trims the rest two seconds
+after a model was shown, as it does after a tab closed.
+
+A scan shown beside the part grew page by page and kept the spare room of its lists, and scans of up to 256 MB
+stayed after the last document closed. Both go now.
+
+Anonymous and shared memory of the app in MB, 48 to 52 at the start, without the web view, with the engine in its
+own process and on a graphics card (AMD, Mesa):
+
+| Model | Open, before | Open, now | Highest, before | Highest, now | After closing, before | After closing, now |
+|---|---:|---:|---:|---:|---:|---:|
+| Plate, 1,600 holes | 105-108 | 81-83 | 124-140 | 132 | 53-55 | 48 |
+| 300 members of one part | 153 | 92 | 153 | 127 | 79-80 | 49 |
+| 1,000 members of one part | 317-365 | 196 | 317-365 | 292 | 52-71 | 49 |
+| 300 different parts | 147-150 | 92 | 147-177 | 138 | 68-89 | 49 |
+| 1,000 different parts | 382-386 | 198 | 406-493 | 363 | 50-62 | 50 |
+| Board in 3D, 500 parts | 95-106 | 76-84 | 105-115 | 88 | 65 | 51 |
+| Scan of 1,000,000 triangles | 104 | 85 | 104 | 89 | 86 | 47 |
+
+"Open" is two seconds after the model appeared. The highest value of an assembly of different parts contains the
+engine's copy of the mesh, which the app reads in place. Reading a mesh takes as long as before. A return to a tab
+makes the arrays again in 1 to 7 ms, of the 140 to 210 ms that it takes for the plate. The web view adds 13 MB to
+each value while no page is open.
+
+Windows gets the smaller meshes. Its heap returns large blocks by itself and has no such settings.
+
 ## CPU and memory limits
 
 The automatic solver budget starts with the CPUs available to the process.
@@ -3133,7 +3263,7 @@ can evict a cache or stop an ongoing study at its next checkpoint.
 | Camera measurements | Each worker reuses one depth buffer for the raster and visibility passes. The main pixel arrays use 16 bytes per pixel, or 17 when processing sections. Scene data, per-face arrays and the result are additional. |
 | Preview worker | One document's mesh, face list and surface samples, in packed arrays where they are large. Closing the document clears them, and so do two minutes without a call in an MCP server. Rasterization processes bands of pixels and reduces them into the depth and face buffers as it goes. |
 | Chats | A chat stays in its session file until it is opened or changed (see "Chats kept in their files"). The open chat, and any chat changed in this run, stay in memory until the app closes. |
-| Viewport | The active document is outside the parked limits. Up to six parked graphics entries share a 256 MiB buffer budget. Inactive, reloadable tabs have a separate 256 MiB geometry and picking buffer budget. Their mirror and path survive eviction. |
+| Viewport | The active document is outside the parked limits. Up to six parked graphics entries share a 256 MiB buffer budget. Inactive, reloadable tabs have a separate 256 MiB geometry budget. The picking arrays of any tab go once they are uploaded, and a return to the tab makes them again. Their mirror and path survive eviction. |
 | Loading | The reader stops preloading when two parsed results are waiting, including pending uploads. Visible and synchronous loads can proceed, falling back to the caller if a worker cannot start. Thumbnails validate the packet and skip the picking buffers and simulation fields. The renderer borrows geometry only during upload. |
 
 These are limits on the listed buffers. An open B-rep, undo history, driver

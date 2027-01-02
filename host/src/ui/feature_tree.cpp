@@ -3967,6 +3967,17 @@ static void applyOpenedDoc(AppState& st, const std::string& path, uint64_t ticke
     if (!st.handoffQuietOpen)
         st.fitViewOnNextMeshCommit = true;
     st.addLog("[doc] opened: " + path + "  rev=" + std::to_string(st.docMirror.revision()));
+    if (const std::string& note = st.docMirror.lastOpenedReferenceNote(); !note.empty()) {
+        st.addLog("[doc] " + note);
+        if (!st.handoffQuietOpen && !st.suppressToasts) {
+            ui::Toast toast;
+            toast.level = ui::ToastLevel::Warn;
+            toast.msg = note;
+            toast.ttl = 15.0;  // two sentences with figures
+            std::lock_guard<std::mutex> lk(st.toastsMtx);
+            st.toasts.push_back(std::move(toast));
+        }
+    }
     // W12+ — re-open any drawings the engine restored from this .step+ (their `source` already
     // re-pointed to the just-opened part). Each becomes a Drawing tab ALONGSIDE the part tab (the
     // part stays active). Tolerant: an empty/absent list is a no-op (a file with no drawings).

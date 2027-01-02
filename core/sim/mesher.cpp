@@ -691,7 +691,7 @@ bool default_feature_refine(const MeshOptions &options) {
 // The thinnest wall of the part, measured in element sizes: the minimum over
 // boundary elements of (local wall thickness / local element size).
 //
-// Why the number exists: a wall meshed ONE element thick has no interior node,
+// Why the number exists: a wall meshed ONE linear element thick has no interior node,
 // so the element cannot bend — the assembled system is a mechanism, and the
 // solver returns a "converged" displacement of nonsense magnitude rather than
 // an error (live, a tube-frame spine: an O60 x 5.16 mm wall tube at h = 16 mm
@@ -3742,6 +3742,15 @@ bool sweep_plate(const FlatPlate &plate, double h, int order,
   return true;
 }
 
+// Walls like these bend as they should with a single quadratic element through them.
+bool flat_without_inner_corners(const LoadedModel &loaded, double h) {
+  if (!loaded.model.cad || !loaded.model.cad->shape_handle()) return false;
+  const auto &shape = *static_cast<const TopoDS_Shape *>(loaded.model.cad->shape_handle());
+  for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next())
+    if (BRepAdaptor_Surface(TopoDS::Face(it.Current())).GetType() != GeomAbs_Plane) return false;
+  return sharp_inner_edges(shape, h).empty();
+}
+
 // A cut through a thin rib can shave a strip off a loaded face even when
 // the mesh volume is accurate. On an orthogonal solid each face plane is a
 // grid plane, so one interior sample classifies a whole block.
@@ -4294,6 +4303,7 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
     };
   }
   bool ringed = false;  // one row of quadratic elements follows its thin walls, finer beside their corners already
+  bool flat = false;    // flat walls in quadratic elements, without inner corners
   const pm::pipeline::VolumeMeshOutput volume = [&] {
     chudware::prof::phases::PhaseScope phase("generate");
     FlatPlate plate;
@@ -4308,6 +4318,7 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
           swept.mesher_note = plate.outer > 0
                                   ? "swept circular plate with conforming rims"
                                   : "swept rectangular plate with conforming bore";
+        flat = !plate.tube() && options.order == 2;
         return swept;
       }
     }
@@ -4369,6 +4380,7 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
   }
   if (options.local_refine.active())
     report_progress("mesh_interface_band_extract", nodal.elements.size());
+  if (!flat && options.order == 2) flat = flat_without_inner_corners(loaded, h);
   if (!ringed) refine_inner_corners(loaded, options, h, resolved, nodal, out.note);
   // Right-handed before anything reads the sign: the quadratic promotion
   // refuses a left-handed cell, and the fill emits a few on sharp edges.
@@ -4716,13 +4728,14 @@ bool build_mesh(const LoadedModel &loaded, const MeshOptions &options, double h,
   // Element sizes read off corner nodes only, so the mid-edge fallback above
   // cannot move this number.
   out.thin_wall_ratio = thin_wall_ratio(loaded.model, out, h, out.min_wall_mm);
-  if (ringed)
+  if (ringed || flat)
     out.min_wall_mm = 0.0;  // that row bends as the wall does, so nothing is underresolved
   else if (out.thin_wall_ratio > 0.0 && out.thin_wall_ratio < 1.0)
     append_note(out.note,
                 "thinnest wall spans under one element (thin_wall_ratio " +
                     std::to_string(out.thin_wall_ratio) +
-                    "): a single element across a wall cannot bend");
+                    (options.order == 2 ? "): the wall bends almost as it should, but stress at its corners and holes reads too low"
+                                        : "): a single linear element across a wall cannot bend"));
   if (!detail::fill_quality(out)) {
     out.ok = false; // fill_quality set the diagnostic
     return false;

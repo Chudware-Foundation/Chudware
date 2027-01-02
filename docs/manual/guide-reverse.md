@@ -26,9 +26,10 @@ the heuristics NEVER hide evidence: unclaimed source faces are saved in a comple
 THE ONE-CALL PATH
   reverse_engineer(source) — source is a file path (STEP/IGES/BREP/STL/OBJ/…) or the doc_id of
   an already-imported part. It imports (meshes are sewn to a solid; an open mesh over 50,000
-  triangles only becomes a mesh reference, which has no body to recognize), recognizes, rebuilds the
-  recognized features into a NEW part, and verifies EVERY batch with a boolean compare against
-  the source. The new part is made current; the imported source doc stays open as the reference.
+  triangles, or one too large for the free memory, only becomes a mesh reference, which has no
+  body to recognize), recognizes, rebuilds the recognized features into a NEW part, and verifies
+  EVERY batch with a boolean compare against the source. The new part is made current; the
+  imported source doc stays open as the reference.
 
   What the recognizer can claim deterministically:
   * split cylinders — a native SolidWorks/Parasolid (or seam-split STEP) cylinder arrives as

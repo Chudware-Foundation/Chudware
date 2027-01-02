@@ -68,6 +68,7 @@ build with: a bare side word ("bottom", "+z") or a full query ({"of":"face","sid
 run_fea_static(fixtures, loads, material) — linear static stress.
   min_fos goes by stress alone. summary.buckling_load_factor says at how many times the load a perfect part buckles
   (null: far off), in run_fea_contact too. With the warning near_buckling judge the part by run_fea_buckling.
+  With held_by_friction only friction keeps it straight: judge it by buckling_load_factor_without_friction or hold it against sliding.
   With the warning large_movement the part leaves the linear theory: summary.max_disp_large_movement_mm is how far it
   really moves, and reactions.supports[].stretch_force_n the pull on supports that the linear result lacks.
   fixtures : list of face queries that are held fixed (encastre). e.g. ["bottom"].
@@ -2683,8 +2684,9 @@ def cad_guide_text(topic: str = "") -> str:
             "approximate=True and is labeled approximate. For a PLY/STL/OBJ file use "
             "add_mesh_reference(doc_id, path, transform=...), where transform specifies "
             "mm_per_unit, rotation and translation_mm; omitted transform assumes mm and identity. "
-            "import_part or a GUI open of an open STL/OBJ/PLY over 50,000 triangles creates such a "
-            "reference (identity transform) instead of a body. "
+            "import_part or a GUI open of an open STL/OBJ/PLY over 50,000 triangles, or of any whose "
+            "body needs more memory than is free, creates such a "
+            "reference (identity transform) instead of a body; for a body, import a coarser mesh. "
             "list_mesh_references(doc_id) reports ids and bounds; "
             "update_mesh_reference(doc_id, id, visible=False) hides it, and visible=True shows it. "
             "Update placement, opacity, color or name as needed; remove_mesh_reference deletes it. "

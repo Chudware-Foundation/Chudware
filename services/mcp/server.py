@@ -393,7 +393,8 @@ _LITE_INSTRUCTIONS = (
     "render_study_setup, and read setup_check.warnings in the reply: the guide says which "
     "fixture and load stand for a bolted, welded, bearing or press-fit mount.\n"
     "SCAN REFERENCES: cad_guide('scan_reference') covers embedded non-solid scans, "
-    "placement, visibility and sampled deviation against the editable part.\n"
+    "placement, visibility and sampled deviation against the editable part. import_part also "
+    "makes one of a mesh too large for a body.\n"
     + CONVENTIONS
     + (
     "PARALLEL WORK: agents can work asynchronously on the same or different documents. "
@@ -530,7 +531,8 @@ _FULL_INSTRUCTIONS = (
         "summary.inner_corner or summary.contact_edges too. Under a tight bolt it is real and the "
         "pressure under the head judges it: decide by summary.bolt_squeeze.elsewhere.\n"
         "SCAN REFERENCES: cad_guide('scan_reference') covers embedded non-solid scans, "
-        "placement, visibility and sampled deviation against the editable part.\n"
+        "placement, visibility and sampled deviation against the editable part. import_part also "
+        "makes one of a mesh too large for a body.\n"
         "MODEL INTENT: edit original features, define critical dimensions and relations, "
         "and place structure before dress-ups; prefer meaningful features over minimizing "
         "count. check_model_history(doc_id) reports native findings; simplify_part(doc_id, "

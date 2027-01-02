@@ -48,6 +48,18 @@ inline std::vector<BufferWrite> bufferWrites(const std::vector<BufferSlice>& hel
     return writes;
 }
 
+// Whether both lists name the same bytes. Empty slices do not count.
+inline bool sameSlices(const std::vector<BufferSlice>& a, const std::vector<BufferSlice>& b) {
+    size_t i = 0, j = 0;
+    while (true) {
+        while (i < a.size() && !a[i].bytes) ++i;
+        while (j < b.size() && !b[j].bytes) ++j;
+        if (i == a.size() || j == b.size()) return i == a.size() && j == b.size();
+        if (!a[i].keyed() || a[i].key != b[j].key || a[i].bytes != b[j].bytes) return false;
+        ++i; ++j;
+    }
+}
+
 // A static buffer holding the slices of many bodies one after another. Drivers charge tens of
 // microseconds for each buffer they create or fill, so an assembly whose parts each owned their
 // buffers froze the window for as long as it took to upload them. After an edit only the slices
@@ -56,11 +68,24 @@ class BatchBuffer {
 public:
     unsigned int id = 0;  // 0 when the slices hold no bytes
     void upload(unsigned int target, const std::vector<BufferSlice>& slices);
+    // Whether it holds exactly these slices, which takes a content key for each of them.
+    bool holds(const std::vector<BufferSlice>& slices) const { return sameSlices(held_, slices); }
     void release();
 
 private:
     std::vector<BufferSlice> held_;
     size_t capacity_ = 0;
+};
+
+// The plain bodies of a model on the card. The 3D view fills it; picking and the highlights draw
+// from it too (IdPass::setDoc), and the last of them to let go frees it.
+struct ModelBuffers {
+    enum Array : uint64_t { kPositions, kNormals, kIndices, kEdgeLines };  // tell their keys apart
+    BatchBuffer positions, normals, indices, edgeLines;
+    ModelBuffers() = default;
+    ModelBuffers(const ModelBuffers&) = delete;
+    ModelBuffers& operator=(const ModelBuffers&) = delete;
+    ~ModelBuffers();
 };
 
 }  // namespace render

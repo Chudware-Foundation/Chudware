@@ -35,6 +35,19 @@ int main() {
     CHECK(mesh.positions[9] == 5.0f && mesh.normals.size() == mesh.positions.size());
     CHECK(std::fabs(mesh.normals[9] - 1.0f) < 1e-6f);
 
+    // Reading in pages leaves spare room, which a finished mesh does not keep.
+    Mesh paged;
+    offset = 0;
+    for (size_t i = 0; i < 5; ++i) {
+        json page = first;
+        page["offset_tris"] = i;
+        page["total_tris"] = 5;
+        page["next_offset_tris"] = i < 4 ? json(i + 1) : json(nullptr);
+        render::appendMeshReferencePage(paged, page, offset, 5);
+    }
+    CHECK(paged.positions.size() == 45 && paged.positions.capacity() == 45);
+    CHECK(paged.normals.capacity() == 45 && paged.indices.capacity() == 15);
+
     auto rejects = [&](json page) {
         Mesh result;
         size_t start = 0;

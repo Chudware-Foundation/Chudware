@@ -8,6 +8,7 @@
 #include "sim/tet10_jacobian.h"
 #include "sim/fea_eigen.h"
 #include "sim/fea_element.h"
+#include "sim/large_movement.h"
 #include "sim/block_modes.h"
 #include "sim/mass_matrix.h"
 #include "sim/mesh_matrix.h"
@@ -1405,8 +1406,21 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             res.held_load = rows * rest;
             for (int h = 0; h < n_held; ++h) res.held_load(h) -= load->nodal_forces[static_cast<std::size_t>(res.held_dofs[static_cast<std::size_t>(h)])];
         }
+        // A sheet that the load stretches is stiffer than the linear movement says, also where it moves further than that because heat presses
+        // on it. Not for a part that turns.
+        std::vector<double> stretched;
+        if (!turns) {
+            const auto large = large_movement(points, tets, reduced, n_free, load->nodal_forces, [&](int e) { return constants_of(e).C; }, res.load_displacement,
+                                              [&](const Eigen::VectorXd& r) { return Eigen::VectorXd(steady_solve(r)); }, threads, load->held_heat_mpa);
+            if (cancelled()) return cancel_result();
+            if (large && !large->more_mm.empty()) {
+                stretched = res.load_displacement;
+                for (std::size_t d = 0; d < stretched.size(); ++d) stretched[d] += large->more_mm[d];
+                res.stretched_share = large->share;
+            }
+        }
         std::vector<Eigen::Triplet<double>>& added = trips;
-        mesh.same_axis(by_load);
+        stretched.empty() ? mesh.same_axis(by_load) : mesh.every_axis(by_load);
         const auto add = [&](int a, int i, int b, int j, double value) { entry(added, held_k, 3 * a + i, 3 * b + j, value); };
         for (int e = 0; e < n_tets; ++e) {
             if ((e & 255) == 0 && cancelled()) return cancel_result();
@@ -1417,8 +1431,21 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                 at[j] = node_pt(nodes[j]);
                 moved.segment<3>(3 * j) = Eigen::Map<const Eigen::Vector3d>(&res.load_displacement[3 * static_cast<std::size_t>(nodes[j])]);
             }
-            Eigen::Matrix<double, 10, 10> G;
             const double* heat = load->held_heat_mpa.empty() ? nullptr : &load->held_heat_mpa[4 * static_cast<std::size_t>(e)];
+            if (!stretched.empty()) {
+                for (int j = 0; j < 10; ++j) moved.segment<3>(3 * j) = Eigen::Map<const Eigen::Vector3d>(&stretched[3 * static_cast<std::size_t>(nodes[j])]);
+                Eigen::Matrix<double, 30, 30> more;
+                if (!stiffness_when_moved(at, constants_of(e).C, moved, heat, more)) {
+                    res.error = "fea_modal: the stress under the load is not finite in element " + std::to_string(e);
+                    return res;
+                }
+                for (int a = 0; a < 30; ++a)
+                    if (reduced[3 * nodes[a / 3] + a % 3] < 0)
+                        for (int b = 0; b < 30; ++b) add(nodes[a / 3], a % 3, nodes[b / 3], b % 3, more(a, b));
+                mesh.add_every_axis(by_load, nodes, more);
+                continue;
+            }
+            Eigen::Matrix<double, 10, 10> G;
             if (!stress_stiffness(10, at.data(), constants_of(e).C, moved, heat, G)) {
                 res.error = "fea_modal: the stress under the load is not finite in element " + std::to_string(e);
                 return res;

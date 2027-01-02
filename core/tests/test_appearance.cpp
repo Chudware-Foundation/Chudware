@@ -1122,10 +1122,14 @@ TEST_CASE("a document is hashed and measured as the text it is saved as, without
     for (const char* text : {R"({})", R"({"id": "a"})", R"({"id": "a", "z": {}})", R"({"a": []})",
                              R"({"a": {"id": [1, {"b": null}, []]}, "id": "x", "q\"\n": "\u00e9\u65e5"})",
                              R"({"a": 0.1, "b": [1e300, -0.0, 12345678901234567890], "i": {}, "id": {"id": 1}})",
-                             R"([1, {"id": 2}])", R"("id")", R"(null)"}) {
+                             R"([1, {"id": 2}])", R"("id")", R"(null)",
+                             R"({"features": [], "id": 1})", R"({"features": [{}, 1, {"id": "f1", "params": {}}]})",
+                             R"({"features": [{"id": "f1", "params": {"embedded_brep": "QUJD+/==", "r": {"a": [1]}}},
+                                 {"embedded_brep": "QQ==", "params": {"embedded_brep": "a\"\n\u00e9"}}], "id": "d"})"}) {
         const json doc = json::parse(text);
         CAPTURE(text);
         CHECK(stepplus_doc_hash(doc) == hash(doc));
+        CHECK(editable_document_json(doc) == doc.dump(2));
     }
 
     // A document above the limit of an entry is refused as the archive writer refuses it, but

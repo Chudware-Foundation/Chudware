@@ -6,6 +6,7 @@
 #include "doc/byte_budget.h"
 #include "doc/document.h"
 #include "doc/formats.h"
+#include "doc/geometry_text.h"
 #include "doc/past_meshes.h"
 #include "doc/picks.h"
 #include "doc/selectors.h"
@@ -544,7 +545,8 @@ std::size_t history_position(const json& doc, const std::string& fid);
 const CompileResult& sketch_session_compiled(Session& s, const std::string& sketch_fid);
 const CompileResult& displayed_compiled(Session& s);
 json warm_and_respond(Session& s, CompileResult r, const json& id_map, bool with_tess,
-                      bool restoring_cache = false, bool with_exact = true);
+                      bool restoring_cache = false, bool with_exact = true,
+                      bool with_tree = true);
 std::string retain_recent_publications(const std::string& doc_id, long revision,
                                        std::string uri);
 std::string publish_doc_aicm(const std::string& doc_id, long revision,
@@ -558,9 +560,13 @@ bool checked_valid(const CompileResult& r, const TopoDS_Shape& shape);
 const json& exact_geometry_stats(const CompileResult& r,
                                  std::initializer_list<const CompileResult*> earlier = {});
 json ops_response(Session& s, const CompileResult& r, const json& id_map, bool with_tess,
-                  const CompileResult* display_result = nullptr, bool with_exact = true);
+                  const CompileResult* display_result = nullptr, bool with_exact = true,
+                  bool with_tree = true);
+// The document as the caller of this thread's request wants it in the reply (doc_reply_geometry_text).
+json reply_tree(const json& doc);
 void push_undo_document(Session& s, const json& pre_edit_doc);
 void push_undo(Session& s);
+const JsonSnapshot* newest_snapshot(const Session& s);
 std::string config_active_name(const json& doc);
 json rollback_suffix(const json& doc);
 std::string rollback_save_warning(const json& rollback);
@@ -568,7 +574,8 @@ void report_auto_rollback(json& response, json auto_rollback);
 json apply_ops_locked(Session& s, long base_revision, const json& input_ops, bool coalesce,
                       bool with_tess = true, bool reject_unknown = false,
                       std::uint64_t sketch_session = 0, bool with_exact = true,
-                      const std::string& preview_through = std::string());
+                      const std::string& preview_through = std::string(), bool with_tree = true,
+                      json* spent_ops = nullptr);
 Session& new_part_session_locked(const std::string& name);
 bool is_mesh_ref_member(const std::string& name);
 void prune_mesh_ref_payloads(Session& s);

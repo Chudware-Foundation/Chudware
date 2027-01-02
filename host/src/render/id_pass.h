@@ -2,13 +2,14 @@
 // Hover reads use a fenced PBO ring; clicks and tool reads remain synchronous. An RGBA8-encoded
 // fallback (env CHUDWARE_IDBUF=rgba8) covers contexts without integer color attachments.
 //
-// The pass owns its own GPU buffers built from the DocMesh (independent of Renderer's STL Subs)
+// The pass draws from the Renderer's buffers when they hold the same DocMesh, else from its own,
 // and renders with the Renderer's published CameraXform so the id buffer aligns pixel-for-pixel
 // with the shaded viewport. GL-owning: build()/destroy() need a current context.
 #pragma once
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <set>
 #include <vector>
 
@@ -122,15 +123,20 @@ public:
 
     // (Re)build GPU buffers from the document tessellation. Safe to call repeatedly. Requires a
     // current GL context. Returns false (err set) on shader/FBO failure.
-    bool setDoc(const DocMesh& doc, std::string& err);
+    // `model`, when it holds exactly this document (Renderer::modelBuffers), is drawn from instead
+    // of uploading the geometry again.
+    bool setDoc(const DocMesh& doc, std::string& err, std::shared_ptr<ModelBuffers> model = nullptr);
+    // Let go of the model's buffers so that the 3D view can fill them again. setDoc() must follow.
+    void releaseModel() { model_.reset(); }
 
     // Where setDoc() put each body of the document (same order as DocMesh::bodies) in the buffers
     // below: its vertices, its edge line list and its triangle indices. The highlights draw from
     // them too (Overlays::setDoc). Valid until the next setDoc().
     struct BodyRange { size_t firstVertex = 0, firstLineVertex = 0, firstIndex = 0; };
     const std::vector<BodyRange>& bodyRanges() const { return bodyRanges_; }
-    unsigned int positionBuffer() const { return vboPos_.id; }
-    unsigned int indexBuffer() const { return ebo_.id; }
+    unsigned int positionBuffer() const { return model_ ? model_->positions.id : vboPos_.id; }
+    unsigned int lineBuffer() const { return model_ ? model_->edgeLines.id : vboPos_.id; }
+    unsigned int indexBuffer() const { return model_ ? model_->indices.id : ebo_.id; }
 
     // Render at cam.vpWidth x cam.vpHeight (final viewport pixels). Full-topology and face-only
     // targets have independent caches, so a face-only click cannot invalidate ordinary hover.
@@ -230,18 +236,19 @@ private:
     int guardThinLoc_ = -1, guardIdLoc_ = -1, guardDepthLoc_ = -1, passThroughLoc_ = -1;
 
     // One batched draw covering all of a body's faces (indexed tris), edges (line list), or verts
-    // (points). A hidden body is skipped wholesale. All bodies share the buffers below; edges and
-    // vertices also share one vertex array, faces need their own because their indices are
-    // relative to the body's first vertex.
+    // (points). A hidden body is skipped wholesale. All bodies share the buffers below, and a vertex
+    // array for their edges and one for their vertices; faces need their own because their indices
+    // are relative to the body's first vertex.
     struct BodyDraw {
         unsigned int vao = 0;  // faces only
-        size_t first = 0;      // first index (faces) or vertex (edges/verts)
+        size_t first = 0;      // first index (faces) or edge point or vertex
         int count = 0;         // index count (faces) or vertex count (edges/verts)
         uint32_t body_id = 0;  // for the hidden-body skip
     };
     BatchBuffer vboPos_, vboId_, ebo_;  // positions, encoded id per vertex, indices
+    std::shared_ptr<ModelBuffers> model_;  // when set, vboPos_ holds only the vertices; no ebo_
     std::vector<BodyRange> bodyRanges_;
-    unsigned int thinVao_ = 0;
+    unsigned int lineVao_ = 0, pointVao_ = 0;
     std::vector<BodyDraw> faceDraws_;  // one per body (all face ranges batched, id per vertex)
     std::vector<BodyDraw> edgeDraws_;  // one per body (all edge polylines batched as a line list)
     std::vector<BodyDraw> vertDraws_;  // one per body (all B-rep verts batched as points)

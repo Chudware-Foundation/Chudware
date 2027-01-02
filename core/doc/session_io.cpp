@@ -1132,15 +1132,16 @@ json import_ops(const std::string& name, json params) {
 
 // A tool needs the identities of the features, not the embedded B-rep or the face maps. Trimmed
 // before the reply is written as text; the live document stays complete.
-void name_features_only(json& reply) {
+void name_features_only(const json& doc, json& reply) {
     json features = json::array();
-    for (const auto& feature : reply["tree"]["features"]) {
+    static const json none = json::array();
+    const auto authored = doc.find("features");
+    for (const auto& feature : authored != doc.end() ? *authored : none) {
         json summary = json::object();
         for (const char* key : {"id", "name", "type"})
             if (feature.contains(key)) summary[key] = feature.at(key);
         features.push_back(std::move(summary));
     }
-    reply.erase("tree");
     reply["features"] = std::move(features);
     reply["owner_map_features"] = reply["owner_map"].size();
     reply.erase("owner_map");
@@ -1214,11 +1215,12 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
                        {"embedded_bodies", n}};
         params["embedded_brep"] = std::move(blob);
         apply_body_select(params);
-        json resp = apply_ops_locked(s, -1, import_ops(fname, std::move(params)),
-                                     /*coalesce=*/false, /*with_tess=*/true,
-                                     /*reject_unknown=*/false, /*sketch_session=*/0, with_exact);
+        json ops = import_ops(fname, std::move(params));
+        json resp = apply_ops_locked(s, -1, ops, /*coalesce=*/false, /*with_tess=*/true,
+                                     /*reject_unknown=*/false, /*sketch_session=*/0, with_exact,
+                                     /*preview_through=*/{}, !asked("compact_tree"), &ops);
         resp["doc_id"] = s.doc_id;
-        if (asked("compact_tree")) name_features_only(resp);
+        if (asked("compact_tree")) name_features_only(s.doc, resp);
         return resp;
     }
 
@@ -1313,7 +1315,7 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
     // provenance and a rebuild fallback. Fail-soft: if the read throws, we leave the
     // feature path-only (the compiler will then read the source as before).
     std::vector<std::string> import_warnings;
-    bool mesh_reference = false;
+    std::string mesh_reference;  // why the mesh opens as a reference; empty: as a body
     try {
         int source_units = 0;
         auto bodies = import_bodies(import_path_, f, &import_warnings, &source_units);
@@ -1344,7 +1346,14 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
         // open as a mesh reference instead of a body. Other failures leave it path-only.
         if (e.code == "mesh_too_large") {
             if (f != "stl" && f != "obj" && f != "ply") throw;
-            mesh_reference = true;
+            mesh_reference =
+                e.detail.value("reason", std::string()) == "memory"
+                    ? "a body from it " + e.detail.value("need", std::string()) +
+                          ". Model against it, or import a coarser mesh to get a body."
+                    : "the mesh is open or not a single closed shell, and meshes over " +
+                          std::to_string(kMaxSewnMeshTriangles) +
+                          " triangles are not sewn into a body. Model against it, or close and "
+                          "simplify it to import a body.";
         }
     } catch (...) {
         // leave path-only; compiler falls back to source_path
@@ -1356,17 +1365,14 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
         s = &new_part_session_locked(stem.empty() ? std::string("Imported") : stem);
         if (f == "step") s->display_quality = quality;
     }
-    if (mesh_reference) {
+    if (!mesh_reference.empty()) {
         FailedImportCleanup cleanup{s, into.empty()};
         json resp = mesh_ref_add_locked(*s, {{"path", path}, {"name", stem}});
         cleanup.armed = false;
         resp["import_fidelity"] = "mesh_reference";
         resp["warnings"] = json::array({
             "Opened as a mesh reference (" + std::to_string(resp.value("triangles", 0)) +
-            " triangles): the mesh is open or not a single closed shell, and meshes over " +
-            std::to_string(kMaxSewnMeshTriangles) +
-            " triangles are not sewn into a body. Model against it, or close and simplify it "
-            "to import a body."});
+            " triangles): " + mesh_reference});
         return resp;
     }
 
@@ -1374,11 +1380,14 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
     // same file don't all share one name (and trip the duplicate-name warning every time).
     const std::string fname = unique_feature_name(*s, stem.empty() ? std::string("Imported") : stem);
     const json body_names = params.value("embedded_body_names", json::array());
-    json resp = apply_ops_locked(*s, -1, import_ops(fname, std::move(params)), /*coalesce=*/false, /*with_tess=*/true,
-                                 /*reject_unknown=*/false, /*sketch_session=*/0, with_exact);
-    resp["doc_id"] = s->doc_id;
     const bool compact_step = f == "step" && asked("compact_step");
-    if (compact_step || asked("compact_tree")) name_features_only(resp);
+    const bool compact = compact_step || asked("compact_tree");
+    json ops = import_ops(fname, std::move(params));
+    json resp = apply_ops_locked(*s, -1, ops, /*coalesce=*/false, /*with_tess=*/true,
+                                 /*reject_unknown=*/false, /*sketch_session=*/0, with_exact,
+                                 /*preview_through=*/{}, !compact, &ops);
+    resp["doc_id"] = s->doc_id;
+    if (compact) name_features_only(s->doc, resp);
     if (f == "step") {
         if (compact_step) {
             resp["display_quality"] = ::geom::display_quality_name(s->display_quality);
@@ -1756,7 +1765,9 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                 // integration is 0.5-1 s on a large part and a GUI build never asks for it.
                 // A warm open that wants it computes it from the hydrated session.
                 json cached = ops_response(s, cr, json::object(), /*with_tess=*/true, nullptr,
-                                           /*with_exact=*/!cr.exact_stats.is_null());
+                                           /*with_exact=*/!cr.exact_stats.is_null(),
+                                           /*with_tree=*/false);
+                cached["tree"] = without_geometry_text(s.doc);  // document.json has the text
                 if (cached.contains("tess") && cached["tess"].is_object()) {
                     cached["tess"].erase("aicm_path");  // machine/temp-specific
                     cached["tess"].erase("mesh_error");
@@ -2829,7 +2840,7 @@ static PartCacheOpen open_part_from_caches(Session& s,
             out.resp["mesh_error"] = "aicm_publication_failed";
         }
         out.resp["revision"] = s.revision;  // override the cached (save-time) revision
-        out.resp["tree"] = s.doc;
+        out.resp["tree"] = reply_tree(s.doc);
         out.resp["geometry_state"] = "current";
         out.resp["rebuild"]["ok"] = true;
         // Save-time work is not work performed by this warm open.
@@ -3730,7 +3741,7 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
                         resp["mesh_error"] = "aicm_publication_failed";
                     }
                     resp["revision"] = stored.revision;
-                    resp["tree"] = stored.doc;
+                    resp["tree"] = reply_tree(stored.doc);
                     cache_hit = true;
                     warm = true;
                     stored.cached_assembly_response = resp;
@@ -4078,7 +4089,7 @@ json doc_reload(const std::string& doc_id, long expected_revision, long expected
         response["doc_id"] = doc_id;
         response["revision"] = revision;
         response["metadata_revision"] = live.metadata_revision;
-        response["tree"] = live.doc;
+        response["tree"] = reply_tree(live.doc);
         response["name"] = live.doc.value("name", std::string());
         if (live.is_assembly() && !live.asm_result && response.value("cache_hit", false))
             live.cached_assembly_response = response;

@@ -995,7 +995,8 @@ Build build(const json& params, const std::map<std::string,double>& env) {
     auto mesh = read_mesh(native_policy::path_utf8(output), "stl");
     if (mesh.triangle_count() != count || mesh.vertex_count() > count * 3) fail("invalid rendered mesh");
     for (double coord : mesh.verts) if (!std::isfinite(coord)) fail("renderer produced non-finite mesh coordinates");
-    auto shape = mesh_to_shape(mesh); if (shape.IsNull()) fail("renderer produced no usable geometry");
+    MeshMemory memory;
+    auto shape = mesh_to_shape(mesh, kAnyMeshSize, &memory); if (shape.IsNull()) fail("renderer produced no usable geometry");
     return {shape, {{"geometry_fidelity","faceted"},{"history_recovered",false},{"renderer",cap["executable"]},{"renderer_version",cap["version"]},{"diagnostics",rendered.diagnostics},{"triangles",count},{"mm_per_source_unit",p.factor}}};
 }
 } // namespace chudware::doc::scad

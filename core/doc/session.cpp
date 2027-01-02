@@ -1288,12 +1288,12 @@ json doc_tree(const std::string& doc_id, const json& keys) {
     DocLock lk;
     Session& s = require_session(doc_id);
     const auto tree = [&]() -> json {
-        if (!keys.is_array()) return s.doc;
+        if (!keys.is_array()) return reply_tree(s.doc);
         json some = json::object();
         for (const json& key : keys)
             if (key.is_string())
                 if (const auto it = s.doc.find(key.get<std::string>()); it != s.doc.end()) some[it.key()] = *it;
-        return some;
+        return reply_tree(some);
     };
     if (s.is_assembly()) {
         AssemblySourceScope source_scope(assembly_sources_for_session(s));
@@ -1386,7 +1386,8 @@ json doc_activate(const std::string& doc_id, bool with_exact, bool with_tree) {
         return ops_response_assembly(s, json::object(), /*with_tess=*/true, nullptr, with_tree);
     }
     if (s.compiled && s.compiled_rev == s.revision)
-        return reply(ops_response(s, *s.compiled, json::object(), /*with_tess=*/true, nullptr, with_exact));
+        return reply(ops_response(s, *s.compiled, json::object(), /*with_tess=*/true, nullptr, with_exact,
+                                  with_tree));
     CompileCache* cache = inc_rebuild_enabled() ? s.compile_cache.get() : nullptr;
     try {
         refresh_sketch_external_refs(s.doc, cache, s.display_quality, &s.external_projection_cache);
@@ -1396,7 +1397,7 @@ json doc_activate(const std::string& doc_id, bool with_exact, bool with_tree) {
     } catch (...) { /* keep last-good ground points */ }
     CompileResult r = compile_session(s);
     return reply(warm_and_respond(s, std::move(r), json::object(), /*with_tess=*/true,
-                                  /*restoring_cache=*/false, with_exact));
+                                  /*restoring_cache=*/false, with_exact, with_tree));
 }
 
 // Total display triangles currently attached to `shapes`. BRepMesh writes its
@@ -1707,7 +1708,7 @@ static json mesh_ref_commit(Session& s, json refs) {
     s.dirty = true;
     if (warm) s.compiled_rev = s.revision;
     json response = warm ? ops_response(s, *s.compiled, json::object(), true)
-                         : json{{"revision", s.revision}, {"tree", s.doc}};
+                         : json{{"revision", s.revision}, {"tree", reply_tree(s.doc)}};
     response["doc_id"] = s.doc_id;
     response["ok"] = true;
     return response;
@@ -2200,8 +2201,9 @@ json doc_checkpoint(const std::string& doc_id) {
     DocLock lk;
     Session& s = require_session(doc_id);
     const std::string cid = new_checkpoint_id();
-    const auto* previous = s.checkpoints.empty() ? nullptr : &s.checkpoints.rbegin()->second;
-    s.checkpoints.emplace(cid, JsonSnapshot(s.doc.dump(), previous));
+    const auto* previous = s.checkpoints.empty() ? newest_snapshot(s)
+                                                  : &s.checkpoints.rbegin()->second;
+    s.checkpoints.emplace(cid, JsonSnapshot(document_json(s.doc), previous));
     // Cap retained PM-cancel snapshots. Checkpoint ids are zero-padded monotonic
     // hex, so the map's own key order IS mint order — erasing begin() drops the
     // oldest. Bounds the leak from the commit path, which never frees its snapshot.

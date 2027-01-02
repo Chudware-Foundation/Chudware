@@ -4,6 +4,8 @@
 // edit must not break: agent-authored keys survive GUI edits, the capability
 // matrix decides what may run, and a result is never shown as more than it
 // proves.
+#include "doc/geometry_text.h"
+
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -688,6 +690,63 @@ void testRetainedSourceIdentity() {
   CHECK(topo::geometryKey(changed) != key);
 }
 
+// Saved runs name the geometry of the whole document, and the app's replies leave the text of imports out.
+void testIdentityWithoutGeometryText() {
+  json whole = {{"id", "doc-cpp00000001"}, {"name", "Scan"}, {"schema", "aicad.part/1"},
+                {"features", json::array({{{"id", "f1"}, {"type", "import"}, {"name", "a\"\u00e9\n"},
+                                           {"params", {{"as_solid", true}, {"embedded_brep", "QUJD/+=="},
+                                                       {"scale", 0.1}}}},
+                                          {{"id", "f2"}, {"type", "import"}, {"embedded_brep", "REVG"}},
+                                          {{"id", "f3"}, {"type", "box"}, {"params", {{"width", 40.0}}}}})}};
+  // The key that the app has always saved: FNV-1a over each member's name and dump.
+  const auto saved = [](const json &tree) {
+    std::uint64_t h = 14695981039346656037ull;
+    for (auto it = tree.begin(); it != tree.end(); ++it) {
+      if (it.key() == "id" || it.key() == "name" || it.key() == "studies") continue;
+      for (const std::string &text : {it.key(), it.value().dump()}) {
+        for (unsigned char c : text) h = (h ^ c) * 1099511628211ull;
+        h *= 1099511628211ull;
+      }
+    }
+    char buf[17];
+    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(h));
+    return std::string(buf);
+  };
+  const json shown = chudware::doc::without_geometry_text(whole);
+  CHECK(shown.dump().find("embedded_brep") == std::string::npos);
+  CHECK(shown["omitted_geometry"]["features"] == json({{"f1", 8}, {"f2", 4}}));
+  CHECK(topo::geometryKey(whole) == saved(whole));
+  CHECK(topo::geometryKey(shown) == saved(whole));
+  json rest = shown;
+  rest.erase("omitted_geometry");
+  json stripped = whole;
+  stripped["features"][0]["params"].erase("embedded_brep");
+  stripped["features"][1].erase("embedded_brep");
+  CHECK(rest == stripped);
+  // Another mesh with the same settings is another model.
+  whole["features"][0]["params"]["embedded_brep"] = "QUJE/+==";
+  CHECK(topo::geometryKey(chudware::doc::without_geometry_text(whole)) != topo::geometryKey(shown));
+  CHECK(chudware::doc::without_geometry_text(whole) != shown);
+  // Text that is not base64 is hashed as it is written.
+  whole["features"][0]["params"]["embedded_brep"] = "\"\n\u00e9";
+  CHECK(topo::geometryKey(chudware::doc::without_geometry_text(whole)) == saved(whole));
+  // Files, hashes and undo steps are written from where the text is stored, byte for byte as dump() does.
+  whole["features"][1]["embedded_brep"] = "REVG";
+  whole["empty"] = {{"list", json::array()}, {"map", json::object()}, {"deep", {{"rows", {1, {2, "\\n"}}}}}};
+  for (const char *text : {"QUJD/+==", "\"\n\u00e9"}) {
+    whole["features"][0]["params"]["embedded_brep"] = text;
+    for (const int indent : {-1, 0, 2}) CHECK(chudware::doc::document_json(whole, indent) == whole.dump(indent));
+    std::string pieces;
+    chudware::doc::write_document_json(
+        whole, [&pieces](const char *from, std::size_t size) { pieces.append(from, size); }, 2, "id");
+    json without = whole;
+    without.erase("id");
+    CHECK(pieces == without.dump(2));
+  }
+  const json plain = {{"schema", "aicad.part/1"}, {"features", json::array({stripped["features"][2]})}};
+  CHECK(chudware::doc::without_geometry_text(plain) == plain);
+}
+
 // Run files are found after the project moves or opens on another OS (doc_ops.md §45).
 void testRunFilesOfAMovedProject() {
   namespace fs = std::filesystem;
@@ -736,6 +795,7 @@ int main() {
   testManufacturingIsMeasuredNotRequested();
   testRunComparison();
   testRetainedSourceIdentity();
+  testIdentityWithoutGeometryText();
   testRunFilesOfAMovedProject();
   std::puts("test_sim_topology: ok");
   return 0;

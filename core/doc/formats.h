@@ -152,13 +152,32 @@ MeshData read_mesh(const std::string& path, const std::string& fmt);
 std::vector<std::pair<std::string, MeshData>> read_mesh_raw(const std::string& path,
                                                             const std::string& fmt);
 
+constexpr std::size_t kAnyMeshSize = std::numeric_limits<std::size_t>::max();
+
+// The memory the bodies from one mesh file need until the document with them is saved, which is
+// when they take the most. Each face of such a body takes far more than its triangle did, so a
+// scan that is small as a file may not fit as a body.
+class MeshMemory {
+public:
+    void next_mesh() { earlier_ = needed_; }
+    // Counts the body about to be built from the current mesh. Throws OpError("mesh_too_large")
+    // with the reason "memory" when it and those before it need more than is free.
+    void admit(std::size_t triangles, std::size_t faces, std::size_t edges);
+
+private:
+    std::uint64_t earlier_ = 0, needed_ = 0, free_ = 0;  // free_: when the first body was counted
+    bool started_ = false;
+};
+
 // Build a TopoDS_Shape from a triangle soup. A welded, closed, consistently wound single-
 // shell mesh becomes a SOLID directly, one planar face per coplanar triangle set (curved
 // regions stay faceted); any other soup is sewn into a shell and promoted to a SOLID when
 // the shell is closed (the "as_solid" path). Empty mesh -> a null shape. A soup that needs
 // sewing and has more than `max_sewn_triangles` triangles throws OpError("mesh_too_large").
+// `memory`: also refuse a body that needs more memory than is free, before building it.
 TopoDS_Shape mesh_to_shape(const MeshData& mesh,
-                           std::size_t max_sewn_triangles = std::numeric_limits<std::size_t>::max());
+                           std::size_t max_sewn_triangles = kAnyMeshSize,
+                           MeshMemory* memory = nullptr);
 
 // Sewing limit for opened/imported mesh files (STL/OBJ/PLY/glTF). Sewing is super-linear
 // in triangle count (an open 100k-triangle grid sews in 25 s, a scan of that size far
