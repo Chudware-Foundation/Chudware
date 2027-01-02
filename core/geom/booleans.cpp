@@ -657,6 +657,10 @@ constexpr int kManyHoles = 64;
 constexpr int kManySimpleHoles = 16, kSimpleWire = 8;
 constexpr int kManyEdges = 512;
 
+// BRepCheck_Analyzer keeps its findings for every part of the shape until it is done, 13 KB for
+// each face of an imported mesh. Past this many faces it gets them in groups.
+constexpr int kManyFaces = 1024;
+
 bool has_many_holes(const TopoDS_Face& face) {
     const int wires = face.NbChildren();
     if (wires <= kManySimpleHoles || Handle(Geom_Plane)::DownCast(BRep_Tool::Surface(face)).IsNull())
@@ -855,8 +859,9 @@ bool surely_closed(const TopoDS_Shape& shell) {
 
 bool brep_valid(const TopoDS_Shape& s) {
     bool many = false;
+    int faces = 0;
     for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More() && !many; ex.Next())
-        many = has_many_holes(TopoDS::Face(ex.Current()));
+        many = ++faces > kManyFaces || has_many_holes(TopoDS::Face(ex.Current()));
     if (many) {
         BRep_Builder builder;
         TopoDS_Compound none;
