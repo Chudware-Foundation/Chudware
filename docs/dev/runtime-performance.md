@@ -925,22 +925,23 @@ on its way out of the daemon, and the gouge check sent the part's mesh to the MC
 - `describe_toolpaths` gets what it prints of the program (`include_gcode` false), not the program;
 - the app gets the moves as flat lists (`pack_moves`).
 
-Peak memory of the daemon and of the MCP server above where the call began, in MB, and seconds, for plates with 1,600
-holes, single runs on a busy computer. "Clearing" is pocket and adaptive clearing around the holes, 804,000 moves;
-"3D" is a raster and a roughing pass on the part's mesh, 522,000 moves:
+Peak memory of the daemon and of the calling process above where the call began, in MB, and seconds, for plates with
+1,600 holes, single runs on a busy computer. Each call began after the daemon had given back the free memory of the one
+before, which otherwise hides part of the next peak. "Clearing" is pocket and adaptive clearing around the holes, 804,000
+moves; "3D" is a raster and a roughing pass on the part's mesh, 522,000 moves:
 
 | | Clearing, before | now | 3D, before | now |
 | --- | ---: | ---: | ---: | ---: |
-| `cam_simulate` | 160 + 88, 2.2 s | 67 + 0, 0.6 s | 80 + 104, 2.1 s | 12 + 0, 0.6 s |
-| `cam_post` | 238 + 65, 0.8 s | 9 + 75, 0.6 s | 175 + 45, 0.6 s | 47 + 46, 0.4 s |
+| `cam_simulate` | 151 + 87, 1.6 s | 70 + 0, 0.6 s | 196 + 103, 1.6 s | 68 + 0, 0.5 s |
+| `cam_post` | 175 + 77, 0.9 s | 98 + 78, 0.6 s | 223 + 46, 0.5 s | 45 + 46, 0.3 s |
 | `describe_toolpaths` | 330 + 119, 3.2 s | 38 + 0, 0.7 s | 285 + 22, 1.7 s | 37 + 0, 0.5 s |
 | `cam_audit` | 293, 0.5 s | 29, 0.3 s | 329, 0.4 s | 13, 0.2 s |
-| `cam_generate` for the app | 469, 4.5 s | 246, 1.7 s | | |
+| `cam_generate` for the app | 650 + 495, 4.5 s | 128 + 143, 2.2 s | | |
 | `cam_save` | 5, 0.1 s | 3, 0.1 s | 141, 3.3 s | 66, 1.3 s |
 | ten edits of the job | | | 486, 1.4 s | 0, 0.02 s |
 
 Ten edits of the 3D job left the daemon at 662 MB and now leave it at 228. Every reply, program and simulation result
-is the same, byte for byte, for 1,120 random jobs (mills, 4 and 5 axes, lathes and cutters; 50,000 programs in all 22
+is the same, byte for byte, for 1,200 random jobs (mills, 4 and 5 axes, lathes and cutters; 54,000 programs in all 22
 dialects), and so is the job inside every saved file. The file around it is compressed at the default level instead of
 the highest, which took most of the 3.3 s: 220 files are 2% smaller together, and the worst one is 3% larger. What is
 left is the moves themselves and, while they are generated, the growth of their list.
