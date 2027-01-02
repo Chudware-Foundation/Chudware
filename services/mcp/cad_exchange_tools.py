@@ -650,7 +650,7 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
                 return _dumps({"ok": os.path.exists(written), "format": "draw+",
                                "native": True, "drawing_id": d, "doc_id": d,
                                "path": written, "exists": os.path.exists(written),
-                               **{k: r[k] for k in ("source_state",) if k in r}})
+                               **{k: r[k] for k in ("source_state", "warning") if k in r}})
             native_fmt = fmt == "step+"
             if fmt != "scad" and not allow_empty and not cb.call(
                     "asm_world_bodies", {"doc_id": d, "explode": False}).get("bodies") \

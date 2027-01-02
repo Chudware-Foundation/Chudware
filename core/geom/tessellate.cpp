@@ -8,7 +8,6 @@
 #include <cmath>
 #include <cstdlib>
 #include <iterator>
-#include <type_traits>
 #include <utility>
 #include <unordered_map>
 #include <vector>
@@ -18,13 +17,13 @@
 #include <Bnd_Box.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepLib_ToolTriangulatedShape.hxx>
+#include <BRepMesh_BoundaryParamsRangeSplitter.hxx>
 #include <BRepMesh_ConeRangeSplitter.hxx>
 #include <BRepMesh_Context.hxx>
+#include <BRepMesh_CustomBaseMeshAlgo.hxx>
 #include <BRepMesh_CustomDelaunayBaseMeshAlgo.hxx>
 #include <BRepMesh_CylinderRangeSplitter.hxx>
 #include <BRepMesh_DataStructureOfDelaun.hxx>
-#include <BRepMesh_DelabellaBaseMeshAlgo.hxx>
-#include <BRepMesh_DelabellaMeshAlgoFactory.hxx>
 #include <BRepMesh_DelaunayBaseMeshAlgo.hxx>
 #include <BRepMesh_DelaunayDeflectionControlMeshAlgo.hxx>
 #include <BRepMesh_DelaunayNodeInsertionMeshAlgo.hxx>
@@ -33,7 +32,9 @@
 #include <BRepMesh_FaceDiscret.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepMesh_MeshAlgoFactory.hxx>
+#include <BRepMesh_MeshTool.hxx>
 #include <BRepMesh_NURBSRangeSplitter.hxx>
+#include <BRepMesh_SphereRangeSplitter.hxx>
 #include <BRepMesh_TorusRangeSplitter.hxx>
 #include <BRepTools.hxx>
 #include <BRepTools_WireExplorer.hxx>
@@ -94,6 +95,7 @@
 #endif
 
 #include "../../extern/mapbox/earcut.hpp"
+#include "geom/delabella.h"
 #include "geom/sweep_triangulate.h"
 #include "util/thread_pool.h"
 
@@ -376,6 +378,8 @@ bool gather_planar_face(const TopoDS_Face& face,
     out.to_local = to_world.Inverted();
 
     TopTools_MapOfShape seen;
+    NCollection_DataMap<TopoDS_Shape, int, TopTools_ShapeMapHasher> at_vertex;
+    std::vector<std::pair<int, int>> shared;  // a node, and the one its vertex already had
     for (TopoDS_Iterator wi(face); wi.More(); wi.Next()) {
         if (wi.Value().ShapeType() != TopAbs_WIRE) return false;
         const TopAbs_Orientation wo = wi.Value().Orientation();
@@ -423,6 +427,7 @@ bool gather_planar_face(const TopoDS_Face& face,
             le.edge = edge;
             le.nodes.assign(m, 0);
             le.prm = en.prm;
+            const TopoDS_Vertex start = we.CurrentVertex();
             // Walk the edge in wire direction; its first node is the previous edge's last.
             for (std::size_t k = 0; k < m; ++k) {
                 const std::size_t src = reversed ? m - 1 - k : k;
@@ -430,7 +435,7 @@ bool gather_planar_face(const TopoDS_Face& face,
                 if (k == 0 && !loop.empty()) {
                     idx = loop.back();
                     const double tol =
-                        BRep_Tool::Tolerance(we.CurrentVertex()) + Precision::Confusion();
+                        BRep_Tool::Tolerance(start) + Precision::Confusion();
                     if (out.nodes[static_cast<std::size_t>(idx)].Distance(en.pts[src]) > 2.0 * tol)
                         return false;
                 } else {
@@ -439,6 +444,9 @@ bool gather_planar_face(const TopoDS_Face& face,
                     loop.push_back(idx);
                 }
                 le.nodes[src] = idx;
+                if (k > 0) continue;
+                if (const int* node = at_vertex.Seek(start)) shared.emplace_back(idx, *node);
+                else at_vertex.Bind(start, idx);
             }
             out.edges.push_back(std::move(le));
         }
@@ -455,6 +463,23 @@ bool gather_planar_face(const TopoDS_Face& face,
             for (int& idx : out.edges[k].nodes)
                 if (idx == last) idx = first;
         out.loops.push_back(std::move(loop));
+    }
+    if (!shared.empty()) {  // wires that touch have one node there, as in the kernel's meshes
+        std::vector<int> number(out.nodes.size(), 0);
+        for (const auto& [node, first] : shared) number[static_cast<std::size_t>(node)] = -1;
+        std::vector<gp_Pnt> kept;
+        for (std::size_t i = 0; i < number.size(); ++i) {
+            if (number[i] < 0) continue;
+            number[i] = static_cast<int>(kept.size());
+            kept.push_back(out.nodes[i]);
+        }
+        for (const auto& [node, first] : shared)
+            number[static_cast<std::size_t>(node)] = number[static_cast<std::size_t>(first)];
+        out.nodes = std::move(kept);
+        for (std::vector<int>& loop : out.loops)
+            for (int& idx : loop) idx = number[static_cast<std::size_t>(idx)];
+        for (PlanarFace::LoopEdge& le : out.edges)
+            for (int& idx : le.nodes) idx = number[static_cast<std::size_t>(idx)];
     }
     return !out.loops.empty();
 }
@@ -573,7 +598,6 @@ void even_out(std::vector<uint32_t>& corners, const std::vector<int>& ring_node,
 // Triangulate the gathered boundary, with well-shaped triangles if `even`. False (no triangulation) when the result does not
 // cover the face exactly with every node used: BRepMesh then meshes the face.
 bool triangulate_planar_face(PlanarFace& pf, const IMeshTools_Parameters& params, bool even) {
-    const std::size_t n = pf.nodes.size();
     const std::vector<gp_Pnt2d> uv = planar_uv(pf);
     // The wire enclosing the largest area is the outer boundary.
     std::vector<double> areas(pf.loops.size());
@@ -597,7 +621,9 @@ bool triangulate_planar_face(PlanarFace& pf, const IMeshTools_Parameters& params
     // earcut numbers the rings' points consecutively, outer ring first.
     std::vector<std::vector<std::array<double, 2>>> rings;
     std::vector<int> ring_node;
-    ring_node.reserve(n);
+    ring_node.reserve(uv.size());
+    std::vector<char> used(uv.size(), 0);
+    std::size_t touching = 0;  // holes meeting another wire at a node
     auto add_ring = [&](const std::vector<int>& loop) {
         std::vector<std::array<double, 2>> ring;
         ring.reserve(loop.size());
@@ -605,17 +631,20 @@ bool triangulate_planar_face(PlanarFace& pf, const IMeshTools_Parameters& params
             const gp_Pnt2d& p = uv[static_cast<std::size_t>(idx)];
             ring.push_back({p.X(), p.Y()});
             ring_node.push_back(idx);
+            if (used[static_cast<std::size_t>(idx)] && !rings.empty()) ++touching;
+            used[static_cast<std::size_t>(idx)] = 1;
         }
         rings.push_back(std::move(ring));
     };
     add_ring(pf.loops[outer]);
     for (std::size_t k = 0; k < pf.loops.size(); ++k)
         if (k != outer) add_ring(pf.loops[k]);
-    // A polygon with h holes has exactly n - 2 + 2h triangles over all of its n nodes.
-    const std::size_t n_tris = n - 2 + 2 * (pf.loops.size() - 1);
+    // A polygon with h holes has exactly n - 2 + 2h triangles over all of its n corners, and two
+    // fewer for every corner at which a hole touches.
+    const std::size_t n_tris = ring_node.size() - 2 + 2 * (pf.loops.size() - 1) - 2 * touching;
     // Ear clipping took seconds on a circuit board's thousand drill holes.
     constexpr std::size_t kManyLoops = 65;
-    if (pf.loops.size() >= kManyLoops) {
+    if (pf.loops.size() >= kManyLoops || touching > 0) {
         std::vector<uint32_t> swept = sweep_triangulate(rings);
         if (even) even_out(swept, ring_node, uv);
         if (swept.size() == 3 * n_tris &&
@@ -947,8 +976,115 @@ private:
     bool nodes_first_;
 };
 
-// OCCT's own factory, `Factory`, for every surface but the ones named here.
-template <class Factory, class Mesher>
+// Delabella is chosen only where long double is wider than double (see mesh_body). Elsewhere it
+// must not even be compiled: BRepMesh_CustomDelaunayBaseMeshAlgo calls BRepMesh_Delaun members
+// OCCT's DLL does not export.
+#if LDBL_MANT_DIG > DBL_MANT_DIG
+// OCCT's BRepMesh_DelabellaBaseMeshAlgo with a way out. Rounding can break Delabella's hull, for
+// one on the corner a hole leaves when it touches two sides of a block: its points are on one
+// circle. In OCCT the face then got no triangles, or the mesher never came back. Here the points
+// go to Watson instead.
+class DelabellaMeshAlgo : public BRepMesh_CustomBaseMeshAlgo {
+protected:
+    void generateMesh(const Message_ProgressRange& range) override {
+        if (find_triangles()) {
+            BRepMesh_CustomBaseMeshAlgo::generateMesh(range);
+            return;
+        }
+        // As in BRepMesh_DelaunayBaseMeshAlgo.
+        const Handle(BRepMesh_DataStructureOfDelaun)& mesh = this->getStructure();
+        const int count = mesh->NbNodes();
+        IMeshData::VectorOfInteger order(count, this->getAllocator());
+        for (int n = 1; n <= count; ++n) order.Append(n);
+        const std::pair<int, int> cells = this->getCellsCount(count);
+        BRepMesh_Delaun watson(mesh, order, cells.first, cells.second);
+        BRepMesh_MeshTool(mesh).EraseFreeLinks();
+        if (range.More()) this->postProcessMesh(watson, range);
+    }
+
+    void buildBaseTriangulation() override {
+        const Handle(BRepMesh_DataStructureOfDelaun)& mesh = this->getStructure();
+        for (const gp_XY& corner : corners_)
+            mesh->AddNode(BRepMesh_Vertex(corner.X(), corner.Y(), BRepMesh_Free));
+        for (const std::array<int, 3>& nodes : triangles_) {
+            int links[3];
+            Standard_Boolean forward[3];
+            for (int k = 0; k < 3; ++k) {
+                const int link =
+                    mesh->AddLink(BRepMesh_Edge(nodes[k], nodes[(k + 1) % 3], BRepMesh_Free));
+                links[k] = std::abs(link);
+                forward[k] = link > 0;
+            }
+            mesh->AddElement(BRepMesh_Triangle(links, forward, BRepMesh_Free));
+        }
+        triangles_ = {};
+    }
+
+private:
+    // The triangles of the nodes and of four corners around them.
+    bool find_triangles() {
+        const Handle(BRepMesh_DataStructureOfDelaun)& mesh = this->getStructure();
+        const int count = mesh->NbNodes();
+        std::vector<double> xy;
+        xy.reserve(2 * (static_cast<std::size_t>(count) + corners_.size()));
+        Bnd_B2d box;
+        for (int n = 1; n <= count; ++n) {
+            const gp_XY& at = mesh->GetNode(n).Coord();
+            xy.insert(xy.end(), {at.X(), at.Y()});
+            box.Add(gp_Pnt2d(at));
+        }
+        box.Enlarge(0.1 * (box.CornerMax() - box.CornerMin()).Modulus());
+        const gp_XY low = box.CornerMin(), high = box.CornerMax();
+        corners_ = {low, gp_XY(high.X(), low.Y()), high, gp_XY(low.X(), high.Y())};
+        for (const gp_XY& corner : corners_) xy.insert(xy.end(), {corner.X(), corner.Y()});
+        const double wide = high.X() - low.X(), tall = high.Y() - low.Y();
+        for (std::size_t k = 0; k < xy.size(); k += 2) {
+            xy[k] = (xy[k] - low.X()) / wide - 0.5;
+            xy[k + 1] = (xy[k + 1] - low.Y()) / tall - 0.5;
+        }
+        triangles_.clear();
+        return geom::delaunay_triangles(xy, [this](int a, int b, int c) {
+            triangles_.push_back({a + 1, c + 1, b + 1});
+        });
+    }
+
+    std::array<gp_XY, 4> corners_;
+    std::vector<std::array<int, 3>> triangles_;
+};
+
+// BRepMesh_DelabellaMeshAlgoFactory with the mesher above.
+class DelabellaMeshFactory : public IMeshTools_MeshAlgoFactory {
+public:
+    Handle(IMeshTools_MeshAlgo) GetAlgo(const GeomAbs_SurfaceType type,
+                                        const IMeshTools_Parameters& params) const override {
+        using Mesher = BRepMesh_CustomDelaunayBaseMeshAlgo<DelabellaMeshAlgo>;
+        switch (type) {
+            case GeomAbs_Plane:
+                if (!params.InternalVerticesMode) return new DelabellaMeshAlgo;
+                return new BRepMesh_DelaunayNodeInsertionMeshAlgo<BRepMesh_DefaultRangeSplitter, Mesher>;
+            case GeomAbs_Sphere:
+                return nodes_first(
+                    new BRepMesh_DelaunayNodeInsertionMeshAlgo<BRepMesh_SphereRangeSplitter, Mesher>);
+            case GeomAbs_SurfaceOfRevolution:
+                return nodes_first(
+                    new BRepMesh_DelaunayDeflectionControlMeshAlgo<BRepMesh_BoundaryParamsRangeSplitter, Mesher>);
+            default:
+                return nodes_first(
+                    new BRepMesh_DelaunayDeflectionControlMeshAlgo<BRepMesh_NURBSRangeSplitter, Mesher>);
+        }
+    }
+
+private:
+    template <class Algo>
+    static Handle(IMeshTools_MeshAlgo) nodes_first(Algo* made) {
+        made->SetPreProcessSurfaceNodes(Standard_True);
+        return made;
+    }
+};
+#endif
+
+// The mesh algorithms of `Factory` for every surface but the ones named here.
+template <class Factory, class Mesher, bool kDelabella>
 class DisplayMeshFactory : public Factory {
 public:
     Handle(IMeshTools_MeshAlgo) GetAlgo(const GeomAbs_SurfaceType type,
@@ -974,8 +1110,6 @@ public:
     }
 
 private:
-    static constexpr bool kDelabella = std::is_same_v<Factory, BRepMesh_DelabellaMeshAlgoFactory>;
-
     template <class Splitter>
     static Handle(IMeshTools_MeshAlgo) algo() {
         auto* made = new DirectionalMeshAlgo<Splitter, Mesher>;
@@ -1000,15 +1134,13 @@ protected:
 
 void run_mesher(const TopoDS_Shape& shape, const IMeshTools_Parameters& params) {
     Handle(IMeshTools_MeshAlgoFactory) factory;
-    // Delabella is chosen only where long double is wider (see below). Elsewhere it must not
-    // even be compiled: its template calls BRepMesh_Delaun members OCCT's DLL does not export.
 #if LDBL_MANT_DIG > DBL_MANT_DIG
     if (params.MeshAlgo == IMeshTools_MeshAlgoType_Delabella)
-        factory = new DisplayMeshFactory<BRepMesh_DelabellaMeshAlgoFactory,
-                                         BRepMesh_CustomDelaunayBaseMeshAlgo<BRepMesh_DelabellaBaseMeshAlgo>>;
+        factory = new DisplayMeshFactory<DelabellaMeshFactory,
+                                         BRepMesh_CustomDelaunayBaseMeshAlgo<DelabellaMeshAlgo>, true>;
     else
 #endif
-        factory = new DisplayMeshFactory<BRepMesh_MeshAlgoFactory, BRepMesh_DelaunayBaseMeshAlgo>;
+        factory = new DisplayMeshFactory<BRepMesh_MeshAlgoFactory, BRepMesh_DelaunayBaseMeshAlgo, false>;
     Handle(BRepMesh_Context) context = new BRepMesh_Context(params.MeshAlgo);
     context->SetEdgeDiscret(new EdgeDiscretOnOneThread);
     context->SetFaceDiscret(new BRepMesh_FaceDiscret(factory));
@@ -1493,8 +1625,8 @@ DisplayDeflections mesh_body(const TopoDS_Shape& shape, double lin_deflection, d
     // at 1M triangles the two take about the same time. Prismatic parts are unchanged.
     // Delabella's hull predicates are long double, and need it wider than double: where
     // long double is double (MSVC, so OCCT's Windows build) a near-degenerate face, such
-    // as the collapsed ledge of a fillet, corrupts its hull, and it loops or crashes.
-    // There Watson meshes the body.
+    // as the collapsed ledge of a fillet, breaks its hull. There Watson meshes the body.
+    // With the wider type that is rare, and Watson then meshes only that face.
     if constexpr (LDBL_MANT_DIG > DBL_MANT_DIG)
         params.MeshAlgo = IMeshTools_MeshAlgoType_Delabella;
     params.InParallel = !chudware::pool::in_forked_child() &&

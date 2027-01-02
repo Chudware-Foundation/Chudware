@@ -9,6 +9,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -57,7 +58,9 @@
 #include <gp_Vec.hxx>
 
 #include "geom/aicm.h"
+#include "geom/delabella.h"
 #include "geom/features.h"
+#include "geom/sweep_triangulate.h"
 #include "geom/curves.h"
 #include "geom/tessellate.h"
 #include "util/thread_pool.h"
@@ -336,6 +339,19 @@ TopoDS_Shape hole_ring(double pcd, int count, double dia) {
     return tools;
 }
 
+// A pocket whose sides touch eight of the holes around it.
+TopoDS_Shape plate_with_touching_pocket() {
+    BRep_Builder builder;
+    TopoDS_Compound tools;
+    builder.MakeCompound(tools);
+    for (int i = 0; i < 12; ++i)
+        for (int k = 0; k < 12; ++k)
+            builder.Add(tools, BRepPrimAPI_MakeCylinder(
+                gp_Ax2(gp_Pnt(12.0 + 16.0 * i, 12.0 + 16.0 * k, -5.0), gp::DZ()), 4.0, 30.0).Shape());
+    const TopoDS_Shape plate = BRepAlgoAPI_Cut(geom::make_box(200.0, 200.0, 20.0), tools).Shape();
+    return BRepAlgoAPI_Cut(plate, BRepPrimAPI_MakeBox(gp_Pnt(80.0, 80.0, 10.0), 40.0, 40.0, 20.0).Shape()).Shape();
+}
+
 }  // namespace
 
 // A plate face bounded by a few thousand nodes takes the planar fast path. It must be
@@ -413,11 +429,79 @@ TEST_CASE("a perforated plate meshes like BRepMesh, and an edit re-meshes only w
     CHECK(ld.doc.bodies[0].faces.size() == 6 + 64 + 26);
 }
 
+// The kernel took seconds for such a face, and the sweep refused it.
+TEST_CASE("a plate whose pocket touches holes meshes like BRepMesh") {
+    const TopoDS_Shape plate = plate_with_touching_pocket();
+    const geom::DisplayDeflections d = geom::display_deflections(geom::DisplayQuality::Fine, plate);
+    TopoDS_Shape reference = BRepBuilderAPI_Copy(plate, Standard_True, Standard_False).Shape();
+    geom::mesh_body(plate, d.lin, d.ang);
+    IMeshTools_Parameters params;
+    params.Deflection = d.lin;
+    params.Angle = d.ang;
+    BRepMesh_IncrementalMesh mesher(reference, params);
+
+    const MeshCounts got = mesh_counts(plate), want = mesh_counts(reference);
+    CHECK(got.unmeshed == 0);
+    CHECK(got.nodes == want.nodes);
+    CHECK(got.tris == want.tris);
+    int broken = 0;
+    CHECK(shared_edge_gap(plate, broken) < 1e-9);
+    CHECK(broken == 0);
+    int large = 0;
+    TopExp_Explorer kernel(reference, TopAbs_FACE);
+    for (TopExp_Explorer ex(plate, TopAbs_FACE); ex.More(); ex.Next(), kernel.Next()) {
+        if (ex.Current().NbChildren() < 100) continue;
+        ++large;
+        CHECK(mesh_counts(ex.Current()).area ==
+              doctest::Approx(mesh_counts(kernel.Current()).area).epsilon(1e-9));
+        TopLoc_Location loc;
+        CHECK(BRep_Tool::Triangulation(TopoDS::Face(ex.Current()), loc)->HasNormals());  // not the kernel's
+    }
+    CHECK(large == 2);
+}
+
+TEST_CASE("the sweep follows rings that meet at corners and survives those that touch elsewhere") {
+    using Ring = std::vector<std::array<double, 2>>;
+    const auto covered = [](const std::vector<Ring>& rings, std::size_t& count) {
+        Ring at;
+        for (const Ring& ring : rings) at.insert(at.end(), ring.begin(), ring.end());
+        const std::vector<uint32_t> tris = geom::sweep_triangulate(rings);
+        count = tris.size() / 3;
+        double area = 0.0;
+        for (std::size_t i = 0; i < tris.size(); i += 3) {
+            const auto &a = at[tris[i]], &b = at[tris[i + 1]], &c = at[tris[i + 2]];
+            const double twice = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+            CHECK(twice > 0.0);
+            area += 0.5 * twice;
+        }
+        return area;
+    };
+    const auto diamond = [](double x, double y) { return Ring{{x - 2, y}, {x, y - 2}, {x + 2, y}, {x, y + 2}}; };
+    const Ring outline{{-10, -10}, {10, -10}, {10, 10}, {-10, 10}};
+    std::size_t count = 0;
+    // Four diamonds in a closed ring, with a piece of the plate left standing inside it.
+    CHECK(covered({outline, diamond(2, 2), diamond(-2, 2), diamond(-2, -2), diamond(2, -2)}, count) ==
+          doctest::Approx(400.0 - 4 * 8.0));
+    CHECK(count == 20 - 2 + 2 * 4 - 2 * 4);
+    // A pocket with a corner at each hole that touches it.
+    const Ring pocket{{-4, -4}, {0, -4}, {4, -4}, {4, 0}, {4, 4}, {0, 4}, {-4, 4}, {-4, 0}};
+    CHECK(covered({outline, pocket, diamond(6, 0), diamond(0, 6), diamond(-6, 0), diamond(0, -6)}, count) ==
+          doctest::Approx(400.0 - 64.0 - 4 * 8.0));
+    CHECK(count == 28 - 2 + 2 * 5 - 2 * 4);
+    // Without them it may give up. It read freed memory.
+    const Ring bare{{-4, -4}, {4, -4}, {4, 4}, {-4, 4}};
+    const double area = covered({outline, bare, diamond(6, 0), diamond(0, 6), diamond(-6, 0), diamond(0, -6)}, count);
+    CHECK((count == 0 || area == doctest::Approx(400.0 - 64.0 - 4 * 8.0)));
+}
+
 // Undo may return to a body whose large flat meshes were taken off: they have to come back to
 // the last bit, or the body would be displayed and saved differently than before.
 TEST_CASE("the mesh of a large flat face can be taken off and made again exactly") {
-    const TopoDS_Shape plate =
-        BRepAlgoAPI_Cut(geom::make_box(200.0, 200.0, 20.0), hole_ring(150.0, 60, 4.0)).Shape();
+    TopoDS_Shape plate;
+    SUBCASE("holes apart") {
+        plate = BRepAlgoAPI_Cut(geom::make_box(200.0, 200.0, 20.0), hole_ring(150.0, 60, 4.0)).Shape();
+    }
+    SUBCASE("holes that touch a pocket") { plate = plate_with_touching_pocket(); }
     const geom::DisplayDeflections d = geom::display_deflections(geom::DisplayQuality::Fine, plate);
     geom::mesh_body(plate, d.lin, d.ang);
 
@@ -460,7 +544,7 @@ TEST_CASE("the mesh of a large flat face can be taken off and made again exactly
         before.push_back(contents(faces.back()));
         if (auto mesh = geom::FlatMesh::describe(faces.back())) flat.push_back(*mesh);
     }
-    REQUIRE(flat.size() == 2);  // top and bottom
+    REQUIRE(flat.size() >= 2);  // top and bottom, and the floor of the pocket
     for (const bool triangles : {true, false, true}) {
         for (geom::FlatMesh& mesh : flat) {
             CHECK(mesh.on());
@@ -471,8 +555,10 @@ TEST_CASE("the mesh of a large flat face can be taken off and made again exactly
         }
         int off = 0;
         for (const TopoDS_Face& face : faces) off += contents(face).empty();
-        CHECK(off == 2);
-        geom::FlatMesh::put_back({&flat[0], &flat[1]});
+        CHECK(off == static_cast<int>(flat.size()));
+        std::vector<geom::FlatMesh*> all;
+        for (geom::FlatMesh& mesh : flat) all.push_back(&mesh);
+        geom::FlatMesh::put_back(all);
         for (std::size_t i = 0; i < faces.size(); ++i) CHECK(contents(faces[i]) == before[i]);
     }
 }
@@ -506,6 +592,67 @@ TEST_CASE("the walls of an extruded spline profile are meshed") {
     int broken = 0;
     CHECK(shared_edge_gap(prism, broken) < 1e-9);
     CHECK(broken == 0);
+}
+
+// A hole that touches the sides of a block leaves corners whose points are on one circle. On some
+// of them rounding breaks the hull Delabella finds the triangles with. OCCT's mesher then crashed,
+// which left the face without triangles, or it never came back.
+TEST_CASE("the corners beside a hole that touches the sides are meshed") {
+    for (const double at : {0.1, 1.3, 12.1, 50.1}) {
+        CAPTURE(at);
+        const gp_Pnt corner(at - 4, at - 4, -6);
+        const gp_Ax2 axis(gp_Pnt(at, at, -20), gp::DZ());
+        const TopoDS_Shape block = BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(corner, 8, 8, 12).Shape(),
+                                                   BRepPrimAPI_MakeCylinder(axis, 4, 40).Shape());
+        geom::mesh_body(block);
+
+        const MeshCounts got = mesh_counts(block);
+        CHECK(got.faces > 4);
+        CHECK(got.unmeshed == 0);
+        GProp_GProps exact;
+        BRepGProp::SurfaceProperties(block, exact);
+        CHECK(got.area == doctest::Approx(exact.Mass()).epsilon(1e-3));
+        int broken = 0;
+        CHECK(shared_edge_gap(block, broken) < 1e-9);
+        CHECK(broken == 0);
+    }
+}
+
+// Where the hull holds, the triangles cover the box; the near-circular ones may overlap, which
+// BRepMesh repairs when it puts the edges in.
+TEST_CASE("a broken hull is reported before any triangle") {
+    int refused = 0;
+    for (int seed = 0; seed < 3000; ++seed) {
+        // The corner beside a quarter circle, and the box the mesher puts around it.
+        const int steps = 4 + seed % 61;
+        const double radius = 1.0 + 0.0027 * seed, at = 0.1 * (seed % 97);
+        std::vector<double> xy{at, at};
+        for (int k = 0; k <= steps; ++k) {
+            const double turn = 0.5 * std::acos(-1.0) * k / steps;
+            xy.insert(xy.end(), {at + radius - radius * std::cos(turn),
+                                 at + radius - radius * std::sin(turn)});
+        }
+        const double low = at - 0.1 * radius, high = at + 1.1 * radius;
+        xy.insert(xy.end(), {low, low, high, low, high, high, low, high});
+        for (double& v : xy) v = (v - low) / (high - low) - 0.5;
+
+        double area = 0.0;
+        std::size_t count = 0;
+        const bool done = geom::delaunay_triangles(xy, [&](int a, int b, int c) {
+            const double ux = xy[2 * b] - xy[2 * a], uy = xy[2 * b + 1] - xy[2 * a + 1];
+            const double vx = xy[2 * c] - xy[2 * a], vy = xy[2 * c + 1] - xy[2 * a + 1];
+            area += 0.5 * (uy * vx - ux * vy);
+            ++count;
+        });
+        if (done) {
+            CHECK(area > 1.0 - 1e-9);
+        } else {
+            ++refused;
+            CHECK(count == 0);
+        }
+    }
+    CHECK(refused > 0);
+    CHECK(refused < 1000);  // 67 on Linux, 309 where long double is no wider than double
 }
 
 // A wing bends tightly around its nose and not at all along its span. Scaling both directions

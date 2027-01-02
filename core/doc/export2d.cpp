@@ -143,13 +143,15 @@ void declare_drawing_layers(DxfDocument& doc) {
 }
 
 // Emit one ink layer onto DXF layer `name` (linetype `layer_ltype`). Chain lines go to
-// CENTER when `chain_layer` is set, otherwise stay on `name` with a CENTER override.
-void ink_layer_to_dxf(const InkLayer& l, const std::string& name, const char* layer_ltype,
+// CENTER when `chain_layer` is set, otherwise stay on `name` with a CENTER override. The lines
+// move into `doc`: a large sheet has tens of megabytes of them.
+void ink_layer_to_dxf(InkLayer& l, const std::string& name, const char* layer_ltype,
                       const char* chain_layer, DxfDocument& doc) {
     auto ov = [&](const char* lt) { return std::string(lt) == layer_ltype ? "" : lt; };
-    auto add = [&](const std::vector<InkPolyline>& v, const std::string& layer, double width,
+    auto add = [&](std::vector<InkPolyline>& v, const std::string& layer, double width,
                    const std::string& lt) {
-        for (const auto& pl : v) doc.polylines.push_back({layer, pl, width, lt});
+        for (auto& pl : v) doc.polylines.push_back({layer, std::move(pl), width, lt});
+        v = {};
     };
     add(l.thin, name, 0.0, ov("CONTINUOUS"));
     add(l.thick, name, kInkThick, ov("CONTINUOUS"));
@@ -183,7 +185,7 @@ void ink_layer_to_dxf(const InkLayer& l, const std::string& name, const char* la
     }
 }
 
-void ink_to_dxf(const InkSheet& s, DxfDocument& doc) {
+void ink_to_dxf(InkSheet& s, DxfDocument& doc) {
     ink_layer_to_dxf(s.visible, "VISIBLE", "CONTINUOUS", "CENTER", doc);
     ink_layer_to_dxf(s.hidden, "HIDDEN", "DASHED", "CENTER", doc);
     ink_layer_to_dxf(s.annotations, "DIMENSIONS", "CONTINUOUS", "CENTER", doc);
@@ -193,15 +195,15 @@ void ink_to_dxf(const InkSheet& s, DxfDocument& doc) {
 }
 
 // Lay sheets left-to-right with a 20 mm gutter (DXF/DWG have no page concept) and write
-// them as `fmt` ("dxf" or "dwg").
+// them as `fmt` ("dxf" or "dwg"). Their lines are gone afterwards.
 std::string write_drawing_dxf(const std::string& path,
-                              const std::vector<const InkSheet*>& sheets,
+                              const std::vector<InkSheet*>& sheets,
                               const std::string& fmt) {
     DxfDocument doc;
     declare_drawing_layers(doc);
     double offset_x = 0.0, max_h = 0.0;
     bool fixed = true;
-    for (const InkSheet* sheet : sheets) {
+    for (InkSheet* sheet : sheets) {
         double w = sheet->page_w;
         if (!sheet->fixed_page || w <= 0.0) {
             fixed = false;
@@ -230,7 +232,7 @@ std::string write_drawing_dxf(const std::string& path,
 }
 
 // Write one sheet (or the stateless pooled views) as dxf / dwg / pdf / svg.
-std::string write_ink(const InkSheet& sheet, const std::string& path, const std::string& fmt) {
+std::string write_ink(InkSheet& sheet, const std::string& path, const std::string& fmt) {
     if (fmt == "dxf" || fmt == "dwg") return write_drawing_dxf(path, {&sheet}, fmt);
     if (fmt == "svg") return write_svg(path, sheet);
     return write_pdf(path, sheet);
@@ -559,15 +561,16 @@ json export_drawing_selected(const std::string& doc_id, const std::string& path,
         sheet_sizes.push_back(json::array({page.ink.page_w, page.ink.page_h}));
         pages.push_back(std::move(page));
     }
+    full = json();  // the lines of the sheets, several times as large as the ink
 
     std::string out_path;
     json out_paths = json::array();
     try {
-        std::vector<const InkSheet*> inks;
+        std::vector<InkSheet*> inks;
         inks.reserve(pages.size());
-        for (const SheetPage& page : pages) inks.push_back(&page.ink);
+        for (SheetPage& page : pages) inks.push_back(&page.ink);
         if (fmt == "pdf") {
-            out_path = write_pdf(path, inks);
+            out_path = write_pdf(path, {inks.begin(), inks.end()});
         } else if (fmt == "svg") {
             const auto requested = std::filesystem::u8path(path);
             for (std::size_t i = 0; i < pages.size(); ++i) {
