@@ -25,9 +25,9 @@ Eigen::Matrix3d as_matrix(const Strain& stress) {
     return m;
 }
 
-// The smallest a > 0 with a + c2 a^2 + c3 a^3 = 1.
-std::optional<double> balance(double c2, double c3) {
-    const auto rest = [&](double a) { return a * (1.0 + a * (c2 + a * c3)) - 1.0; };
+// The smallest a > 0 with (1 + c1) a + c2 a^2 + c3 a^3 = 1.
+std::optional<double> balance(double c1, double c2, double c3) {
+    const auto rest = [&](double a) { return a * (1.0 + c1 + a * (c2 + a * c3)) - 1.0; };
     double low = 0.0;
     for (double high = 0.01; high <= 2.0; low = high, high += 0.01) {
         if (rest(high) < 0.0) continue;
@@ -43,9 +43,26 @@ std::optional<double> balance(double c2, double c3) {
 }  // namespace
 
 std::optional<LargeMovement> large_movement(const std::vector<double>& points, const std::vector<int>& tets, const std::vector<int>& reduced, int n_free,
-                                            const std::vector<double>& forces, const std::function<Eigen::Matrix<double, 6, 6>(int)>& stiffness_of_element,
-                                            const std::vector<double>& moved, const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& solve,
-                                            int threads) {
+                                            const std::vector<double>& all_forces, const std::function<Eigen::Matrix<double, 6, 6>(int)>& stiffness_of_element,
+                                            const std::vector<double>& all_moved, const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& solve,
+                                            int threads, const std::vector<double>& held_heat) {
+    // Heat comes first. It moves the part by `warm` and leaves a stress, and the load then finds a part that this stress makes stiffer or softer.
+    const bool heated = !held_heat.empty();
+    std::vector<double> forces = all_forces, moved = all_moved, warm;
+    if (heated) {
+        std::vector<double> heat(all_moved.size(), 0.0);
+        if (!fea_add_held_heat(points, tets, 10, held_heat, heat)) return std::nullopt;
+        for (std::size_t d = 0; d < heat.size(); ++d) forces[d] -= heat[d];
+        Eigen::VectorXd right = Eigen::VectorXd::Zero(n_free);
+        for (std::size_t d = 0; d < reduced.size(); ++d)
+            if (reduced[d] >= 0) right[reduced[d]] = forces[d];
+        if (!(right.norm() > 0.0)) return std::nullopt;
+        const Eigen::VectorXd by_load = solve(right);
+        if (by_load.size() != n_free || !by_load.allFinite()) return std::nullopt;
+        warm.assign(moved.size(), 0.0);
+        for (std::size_t d = 0; d < reduced.size(); ++d)
+            if (reduced[d] >= 0) moved[d] = by_load[reduced[d]], warm[d] = all_moved[d] - moved[d];
+    }
     const int elements = static_cast<int>(tets.size() / 10);
     const auto element = [&](int e, const std::vector<double>& u) {
         Element out;
@@ -60,12 +77,12 @@ std::optional<LargeMovement> large_movement(const std::vector<double>& points, c
     // and by the stress of the load where the part has turned.
     struct Push {
         Eigen::Matrix<double, 30, 1> force = Eigen::Matrix<double, 30, 1>::Zero();
-        double stretch = 0.0, turned = 0.0;
+        double stretch = 0.0, turned = 0.0, by_heat = 0.0, warm_stretch = 0.0;
         bool good = true;
     };
     const auto push_of = [&](int e) {
         Push out;
-        const Element part = element(e, moved);
+        const Element part = element(e, moved), before = element(e, heated ? warm : moved);
         const Eigen::Matrix<double, 6, 6> C = stiffness_of_element(e);
         for (int g = 0; g < 4; ++g) {
             Eigen::Matrix<double, 6, 30> B;
@@ -75,21 +92,36 @@ std::optional<LargeMovement> large_movement(const std::vector<double>& points, c
                 break;
             }
             const auto gradient = [&](int i) { return Eigen::Vector3d(B(0, 3 * i), B(1, 3 * i + 1), B(2, 3 * i + 2)); };
-            Eigen::Matrix3d slope = Eigen::Matrix3d::Zero();  // of movement i along axis j
-            for (int i = 0; i < 10; ++i) slope += part.moved.segment<3>(3 * i) * gradient(i).transpose();
-            const Eigen::Matrix3d square = 0.5 * slope.transpose() * slope;
-            Strain eta;
-            eta << square(0, 0), square(1, 1), square(2, 2), 2 * square(0, 1), 2 * square(1, 2), 2 * square(0, 2);
+            const auto slope_of = [&](const Element& moving) {  // of movement i along axis j
+                Eigen::Matrix3d slope = Eigen::Matrix3d::Zero();
+                for (int i = 0; i < 10; ++i) slope += moving.moved.segment<3>(3 * i) * gradient(i).transpose();
+                return slope;
+            };
+            const auto stretch_of = [](const Eigen::Matrix3d& slope) {
+                const Eigen::Matrix3d square = 0.5 * slope.transpose() * slope;
+                Strain eta;
+                eta << square(0, 0), square(1, 1), square(2, 2), 2 * square(0, 1), 2 * square(1, 2), 2 * square(0, 2);
+                return eta;
+            };
+            const Eigen::Matrix3d slope = slope_of(part);
+            const Strain eta = stretch_of(slope);
             const Strain own = C * eta, load = C * (B * part.moved);
             out.stretch += 0.5 * weight * own.dot(eta);
             out.turned += 2.0 * weight * load.dot(eta);
+            if (heated) {
+                Strain locked = C * (B * before.moved);
+                locked.head<3>().array() -= fea_held_heat_at(&held_heat[4 * static_cast<std::size_t>(e)], 10, g);
+                const Strain bent = stretch_of(slope_of(before));
+                out.by_heat += 2.0 * weight * locked.dot(eta);
+                out.warm_stretch += 0.5 * weight * bent.dot(C * bent);
+            }
             out.force.noalias() += weight * (B.transpose() * own);
             const Eigen::Matrix3d along = slope * as_matrix(load);
             for (int i = 0; i < 10; ++i) out.force.segment<3>(3 * i) += weight * (along * gradient(i));
         }
         return out;
     };
-    double stretch = 0.0, turned = 0.0;
+    double stretch = 0.0, turned = 0.0, by_heat = 0.0, warm_stretch = 0.0;
     std::vector<double> push(moved.size(), 0.0);
     std::vector<Push> block(static_cast<std::size_t>(std::min(elements, 8192)));
     for (int first = 0; first < elements; first += static_cast<int>(block.size())) {
@@ -101,7 +133,7 @@ std::optional<LargeMovement> large_movement(const std::vector<double>& points, c
         for (int i = 0; i < count; ++i) {
             const Push& one = block[static_cast<std::size_t>(i)];
             if (!one.good) return std::nullopt;
-            stretch += one.stretch, turned += one.turned;
+            stretch += one.stretch, turned += one.turned, by_heat += one.by_heat, warm_stretch += one.warm_stretch;
             const int* nodes = &tets[10 * static_cast<std::size_t>(first + i)];
             for (int k = 0; k < 30; ++k) push[3 * static_cast<std::size_t>(nodes[k / 3]) + k % 3] += one.force(k);
         }
@@ -109,11 +141,12 @@ std::optional<LargeMovement> large_movement(const std::vector<double>& points, c
     double work = 0.0;
     for (std::size_t d = 0; d < reduced.size(); ++d)
         if (reduced[d] >= 0) work += forces[d] * moved[d];
-    if (!std::isfinite(stretch) || !std::isfinite(turned) || !(work > 0.0)) return std::nullopt;
-    const double c2 = 1.5 * turned / work;
+    if (!std::isfinite(stretch) || !std::isfinite(turned) || !std::isfinite(by_heat) || !(work > 0.0)) return std::nullopt;
+    if (4.0 * warm_stretch / work > 0.02) return std::nullopt;
+    const double c1 = by_heat / work, c2 = 1.5 * turned / work;
     LargeMovement out;
     // Relief only lowers the energy of the stretch.
-    if (4.0 * stretch / work < kTooLittle && std::fabs(c2) < kTooLittle) return out;
+    if (4.0 * stretch / work < kTooLittle && std::fabs(c2) < kTooLittle && std::fabs(c1) < kTooLittle) return out;
 
     Eigen::VectorXd right = Eigen::VectorXd::Zero(n_free);
     double along = 0.0;
@@ -128,16 +161,16 @@ std::optional<LargeMovement> large_movement(const std::vector<double>& points, c
             helped[d] = relief[reduced[d]] + along / work * moved[d];  // v does no work with the load
             relieved += helped[d] * push[d];
         }
-    const std::optional<double> a = balance(c2, 4.0 * (stretch + 0.5 * relieved) / work);
+    const std::optional<double> a = balance(c1, c2, 4.0 * (stretch + 0.5 * relieved) / work);
     if (!a) return std::nullopt;
 
     double before = 0.0, after = 0.0;
     out.more_mm.resize(moved.size());
     for (std::size_t d = 0; d < moved.size(); ++d) out.more_mm[d] = (*a - 1.0) * moved[d] + *a * *a * helped[d];
     for (std::size_t n = 0; n + 2 < moved.size(); n += 3) {
-        const Eigen::Map<const Eigen::Vector3d> u(&moved[n]), v(&helped[n]);
-        before = std::max(before, u.norm());
-        after = std::max(after, (*a * u + *a * *a * v).norm());
+        const Eigen::Map<const Eigen::Vector3d> all(&all_moved[n]), more(&out.more_mm[n]);
+        before = std::max(before, all.norm());
+        after = std::max(after, (all + more).norm());
     }
     out.share = after / before;
     out.held_force_n.assign(moved.size(), 0.0);
@@ -159,6 +192,37 @@ std::optional<LargeMovement> large_movement(const std::vector<double>& points, c
         }
     }
     return out;
+}
+
+bool stiffness_when_moved(const std::array<Eigen::Vector3d, 10>& at, const Eigen::Matrix<double, 6, 6>& C, const Eigen::Matrix<double, 30, 1>& moved,
+                          const double* held_heat, Eigen::Matrix<double, 30, 30>& more) {
+    more.setZero();
+    for (int g = 0; g < 4; ++g) {
+        Eigen::Matrix<double, 6, 30> B, turned;
+        double weight = 0.0;
+        if (!fea_element_gauss_b(10, at.data(), g, B, weight) || !(weight > 0.0)) return false;
+        Eigen::Matrix<double, 3, 10> gradient;
+        for (int i = 0; i < 10; ++i) gradient.col(i) << B(0, 3 * i), B(1, 3 * i + 1), B(2, 3 * i + 2);
+        Eigen::Matrix3d slope = Eigen::Matrix3d::Zero();  // of movement i along axis j
+        for (int i = 0; i < 10; ++i) slope += moved.segment<3>(3 * i) * gradient.col(i).transpose();
+        const Eigen::Matrix3d square = 0.5 * slope.transpose() * slope;
+        Strain stretch = B * moved;
+        stretch += (Strain() << square(0, 0), square(1, 1), square(2, 2), 2 * square(0, 1), 2 * square(1, 2), 2 * square(0, 2)).finished();
+        Strain stress = C * stretch;
+        if (held_heat) stress.head<3>().array() -= fea_held_heat_at(held_heat, 10, g);
+        for (int i = 0; i < 10; ++i)
+            for (int k = 0; k < 3; ++k) {
+                const Eigen::Vector3d by = gradient.col(i), s = slope.row(k).transpose();
+                turned.col(3 * i + k) << s(0) * by(0), s(1) * by(1), s(2) * by(2), s(0) * by(1) + s(1) * by(0), s(1) * by(2) + s(2) * by(1), s(0) * by(2) + s(2) * by(0);
+            }
+        const Eigen::Matrix<double, 6, 30> half = C * (B + 0.5 * turned);
+        const Eigen::Matrix<double, 30, 30> cross = turned.transpose() * half;
+        more += weight * (cross + cross.transpose());
+        const Eigen::Matrix<double, 10, 10> same = weight * (gradient.transpose() * as_matrix(stress) * gradient);
+        for (int a = 0; a < 10; ++a)
+            for (int b = 0; b < 10; ++b) more.block<3, 3>(3 * a, 3 * b).diagonal().array() += same(a, b);
+    }
+    return more.allFinite();
 }
 
 Eigen::VectorXd solve_by_steps(const Eigen::SparseMatrix<double>& K, const std::function<void(const Eigen::MatrixXd&, Eigen::MatrixXd&)>& precondition,
