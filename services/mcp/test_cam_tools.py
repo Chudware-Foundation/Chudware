@@ -687,23 +687,19 @@ def test_cam_extract_rejects_unknown_kind_before_reading_the_part(monkeypatch):
     assert seen == ["cam_extract_from_doc"], seen
 
 
-def test_cam_simulate_forwards_extracted_mesh_and_gouge_evidence(monkeypatch):
+def test_cam_simulate_names_the_part_and_forwards_gouge_evidence(monkeypatch):
     from services.mcp import cam_tools as ct
     from mcp.server.fastmcp import FastMCP
 
-    mesh = {"verts": [0, 0, 0, 1, 0, 0, 0, 1, 0], "tris": [0, 1, 2]}
     calls = []
 
     def call(method, params):
         if method == "cam_tree":  # the job has no bound part: the current part is used
             return {"tree": {"part": {}}}
-        calls.append((method, params))
-        if method == "cam_extract_from_doc":
-            assert params["doc_id"] == "part"
-            assert params["kind"] == "mesh"
-            return {"mesh": mesh}
+        calls.append(method)
         assert method == "cam_simulate"
-        assert params["part_mesh"] == mesh
+        # The engine reads the part: its mesh as JSON is far larger than the reply.
+        assert params["part_doc_id"] == "part" and "part_mesh" not in params
         assert params["setup_id"] == "setup"
         return {"results": [{"gouge_evaluated": True, "gouges": 2,
                              "max_gouge_mm": 1.5, "gouge_hits": [{"op_id": "op"}]}]}
@@ -717,11 +713,11 @@ def test_cam_simulate_forwards_extracted_mesh_and_gouge_evidence(monkeypatch):
     assert row["gouge_evaluated"] is True
     assert row["gouges"] == 2 and row["max_gouge_mm"] == 1.5
     assert row["gouge_hits"] == [{"op_id": "op"}]
-    assert [method for method, _ in calls] == ["cam_extract_from_doc", "cam_simulate"]
+    assert calls == ["cam_simulate"]
 
 
-@pytest.mark.parametrize("failure", ["no_part", "extract_error", "empty_mesh", "disabled",
-                                    "old_engine", "no_overlap"])
+@pytest.mark.parametrize("failure", ["no_part", "extract_error", "disabled", "old_engine",
+                                    "no_overlap"])
 def test_cam_simulate_unavailable_gouge_is_not_zero(monkeypatch, failure):
     from services.mcp import cam_tools as ct
     from mcp.server.fastmcp import FastMCP
@@ -732,18 +728,15 @@ def test_cam_simulate_unavailable_gouge_is_not_zero(monkeypatch, failure):
         if method == "cam_tree":
             return {"tree": {"part": {}}}
         calls.append(method)
-        if method == "cam_extract_from_doc":
-            if failure == "extract_error":
-                return {"error": "cannot extract"}
-            if failure == "empty_mesh":
-                return {"mesh": {"verts": [], "tris": []}}
-            return {"mesh": {"verts": [0, 0, 0], "tris": [0, 0, 0]}}
         assert method == "cam_simulate"
-        assert ("part_mesh" in params) == (failure in ("old_engine", "no_overlap"))
+        assert ("part_doc_id" in params) == (failure not in ("no_part", "disabled"))
         row = {"ok": True, "gouges": 0, "max_gouge_mm": 0, "removed_volume_mm3": 42}
         if failure == "no_overlap":
             row.update(gouge_evaluated=False, gouge_reason="no shared grid cells")
-        return {"results": [row]}
+        reply = {"results": [row]}
+        if failure == "extract_error":
+            reply["part_mesh_error"] = "cannot extract"
+        return reply
 
     monkeypatch.setattr(ct.cb, "call", call)
     monkeypatch.setitem(ct._CUR, "doc_id", None if failure == "no_part" else "part")
@@ -754,8 +747,9 @@ def test_cam_simulate_unavailable_gouge_is_not_zero(monkeypatch, failure):
     assert row["gouge_evaluated"] is False and row["gouge_reason"]
     assert row["gouges"] is None and row["max_gouge_mm"] is None
     assert row["removed_volume_mm3"] == 42
-    if failure in ("disabled", "no_part"):
-        assert calls == ["cam_simulate"]
+    assert calls == ["cam_simulate"]
+    if failure == "extract_error":
+        assert row["gouge_reason"] == "part mesh unavailable: cannot extract"
 
 
 @pytest.mark.skipif(not cb.available(), reason="native engine unavailable")
@@ -1327,8 +1321,9 @@ def test_cam_extract_and_simulate_read_the_jobs_bound_part(monkeypatch):
             return {"tree": {"part": {"doc_id": "plate"}}}
         if method == "cam_extract_from_doc":
             read.append(params["doc_id"])
-            return {"bbox": {}, "mesh": {"verts": [0, 0, 0, 1, 0, 0, 0, 1, 0], "tris": [0, 1, 2]}}
+            return {"bbox": {}}
         if method == "cam_simulate":
+            read.append(params["part_doc_id"])
             return {"results": [{"gouge_evaluated": True, "gouges": 0, "max_gouge_mm": 0}]}
         raise AssertionError(f"unexpected method {method}")
 

@@ -794,3 +794,6 @@ Job tools and stocks are validated by the core whenever an op writes them.
 - A mesh whose triangles use vertices it does not have is refused (`invalid_geometry` when an operation
   is added or changed). The MCP tool `cam_add_operation` takes `geometry.extract`, a kind (`mesh`,
   `section`, `profile`, `walls`) or `{kind, z, deflection}`, and reads that from the job's part.
+- `cam_simulate` takes `part_doc_id`, an open part whose mesh the gouge check compares against, in place
+  of `part_mesh`. When it has no mesh, the reply says why in `part_mesh_error` and the simulation runs
+  without the check.

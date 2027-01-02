@@ -524,18 +524,19 @@ json pockets_json(const std::vector<TopoDS_Shape>& shapes, double zmax, double d
     return pockets;
 }
 
-json mesh_json(const std::vector<TopoDS_Shape>& shapes, double defl) {
-    json verts = json::array(), tris = json::array();
-    int base = 0;
+TriMesh mesh_of(const std::vector<TopoDS_Shape>& shapes, double defl) {
+    TriMesh mesh;
     for (auto& s : shapes) {
         doc::TessOptions to;
         to.lin_deflection = defl;
-        doc::MeshData md = doc::shape_to_mesh(s, to);
-        for (double v : md.verts) verts.push_back(v);
-        for (uint32_t i : md.tris) tris.push_back((int)i + base);
-        base += (int)md.vertex_count();
+        const doc::MeshData md = doc::shape_to_mesh(s, to);
+        const int base = (int)mesh.verts.size();
+        for (std::size_t i = 0; i + 2 < md.verts.size(); i += 3)
+            mesh.verts.push_back({md.verts[i], md.verts[i + 1], md.verts[i + 2]});
+        for (std::size_t i = 0; i + 2 < md.tris.size(); i += 3)
+            mesh.tris.push_back({(int)md.tris[i] + base, (int)md.tris[i + 1] + base, (int)md.tris[i + 2] + base});
     }
-    return json{{"verts", verts}, {"tris", tris}};
+    return mesh;
 }
 
 // The faces of the bodies with their boxes, and the edges of the level ones, for bore_is_open.
@@ -1011,7 +1012,7 @@ json cam_extract(const json& params) {
 
     try {
         if (kind == "stock") { add_stock(); }
-        else if (kind == "mesh") { out["mesh"] = mesh_json(L.shapes, defl); }
+        else if (kind == "mesh") { out["mesh"] = to_json(mesh_of(L.shapes, defl)); }
         else if (kind == "section") {
             double z = params.value("z", zmax);
             if (params.contains("z_rel")) z = zmin + params["z_rel"].get<double>() * (zmax - zmin);
@@ -1050,7 +1051,7 @@ json cam_extract(const json& params) {
             if (!bore.empty()) out["bore_profile"] = bore;
         } else {  // "all"
             add_stock();
-            out["mesh"] = mesh_json(L.shapes, defl);
+            out["mesh"] = to_json(mesh_of(L.shapes, defl));
             json h = holes_json(L.shapes, zmax);
             out["points"] = h["points"]; out["holes"] = h["holes"];
         }
@@ -1058,6 +1059,19 @@ json cam_extract(const json& params) {
         return json{{"error", std::string("cam_extract failed: ") + e.what()}};
     }
     return out;
+}
+
+std::string cam_part_mesh(const std::string& doc_id, double deflection, TriMesh& mesh) {
+    const Loaded part = load_document(doc_id);
+    if (!part.ok) return part.error;
+    try {
+        mesh = mesh_of(part.shapes, deflection);
+    } catch (const Standard_Failure& e) {
+        return std::string("cam_extract failed: ") + e.GetMessageString();
+    } catch (const std::exception& e) {
+        return std::string("cam_extract failed: ") + e.what();
+    }
+    return mesh.verts.empty() || mesh.tris.empty() ? "mesh extraction returned no triangles" : "";
 }
 
 }  // namespace cam

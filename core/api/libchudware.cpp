@@ -101,6 +101,7 @@ extern "C" void randombytes(unsigned char*, unsigned long long);
 #include "ecad/library.h"
 #include "cam/auto_op.h"
 #include "cam/library.h"
+#include "cam/model.h"
 #include "cam/session.h"
 #include "cam/extract.h"
 #include "cam/sheet_metal.h"
@@ -4269,7 +4270,17 @@ static int chudware_call_inner(const char* method, const char* params_json, char
                 return emit(json{{"closed", chudware::cam::cam_close(params.value("doc_id", std::string()))}}, out_json, 0);
             if (m == "cam_describe") return emit(chudware::cam::cam_describe(params.value("doc_id", std::string())), out_json, 0);
             if (m == "cam_generate") return emit(chudware::cam::cam_generate(params.value("doc_id", std::string()), params), out_json, 0);
-            if (m == "cam_simulate") return emit(chudware::cam::cam_simulate(params.value("doc_id", std::string()), params), out_json, 0);
+            if (m == "cam_simulate") {
+                // The part is read here: as JSON its mesh is many times larger than the reply.
+                const std::string cam_id = params.value("doc_id", std::string());
+                const std::string part_id = jstr(params, "part_doc_id");
+                if (part_id.empty()) return emit(chudware::cam::cam_simulate(cam_id, params), out_json, 0);
+                chudware::cam::TriMesh part;
+                const std::string problem = chudware::cam::cam_part_mesh(part_id, 0.1, part);
+                json result = chudware::cam::cam_simulate(cam_id, params, &part);
+                if (!problem.empty()) result["part_mesh_error"] = problem;
+                return emit(std::move(result), out_json, 0);
+            }
             if (m == "cam_post") return emit(chudware::cam::cam_post(params.value("doc_id", std::string()), params), out_json, 0);
             if (m == "cam_setup_sheet") return emit(chudware::cam::cam_setup_sheet(params.value("doc_id", std::string()), params), out_json, 0);
             if (m == "cam_generate_inline") return emit(chudware::cam::cam_generate_inline(params), out_json, 0);

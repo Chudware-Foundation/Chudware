@@ -901,7 +901,7 @@ json cam_generate(const std::string& doc_id, const json& params) {
     return json{{"toolpaths", std::move(out)}, {"warnings", std::move(warnings)}, {"stats", std::move(stats)}};
 }
 
-json cam_simulate(const std::string& doc_id, const json& params) {
+json cam_simulate(const std::string& doc_id, const json& params, const TriMesh* part) {
     std::lock_guard<std::mutex> lk(g_mtx);
     CamSession& s = must(doc_id);
     std::string setup_id = params.value("setup_id", std::string());
@@ -916,14 +916,14 @@ json cam_simulate(const std::string& doc_id, const json& params) {
         so.frames = o.value("frames", so.frames);
     }
     bool include_field = params.value("include_field", false);
-    TriMesh part;  // optional part mesh for gouge (supplied via params or empty)
-    if (params.contains("part_mesh")) part = trimesh_from_json(params["part_mesh"]);
+    TriMesh given;
+    if (!part && params.contains("part_mesh")) given = trimesh_from_json(params["part_mesh"]);
     json results = json::array();
     for (Setup& su : s.job.setups) {
         if (!setup_id.empty() && su.id != setup_id) continue;
         const auto& tps = ensure_setup(s, su);
         so.spindle_dwell_s = post_spindle_dwell_s(post_dialect(s.job.post), su.machine);
-        SimResult r = simulate_setup(su, s.job.tools, tps, part, so);
+        SimResult r = simulate_setup(su, s.job.tools, tps, part ? *part : given, so);
         s.lastRemaining[su.id] = r.remaining;
         json rj = r.to_json(include_field);
         rj["setup_id"] = su.id;
