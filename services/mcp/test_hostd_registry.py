@@ -2630,7 +2630,7 @@ def test_edits_from_short_replies_keep_the_geometry(scratch_daemon, tmp_path):
         assert _texts(a, doc) == text * 2
     a.call("doc_close", {"doc_id": doc, "discard": True})
     again = call("doc_open", path=str(tmp_path / "second.step+"))
-    assert again.get("cache_hit", True), again
+    assert again["cache_hit"], again
     assert _texts(a, again["doc_id"]) == text * 2
 
 

@@ -1706,7 +1706,7 @@ The app itself, 138 MB when it starts, with edits from a second client and its o
 
 An ordinary part takes the same memory and time as before, and the 3D view and the feature tree show the same picture.
 
-450 random documents with imported meshes and STEP files went through edits, refused edits, undo, redo, copy and
+510 random documents with imported meshes and STEP files went through edits, refused edits, undo, redo, copy and
 paste, configurations, saving and opening in the old engine, the new one, and the new one with short replies.
 Replies and files were the same apart from the text, and each engine opened the files of the other.
 
