@@ -1432,9 +1432,10 @@ bool CefWebView::draw(AppState& /*st*/, ImVec2 avail) {
     dl->AddRectFilled(p0, p1, Palette::toU32(palette.panelBg), 6.0f * uc);
 
     auto centeredText = [&](const char* txt, float yOff, const float* col) {
-        const ImVec2 ts = ImGui::CalcTextSize(txt);
-        dl->AddText(ImVec2(p0.x + (avail.x - ts.x) * 0.5f, p0.y + avail.y * 0.5f + yOff),
-                    Palette::toU32(col), txt);
+        const float wrap = std::max(1.0f, avail.x - 24.0f * uc);
+        const ImVec2 ts = ImGui::CalcTextSize(txt, nullptr, false, wrap);
+        dl->AddText(nullptr, 0.0f, ImVec2(p0.x + (avail.x - ts.x) * 0.5f, p0.y + avail.y * 0.5f + yOff),
+                    Palette::toU32(col), txt, nullptr, wrap);
     };
 
     // Stage pixels and status under the handoff lock. All GL uploads and CEF

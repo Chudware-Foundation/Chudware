@@ -251,3 +251,36 @@ def test_partrecord_extraction_from_params(patch_adapters):
     assert r["product"]["mpn"] == "PN42"
     assert r["product"]["brand"] == "Acme"
     assert r["matches"][0]["confidence"] == "exact"
+
+
+def test_models_named_like_the_product_come_first_with_their_page(patch_adapters):
+    titles = {"a": "Robotic Arm Servo Driven", "b": "MG90S Servo Horn", "c": "TowerPro MG90S Micro Servo"}
+    patch_adapters({"grabcad": [{"title": title, "site": "grabcad", "url": f"https://grabcad.com/library/{key}"}
+                                for key, title in titles.items()]})
+    r = mm.match_model({"title": "TowerPro MG90S micro servo", "mpn": "MG90S-T", "brand": "TowerPro"})
+    assert r["best"]["title"] == titles["c"] and r["best"]["attach"] is False
+    assert r["best"]["artifact_plan"]["url"] == "https://grabcad.com/library/c"
+    assert r["matches"][-1]["title"] == titles["a"]
+    assert "timed_out" not in r["coverage"]
+
+
+def test_a_stalled_site_costs_only_itself(monkeypatch):
+    import threading
+    import time
+    release = threading.Event()
+
+    class _Stalled:
+        key = "traceparts"
+
+        def search(self, query):  # noqa: ARG002
+            release.wait(20)
+            return []
+
+    hit = {"title": "Widget T1", "url": "https://grabcad.com/library/t1", "site": "grabcad", "mpn": "T1"}
+    monkeypatch.setenv("CHUDWARE_MATCH_MODEL_BUDGET_S", "0.5")
+    monkeypatch.setattr(mm, "_cad_adapters", lambda: [_FakeAdapter("grabcad", [hit]), _Stalled()])
+    started = time.monotonic()
+    r = mm.match_model({"title": "Widget", "mpn": "T1"})
+    release.set()
+    assert time.monotonic() - started < 10
+    assert r["best"]["confidence"] == "exact" and r["coverage"]["timed_out"] == ["traceparts"]

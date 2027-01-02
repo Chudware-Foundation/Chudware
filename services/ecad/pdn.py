@@ -1,8 +1,8 @@
 """PDN v1 — resistive DC IR-drop solve of power-net copper.
 
 Meshes the copper of ONE power net (zone pours, track segments, pads, via barrels) into a
-2.5D resistor network and solves the DC node voltages with a sparse linear solve
-(numpy/scipy only — no external field solver).
+2.5D resistor network and solves the DC node voltages with conjugate gradients on a
+hierarchy of coarser grids (numpy/scipy only — no external field solver).
 
 Model
 -----
@@ -62,6 +62,9 @@ DEFAULT_J_LIMIT_A_MM2 = 30.0     # conservative external-layer current-density c
 DEFAULT_RESOLUTION_MM = 0.25
 MAX_CELLS_PER_LAYER = 1_200_000  # auto-coarsen guard (keeps demo boards <10 s)
 FACE_SAMPLES = 16                # points along a cell face when measuring its copper
+COARSEST_NODES = 2_000           # networks up to this size are solved directly
+SOLVE_TOL = 1e-12                # relative error of the voltage drops, in the energy norm
+MAX_ITERATIONS = 500             # usually 20 to 50; the direct solver takes over after that
 I2R_MAX_CELL_ROWS = 20_000       # sidecar cap; remainder reported as omitted_w
 
 PDN_SCHEMA = "aicad.pdn/1"
@@ -213,8 +216,10 @@ class _Grid:
     def faces(self, layer: str) -> tuple[np.ndarray, np.ndarray]:
         if layer not in self._faces:
             k = FACE_SAMPLES                 # the samples are not needed again
-            fx = self._across_x[2].pop(layer).reshape(self.ny, k, self.nx - 1).mean(axis=1)
-            fy = self._across_y[2].pop(layer).reshape(self.ny - 1, self.nx, k).mean(axis=2)
+            fx = self._across_x[2].pop(layer).reshape(self.ny, k, self.nx - 1)
+            fy = self._across_y[2].pop(layer).reshape(self.ny - 1, self.nx, k)
+            # sixteenths, which 32 bits hold exactly
+            fx, fy = fx.mean(axis=1, dtype=np.float32), fy.mean(axis=2, dtype=np.float32)
             self._faces[layer] = (fx, fy)
         return self._faces[layer]
 
@@ -337,37 +342,37 @@ def _build_grid(board: dict, items: dict, resolution_mm: float | None) -> _Grid 
 
 
 def _rasterise(board: dict, items: dict, grid: _Grid) -> None:
-    for z in items["zones"]:
-        layer = z.get("layer")
-        if layer not in grid.masks:
-            continue
-        polys = z.get("filled_polys")
-        if not polys:
-            try:
-                polys = fill_zone(board, z)
-            except Exception:  # noqa: BLE001 — fall back to the raw outline
-                polys = [z.get("polygon") or []]
-        grid.stamp_polygons(layer, polys or [])
-    for t in items["tracks"]:
-        layer = t.get("layer")
-        if layer in grid.masks:
-            grid.stamp_segment(layer, t.get("p1", [0, 0]), t.get("p2", [0, 0]),
-                               float(t.get("width", 0.25)))
-    for fp, pad, (wx, wy), layers in items["pads"]:
-        size = pad.get("size", [1.0, 1.0])
-        angle = pad_world_angle(fp, pad)
-        for layer in layers:
-            if layer not in grid.masks:
+    """Lay the copper on the grid, layer by layer: the samples of a layer take 32 bytes a cell."""
+    for layer in grid.masks:
+        for z in items["zones"]:
+            if z.get("layer") != layer:
                 continue
+            polys = z.get("filled_polys")
+            if not polys:
+                try:
+                    polys = fill_zone(board, z)
+                except Exception:  # noqa: BLE001 — fall back to the raw outline
+                    polys = [z.get("polygon") or []]
+            grid.stamp_polygons(layer, polys or [])
+        for t in items["tracks"]:
+            if t.get("layer") == layer:
+                grid.stamp_segment(layer, t.get("p1", [0, 0]), t.get("p2", [0, 0]),
+                                   float(t.get("width", 0.25)))
+        for fp, pad, (wx, wy), layers in items["pads"]:
+            if layer not in layers:
+                continue
+            size = pad.get("size", [1.0, 1.0])
             if pad.get("shape") == "circle":
                 grid.stamp_disk(layer, wx, wy, float(size[0]) / 2.0)
             else:
-                grid.stamp_rect(layer, wx, wy, float(size[0]), float(size[1]), angle)
-    for v in items["vias"]:
-        at = v.get("at", [0, 0])
-        r = float(v.get("diameter", 0.6)) / 2.0
-        for layer in via_copper_layers(v, items["cu_ids"]):
-            grid.stamp_disk(layer, float(at[0]), float(at[1]), r)
+                grid.stamp_rect(layer, wx, wy, float(size[0]), float(size[1]),
+                                pad_world_angle(fp, pad))
+        for v in items["vias"]:
+            if layer in via_copper_layers(v, items["cu_ids"]):
+                at = v.get("at", [0, 0])
+                grid.stamp_disk(layer, float(at[0]), float(at[1]),
+                                float(v.get("diameter", 0.6)) / 2.0)
+        grid.faces(layer)
 
 
 # ── network assembly + solve ─────────────────────────────────────────────────────
@@ -381,21 +386,22 @@ class _Network:
         grid.close()
         self.thick = _copper_thicknesses(board)
         self.node_of: dict[str, np.ndarray] = {}   # layer -> int array (ny,nx), -1 = no copper
-        self.node_layer: list[str] = []
-        node_iy, node_ix = [np.zeros(0, dtype=int)], [np.zeros(0, dtype=int)]
+        node_layer = [np.zeros(0, dtype=np.int8)]
+        node_iy, node_ix = [np.zeros(0, dtype=np.int32)], [np.zeros(0, dtype=np.int32)]
         n = 0
-        for lid in items["cu_ids"]:
+        for k, lid in enumerate(items["cu_ids"]):
             mask = grid.masks[lid]
-            idx = np.full(mask.shape, -1, dtype=np.int64)
+            idx = np.full(mask.shape, -1, dtype=np.int32)
             cnt = int(mask.sum())
             idx[mask] = np.arange(n, n + cnt)
             self.node_of[lid] = idx
             iy, ix = np.nonzero(mask)
-            self.node_layer.extend([lid] * cnt)
-            node_iy.append(iy)
-            node_ix.append(ix)
+            node_layer.append(np.full(cnt, k, dtype=np.int8))
+            node_iy.append(iy.astype(np.int32))
+            node_ix.append(ix.astype(np.int32))
             n += cnt
         self.n = n
+        self.node_layer = np.concatenate(node_layer)   # position in ``cu_ids``
         self.node_iy, self.node_ix = np.concatenate(node_iy), np.concatenate(node_ix)
         rows: list[np.ndarray] = []
         cols: list[np.ndarray] = []
@@ -405,7 +411,7 @@ class _Network:
         for lid in items["cu_ids"]:
             g = 1.0 / sheet_resistance(self.thick[lid])
             idx = self.node_of[lid]
-            across_x, across_y = grid.faces(lid)
+            across_x, across_y = grid._faces.pop(lid)     # not needed again
             for (sa, sb, face, along) in (
                     ((slice(None), slice(0, -1)), (slice(None), slice(1, None)), across_x, 0),
                     ((slice(0, -1), slice(None)), (slice(1, None), slice(None)), across_y, 1)):
@@ -414,8 +420,8 @@ class _Network:
                 b = idx[sb][both]
                 if a.size:
                     rows.append(a); cols.append(b)
-                    gs.append(g * face[both])
-                    opens.append(np.c_[face[both], np.full(a.size, along)])
+                    opens.append(np.c_[face[both], np.full(a.size, along, dtype=np.float32)])
+                    gs.append(g * opens[-1][:, 0].astype(float))
         # barrel edges: every grid cell a plated hole covers links one layer to the next
         self.n_plane = sum(a.size for a in rows)  # edges from here on run between layers
         #: (open face fraction, 0 = across x / 1 = across y) of every in-plane edge
@@ -439,12 +445,26 @@ class _Network:
             self.ec = np.concatenate(cols)
             self.eg = np.concatenate(gs)
         else:
-            self.er = np.zeros(0, dtype=np.int64)
-            self.ec = np.zeros(0, dtype=np.int64)
+            self.er = np.zeros(0, dtype=np.int32)
+            self.ec = np.zeros(0, dtype=np.int32)
             self.eg = np.zeros(0)
 
-    def laplacian(self) -> sp.csr_matrix:
-        return _laplacian(self.er, self.ec, self.eg, self.n)
+    def laplacian(self, nodes: np.ndarray | None = None) -> sp.csr_matrix:
+        """Its Laplacian, or the rows and columns of it that belong to ``nodes``."""
+        diag = np.bincount(self.er, self.eg, self.n) + np.bincount(self.ec, self.eg, self.n)
+        a, b, g, n = self.er, self.ec, self.eg, self.n
+        if nodes is not None:
+            diag, n = diag[nodes], nodes.size
+            place = np.full(self.n, -1, dtype=np.int32)
+            place[nodes] = np.arange(n, dtype=np.int32)
+            a, b = place[a], place[b]
+            both = (a >= 0) & (b >= 0)
+            a, b, g = a[both], b[both], g[both]
+            del place, both
+        i = np.arange(n, dtype=np.int32)
+        return sp.coo_matrix((np.concatenate([-g, -g, diag]),
+                              (np.concatenate([a, b, i]), np.concatenate([b, a, i]))),
+                             shape=(n, n)).tocsr()
 
     def attach(self, layer: str, x: float, y: float, search_mm: float = 1.5) -> int:
         """Nearest copper node on ``layer`` to (x, y); -1 when none within reach."""
@@ -469,33 +489,76 @@ class _Network:
         return best
 
 
-def _laplacian(a: np.ndarray, b: np.ndarray, g: np.ndarray, n: int) -> sp.csr_matrix:
-    """Laplacian of ``n`` nodes joined by the conductances ``g`` between nodes ``a`` and ``b``."""
-    a, b = a.astype(np.int32), b.astype(np.int32)   # what scipy would convert them to
-    return sp.coo_matrix((np.concatenate([-g, -g, g, g]),
-                          (np.concatenate([a, b, a, b]), np.concatenate([b, a, a, b]))),
-                         shape=(n, n)).tocsr()
+def _coarser(A: sp.csr_matrix, w: np.ndarray, block: np.ndarray) -> tuple[sp.csr_matrix, np.ndarray]:
+    """(interpolation from the next coarser level, its node for each node): the nodes that are
+    joined within one block become one, smoothed by a Jacobi step."""
+    n = A.shape[0]
+    row = np.repeat(np.arange(n, dtype=np.int32), np.diff(A.indptr))
+    inside = (row < A.indices) & (block[row] == block[A.indices])
+    joined = sp.coo_matrix((np.ones(int(inside.sum()), dtype=np.int8),
+                            (row[inside], A.indices[inside])), shape=(n, n))
+    del row, inside
+    nc, group = connected_components(joined, directed=False)
+    del joined
+    T = sp.csr_matrix((np.ones(n), group, np.arange(n + 1, dtype=np.int32)), shape=(n, nc))
+    S = A @ T
+    S.data *= np.repeat(-w, np.diff(S.indptr))
+    return (T + S).tocsr(), group
 
 
-def _solve_dirichlet(L: sp.csr_matrix, src_nodes: list[int], vsrc: float,
-                     inj: np.ndarray) -> np.ndarray:
-    """Solve L·V = I with V fixed to vsrc on src_nodes (Dirichlet elimination)."""
-    n = L.shape[0]
-    fixed = np.zeros(n, dtype=bool)
-    fixed[src_nodes] = True
-    free = np.nonzero(~fixed)[0]
-    V = np.full(n, vsrc)
-    if free.size == 0:
-        return V
-    # The solver needs hundreds of bytes per node, so nothing but its own matrix stays meanwhile.
-    rows = L[free]
-    del L
-    rhs = inj[free] - rows[:, np.nonzero(fixed)[0]] @ np.full(int(fixed.sum()), vsrc)
-    Lff = rows[:, free]
-    del rows
-    Lff = Lff.tocsc()
-    V[free] = spla.spsolve(Lff, rhs)
-    return V
+def _cycle(levels: list, coarsest: Any, r: np.ndarray) -> np.ndarray:
+    """About A⁻¹·r: a Jacobi step on each level on the way down to the coarsest, and one back."""
+    if not levels:
+        return coarsest.solve(r)
+    A, w, P = levels[0]
+    x = w * r
+    x += P @ _cycle(levels[1:], coarsest, P.T @ (r - A @ x))
+    x += w * (r - A @ x)
+    return x
+
+
+def _solve_spd(A: sp.csr_matrix, b: np.ndarray, layer: np.ndarray, iy: np.ndarray,
+               ix: np.ndarray) -> np.ndarray:
+    """Solve A·x = b for a resistor network on the cells ``iy``, ``ix`` of ``layer``. Changes ``b``.
+
+    Conjugate gradients, preconditioned by one cycle over coarser networks that join 3 x 3 cells
+    each (smoothed aggregation). That takes a few hundred bytes per node; the factors of a direct
+    solver take 1.5 kB and more, and grow faster than the network."""
+    levels = []
+    C = A
+    while C.shape[0] > COARSEST_NODES and (layer.any() or iy.any() or ix.any()):
+        w = 2.0 / 3.0 / C.diagonal()
+        iy, ix = iy // 3, ix // 3
+        ny, nx = int(iy.max()) + 1, int(ix.max()) + 1
+        P, group = _coarser(C, w, (layer.astype(np.int64) * ny + iy) * nx + ix)
+        levels.append((C, w, P))
+        nc = P.shape[1]
+        if nc > C.shape[0] // 2:
+            layer = np.zeros_like(layer)     # islands are left, which only barrels join
+        down = np.empty((3, nc), dtype=np.int32)
+        down[:, group] = layer, iy, ix
+        layer, iy, ix = down
+        C = (P.T.tocsr() @ (C @ P)).tocsr()
+    coarsest = spla.splu(C.tocsc())
+    del C
+
+    x, r = np.zeros_like(b), b
+    d = _cycle(levels, coarsest, r)
+    # einsum, because BLAS would wake a thread per core for this
+    rz = first = float(np.einsum("i,i", r, d))     # about the square of the error, in watts
+    for _ in range(MAX_ITERATIONS):
+        if rz <= SOLVE_TOL ** 2 * first:
+            return x
+        q = A @ d
+        step = rz / float(np.einsum("i,i", d, q))
+        x += step * d
+        r -= step * q
+        z = _cycle(levels, coarsest, r)
+        rz, before = float(np.einsum("i,i", r, z)), rz
+        d *= rz / before
+        d += z
+    del levels, coarsest
+    return x + spla.spsolve(A.tocsc(), r)
 
 
 def _disk_cells(grid: _Grid, x: float, y: float, r: float) -> tuple[np.ndarray, np.ndarray]:
@@ -658,7 +721,9 @@ def solve_pdn(board: dict, net: str, *,
                 "error": "source pads did not land on meshed copper (check the routing)"}
 
     # ---- sinks (per component on the net, minus the sources)
-    _ncomp, labels = connected_components(netw.laplacian() != 0, directed=False)
+    _ncomp, labels = connected_components(
+        sp.coo_matrix((np.ones(netw.er.size, dtype=np.int8), (netw.er, netw.ec)),
+                      shape=(netw.n, netw.n)), directed=False)
     src_comp = {labels[nd] for nd in src_nodes}
 
     inj = np.zeros(netw.n)
@@ -697,15 +762,16 @@ def solve_pdn(board: dict, net: str, *,
 
     # keep only the source-connected component(s) in the solve — dangling copper
     # islands (other pours stubbed to the net) make the Laplacian singular.
-    connected_mask = np.isin(labels, list(src_comp))
+    # The unknowns are the drops below vsrc, which are zero at the source.
+    solved = np.isin(labels, list(src_comp))
+    solved[src_nodes] = False
+    free = np.nonzero(solved)[0]
+    load, load_a = -inj[free], float(-inj.sum())
+    del labels, solved, inj
     V = np.full(netw.n, vsrc)
-    sub = np.nonzero(connected_mask)[0]
-    remap = -np.ones(netw.n, dtype=np.int64)
-    remap[sub] = np.arange(sub.size)
-    keep = connected_mask[netw.er]  # both ends share a component, so one check suffices
-    V[sub] = _solve_dirichlet(_laplacian(remap[netw.er[keep]], remap[netw.ec[keep]],
-                                         netw.eg[keep], sub.size),
-                              [int(remap[nd]) for nd in src_nodes], vsrc, inj[sub])
+    if free.size:
+        V[free] -= _solve_spd(netw.laplacian(free), load, netw.node_layer[free],
+                              netw.node_iy[free], netw.node_ix[free])
 
     # ---- in-plane edge currents, density, I2R (plated holes are reported on their own)
     er, ec, eg = (e[:netw.n_plane] for e in (netw.er, netw.ec, netw.eg))
@@ -717,8 +783,8 @@ def solve_pdn(board: dict, net: str, *,
     np.add.at(cell_p, ec, pe / 2.0)
     # current density vector of a cell: its through-current along x and y, each over the copper
     # width of the two faces it crosses  [A/mm^2]
-    t_of_node = np.array([netw.thick[l] for l in netw.node_layer])
-    open_mm, along = netw.plane_face[:, 0] * grid.res, netw.plane_face[:, 1].astype(int)
+    t_of_node = np.array([netw.thick[l] for l in items["cu_ids"]])[netw.node_layer]
+    open_mm, along = netw.plane_face[:, 0].astype(float) * grid.res, netw.plane_face[:, 1].astype(int)
     flow, width = np.zeros((2, netw.n)), np.zeros((2, netw.n))
     for ends in (er, ec):
         np.add.at(flow, (along, ends), ie)
@@ -744,7 +810,7 @@ def solve_pdn(board: dict, net: str, *,
         if j_stat[nd] < j_limit_a_mm2:
             break
         hotspots.append({
-            "layer": netw.node_layer[nd],
+            "layer": items["cu_ids"][netw.node_layer[nd]],
             "x_mm": round(float(grid.xs[netw.node_ix[nd]]), 3),
             "y_mm": round(float(grid.ys[netw.node_iy[nd]]), 3),
             "j_a_mm2": round(float(j_stat[nd]), 2),
@@ -819,7 +885,7 @@ def solve_pdn(board: dict, net: str, *,
         p = float(cell_p[nd])
         if p <= 1e-12:
             break
-        rows.append([netw.node_layer[nd],
+        rows.append([items["cu_ids"][netw.node_layer[nd]],
                      round(float(grid.xs[netw.node_ix[nd]]), 3),
                      round(float(grid.ys[netw.node_iy[nd]]), 3),
                      round(p, 9)])
@@ -848,7 +914,7 @@ def solve_pdn(board: dict, net: str, *,
         "hot_vias": hot_vias[:50],
         "violations": violations,
         "unknown_sinks": unknown_sinks,   # refs with no current metadata (honest gap)
-        "load_a": float(-inj.sum()),      # 0 = nothing draws current, so nothing was tested
+        "load_a": load_a,      # 0 = nothing draws current, so nothing was tested
         # Tracks under two cells wide: the grid cannot hold their width, so neither the drop
         # nor the current density there is right.
         "unresolved_tracks": sorted(str(t.get("id")) for t in items["tracks"]

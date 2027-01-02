@@ -80,6 +80,8 @@ def _part_place(params: dict, _emit: Callable) -> dict:
         if record is None:
             return {"ok": False, "reason": f"unknown part_id: {part_id}",
                     "hint": "Check part_id with part_get first."}
+        if record.get("ok") is False:
+            return record
         part_id = str(record.get("part_id") or part_id)
         kind = str((record.get("geometry_ref") or {}).get("kind", ""))
         if kind.startswith("parametric_"):
@@ -133,8 +135,8 @@ def _part_acquire(params: dict, _emit: Callable) -> dict:
     try:
         from services.parts.parts_library import acquire_part
         p = params or {}
-        return {"ok": True, "part": acquire_part(p.get("part_id", ""),
-                                                  offline=p.get("offline", False))}
+        part = acquire_part(p.get("part_id", ""), offline=p.get("offline", False))
+        return part if part.get("ok") is False else {"ok": True, "part": part}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "reason": f"part_acquire failed: {exc}"}
 

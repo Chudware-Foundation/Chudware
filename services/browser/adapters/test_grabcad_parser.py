@@ -1,6 +1,6 @@
-"""Deterministic parser test for the GrabCAD search() adapter.
+"""Deterministic tests for the GrabCAD adapter: search cards, file list and download.
 
-The fixture below is a VERBATIM slice of a real GrabCAD library-results page
+The search fixture below is a VERBATIM slice of a real GrabCAD library-results page
 fetched live 2026-07-07 from https://grabcad.com/library?query=gear. It is a
 byte-for-byte contiguous span through a real card boundary: the first card's
 `modelLink` anchor + wrapped `previewImage` img, its real `</a>` close, and the
@@ -11,7 +11,7 @@ verbatim. This locks the parser to the real live DOM, not a speculative fixture.
 
 Like the rest of the adapter suite, no Playwright / no network: we monkeypatch
 `services.browser.session.browser_fetch` (which the adapter calls positionally
-as `browser_fetch(url, site)`).
+as `browser_fetch(url, site)`). The web API replies follow real ones read on 2027-01-01.
 """
 from __future__ import annotations
 
@@ -83,7 +83,7 @@ def test_search_parses_real_modellink_cards(grabcad_mod, monkeypatch):
     assert hits[0]["kind"] == "model"
     assert hits[0]["thumbnail"] == (
         "https://grabcad.com/screenshots/pics/5d30fa0808ec8d8a6c668fc53e070956/card.jpg")
-    assert hits[0]["model"]["available"] is None and hits[0]["price"] is None
+    assert hits[0]["model"]["available"] is True and hits[0]["price"] is None
     assert hits[1]["title"] == "Gear wheel"
     assert hits[1]["url"] == "https://grabcad.com/library/gear-wheel-30"
 
@@ -163,97 +163,210 @@ def test_search_reports_page_failures(grabcad_mod, monkeypatch, page, reason):
     assert failure["site"] == "grabcad" and failure["op"] == "search"
 
 
+EMPTY = '<div ng-show="!loading &amp;&amp; hasNoModels()" class="">No CAD models found :(</div>'
+
+
+def test_search_asks_for_solid_models_first(grabcad_mod, monkeypatch):
+    grabcad, session = grabcad_mod
+    seen = []
+    monkeypatch.setattr(session, "browser_fetch", lambda url, site: (
+        seen.append(url) or {"ok": True, "content": GRABCAD_REAL_CARDS}))
+    hits = grabcad.ADAPTER.search("gear")
+    assert len(seen) == 1 and "softwares=step-slash-iges" in seen[0] and "sort=most_downloaded" in seen[0]
+    assert all(hit["model"] == {"available": True, "formats": ["STEP or IGES"]} for hit in hits)
+
+
+def test_search_without_a_solid_shows_other_formats(grabcad_mod, monkeypatch):
+    grabcad, session = grabcad_mod
+    monkeypatch.setattr(session, "browser_fetch", lambda url, site: {
+        "ok": True, "content": EMPTY if "softwares=" in url else GRABCAD_REAL_CARDS})
+    hits = grabcad.ADAPTER.search("gear")
+    assert len(hits) == 2 and hits[0]["model"] == {"available": None, "formats": []}
+
+
 def test_search_explicit_no_results(grabcad_mod, monkeypatch):
     grabcad, session = grabcad_mod
-    _search_page(monkeypatch, session, "No results")
+    _search_page(monkeypatch, session, EMPTY)
     assert grabcad.ADAPTER.search("unknown") == []
 
 
-def test_acquire_selects_requested_format_with_session_and_provenance(grabcad_mod, monkeypatch, tmp_path):
+def test_search_hidden_empty_message_is_not_an_answer(grabcad_mod, monkeypatch):
     grabcad, session = grabcad_mod
-    _downloads_at(monkeypatch, tmp_path)
+    _search_page(monkeypatch, session, EMPTY.replace('class=""', 'class="ng-hide"'))
+    assert grabcad.ADAPTER.search("gear")[0]["reason"] == "parse_failed"
+
+
+def test_search_accepts_apostrophes_in_model_title(grabcad_mod, monkeypatch):
+    grabcad, session = grabcad_mod
     _search_page(monkeypatch, session, (
-        '<a href="/downloads/widget.step">widget.step</a>'
-        '<a href="/downloads/widget.igs?token=one&amp;other=two">widget.igs</a>'))
-    seen = []
+        '<a class="modelLink" href="/library/test"><img class="previewImage" '
+        'alt="Designer\'s bracket" src="/images/bracket.jpg"></a>'))
+    hit = grabcad.ADAPTER.search("bracket")[0]
+    assert hit["title"] == "Designer's bracket"
+    assert hit["thumbnail"] == "https://grabcad.com/images/bracket.jpg"
+
+
+API = "https://grabcad.com/community/api/v1/models/widget-1/files"
+SIGNED = "https://files.fixture/"
+
+
+def _model(monkeypatch, session, tmp_path, names, *, signed_in=True, folders=None, contents=None):
+    """A model holding ``names``, as the web API lists it; returns the downloaded links."""
+    import html
+    import json
+    _downloads_at(monkeypatch, tmp_path)
+    folders = folders or {}
+    downloads = []
+
+    def listing(folder, entries):
+        return {"folder_path": [{"id": 1, "name": "Widget"}], "cached_slug": "widget-1",
+                "folders": [{"id": key, "name": key} for key in folders] if not folder else [],
+                "files": [{"id": n, "name": name, "download_url": f"{API}/download?cadid={folder}{n}"}
+                          for n, name in enumerate(entries)]}
+
+    def fetch(url, site, no_cache=False):
+        assert site == "grabcad"
+        if "/download?cadid=" in url:
+            assert no_cache
+            if not signed_in:
+                return {"ok": False, "reason": "login_required", "status": 401, "url": url,
+                        "hint": "grabcad requires authentication"}
+            reply = {"url": SIGNED + url.rsplit("=", 1)[1] + "?signature=a/b"}
+        elif "?folder_id=" in url:
+            folder = url.rsplit("=", 1)[1]
+            reply = listing(folder, folders[folder])
+        else:
+            assert url == API
+            reply = listing("", names)
+        return {"ok": True, "content": f"<html><body><pre>{html.escape(json.dumps(reply))}</pre></body></html>"}
 
     def download(url, site, dest):
-        seen.append((url, site))
-        dest.write_bytes(IGES)
+        downloads.append(url)
+        data = contents or (IGES if dest.suffix in (".igs", ".iges") else STEP)
+        if isinstance(data, dict):
+            with zipfile.ZipFile(dest, "w") as archive:
+                for name, body in data.items():
+                    archive.writestr(name, body)
+        else:
+            dest.write_bytes(data)
         return {"ok": True, "dest": str(dest), "session_profile_used": "grabcad-user"}
 
+    monkeypatch.setattr(session, "browser_fetch", fetch)
     monkeypatch.setattr(session, "browser_download", download)
-    out = grabcad.ADAPTER.acquire({"url": MODEL, "title": "Widget", "format": "IGS"})
-    assert seen == [("https://grabcad.com/downloads/widget.igs?token=one&other=two", "grabcad")]
-    assert out["ok"] and out["artifact_kind"] == "cad" and out["format"] == "iges"
-    assert Path(out["artifact_path"]).read_bytes() == IGES
+    return downloads
+
+
+def test_acquire_takes_the_step_file_through_its_signed_link(grabcad_mod, monkeypatch, tmp_path):
+    grabcad, session = grabcad_mod
+    downloads = _model(monkeypatch, session, tmp_path, ["cover.jpg", "widget.stl", "widget.igs", "widget.STEP"])
+    out = grabcad.ADAPTER.acquire({"url": MODEL})
+    assert downloads == [SIGNED + "3?signature=a/b"]
+    assert out["ok"] and out["format"] == "step" and out["artifact_kind"] == "cad" and out["title"] == "Widget"
+    path = Path(out["artifact_path"])
+    assert path.read_bytes() == STEP and path.parent == tmp_path / "downloads" / "grabcad"
+    assert path.name.startswith("widget-") and path.suffix.lower() == ".step"
     assert out["source_url"] == MODEL and out["session_profile_used"] == "grabcad-user"
     assert out["license_note"] and out["fetched_ts"]
+    assert {"name": "widget.stl", "format": "stl"} in out["files"]
+    assert "signature" not in str(out)
 
 
-def test_acquire_download_endpoint_with_filename_label(grabcad_mod, monkeypatch, tmp_path):
+def test_acquire_takes_the_requested_format(grabcad_mod, monkeypatch, tmp_path):
     grabcad, session = grabcad_mod
-    _downloads_at(monkeypatch, tmp_path)
-    _search_page(monkeypatch, session, '<a href="/files/123/download">widget.STEP</a>')
-
-    def download(url, site, dest):
-        assert url.endswith("/files/123/download") and dest.suffix == ".step"
-        dest.write_bytes(STEP)
-        return {"ok": True, "dest": str(dest)}
-
-    monkeypatch.setattr(session, "browser_download", download)
-    out = grabcad.ADAPTER.acquire({"url": MODEL, "requested_format": "step"})
-    assert out["ok"] and out["format"] == "step" and out["artifact_kind"] == "cad"
+    downloads = _model(monkeypatch, session, tmp_path, ["widget.step", "widget.igs", "all.zip"])
+    out = grabcad.ADAPTER.acquire({"url": MODEL, "title": "Mine", "format": "IGS"})
+    assert downloads == [SIGNED + "1?signature=a/b"] and out["format"] == "iges" and out["title"] == "Mine"
 
 
-def test_acquire_extracts_only_the_requested_format_from_archive(grabcad_mod, monkeypatch, tmp_path):
+def test_acquire_signed_out_names_the_file_and_asks_for_a_sign_in(grabcad_mod, monkeypatch, tmp_path):
     grabcad, session = grabcad_mod
-    _downloads_at(monkeypatch, tmp_path)
-    _search_page(monkeypatch, session, '<a href="/downloads/widget.zip">Archive</a>')
-
-    def download(url, site, dest):
-        with zipfile.ZipFile(dest, "w") as archive:
-            archive.writestr("model.step", STEP)
-            archive.writestr("model.igs", IGES)
-        return {"ok": True, "dest": str(dest)}
-
-    monkeypatch.setattr(session, "browser_download", download)
-    out = grabcad.ADAPTER.acquire({"url": MODEL, "format": "iges"})
-    assert out["ok"] and out["artifact_kind"] == "cad" and out["format"] == "iges"
-    assert out["member"] == "model.igs" and Path(out["archive_path"]).suffix == ".zip"
-    assert Path(out["artifact_path"]).read_bytes() == IGES
+    downloads = _model(monkeypatch, session, tmp_path, ["widget.step", "cover.png"], signed_in=False)
+    out = grabcad.ADAPTER.acquire({"url": MODEL})
+    assert not out["ok"] and out["reason"] == "login_required" and not downloads
+    assert "widget.step" in out["hint"] and "vendor_login" not in out["hint"]
+    assert "vendor_login(site='grabcad')" in out["next_step"]
+    assert out["ask_user"]["kind"] == "approval" and out["url"] == MODEL
+    assert out["files"] == [{"name": "widget.step", "format": "step"}, {"name": "cover.png", "format": "png"}]
 
 
-def test_acquire_refuses_ambiguous_files_and_unavailable_format(grabcad_mod, monkeypatch):
+def test_acquire_looks_into_folders(grabcad_mod, monkeypatch, tmp_path):
     grabcad, session = grabcad_mod
-    _search_page(monkeypatch, session, (
-        '<a href="/a.step">a.step</a><a href="/b.stp">b.stp</a>'))
-    monkeypatch.setattr(session, "browser_download", lambda *_: pytest.fail("unexpected download"))
-    ambiguous = grabcad.ADAPTER.acquire({"url": MODEL, "format": "step"})
+    downloads = _model(monkeypatch, session, tmp_path, ["readme.txt"], folders={"77": ["widget.step"]})
+    out = grabcad.ADAPTER.acquire({"url": MODEL})
+    assert out["ok"] and downloads == [SIGNED + "770?signature=a/b"]
+    assert {"name": "77/widget.step", "format": "step"} in out["files"]
+
+
+@pytest.mark.parametrize("names, folders", [
+    (["a.step", "b.stp"], None), (["first.step", "second.igs"], None),
+    (["a.step"], {"two": ["a.step"]}),
+])
+def test_acquire_lets_the_user_choose_between_models(grabcad_mod, monkeypatch, tmp_path, names, folders):
+    grabcad, session = grabcad_mod
+    downloads = _model(monkeypatch, session, tmp_path, names, folders=folders)
+    out = grabcad.ADAPTER.acquire({"url": MODEL})
+    expected = names + [f"{key}/{name}" for key, entries in (folders or {}).items() for name in entries]
+    assert out["reason"] == "unsupported" and not downloads
+    assert out["candidates"] == expected and out["selection_field"] == "filename"
+    assert out["ask_user"]["kind"] == "choice" and out["ask_user"]["suggested"] == "cancel"
+    assert [option["value"] for option in out["ask_user"]["options"]] == ["cancel", *expected]
+    for name in expected:
+        chosen = grabcad.ADAPTER.acquire({"url": MODEL, "filename": name})
+        assert chosen["ok"] and chosen["format"] == ("iges" if name.endswith(".igs") else "step")
+    assert len(set(downloads)) == len(expected)
+
+
+def test_acquire_says_what_a_model_without_usable_files_holds(grabcad_mod, monkeypatch, tmp_path):
+    grabcad, session = grabcad_mod
+    downloads = _model(monkeypatch, session, tmp_path, ["widget.SLDPRT", "cover.jpg"])
+    native = grabcad.ADAPTER.acquire({"url": MODEL})
+    assert native["reason"] == "unsupported" and "jpg, sldprt" in native["hint"]
+    _model(monkeypatch, session, tmp_path, ["widget.step"])
     missing = grabcad.ADAPTER.acquire({"url": MODEL, "format": "iges"})
-    assert ambiguous["reason"] == "unsupported" and "filename" in ambiguous["hint"]
-    assert ambiguous["candidates"] == ["a.step", "b.stp"]
-    assert ambiguous["selection_field"] == "filename"
-    assert ambiguous["ask_user"]["kind"] == "choice" and ambiguous["ask_user"]["suggested"] == "cancel"
-    assert [option["value"] for option in ambiguous["ask_user"]["options"]] == [
-        "cancel", "a.step", "b.stp"]
-    assert missing["reason"] == "unsupported"
+    assert missing["reason"] == "unsupported" and "IGES" in missing["hint"] and not downloads
+
+
+@pytest.mark.parametrize("url", [
+    "https://grabcad.com/library/new", "https://grabcad.com/library", "http://grabcad.com/library/widget-1",
+    "https://grabcad.com.evil.fixture/library/widget-1", "https://user@grabcad.com/library/widget-1",
+    "https://grabcad.com/library/widget-1/files",
+])
+def test_acquire_takes_only_model_pages(grabcad_mod, monkeypatch, url):
+    grabcad, session = grabcad_mod
+    monkeypatch.setattr(session, "browser_fetch", lambda *_, **__: pytest.fail("unexpected request"))
+    assert grabcad.ADAPTER.acquire({"url": url})["reason"] == "unsupported"
+
+
+@pytest.mark.parametrize("link", ["", "http://files.fixture/a.step", "https://user:pw@files.fixture/a.step", "file:///etc/passwd"])
+def test_acquire_refuses_a_link_that_is_not_plain_https(grabcad_mod, monkeypatch, tmp_path, link):
+    grabcad, session = grabcad_mod
+    import json
+    _model(monkeypatch, session, tmp_path, ["widget.step"])
+    listing = session.browser_fetch
+    monkeypatch.setattr(session, "browser_fetch", lambda url, site, no_cache=False: (
+        {"ok": True, "content": json.dumps({"url": link})} if "cadid=" in url else listing(url, site, no_cache)))
+    monkeypatch.setattr(session, "browser_download", lambda *_: pytest.fail("unsafe download"))
+    assert grabcad.ADAPTER.acquire({"url": MODEL})["reason"] == "parse_failed"
+
+
+@pytest.mark.parametrize("page, reason", [
+    ("<html>changed</html>", "parse_failed"), ('<div class="g-recaptcha"></div>', "captcha"),
+    ('<form class="login-form">Log in to GrabCAD</form>', "login_required"), ('{"error": "gone"}', "parse_failed"),
+])
+def test_acquire_reports_replies_without_a_file_list(grabcad_mod, monkeypatch, page, reason):
+    grabcad, session = grabcad_mod
+    monkeypatch.setattr(session, "browser_fetch", lambda *_, **__: {"ok": True, "content": page})
+    out = grabcad.ADAPTER.acquire({"url": MODEL})
+    assert out["ok"] is False and out["reason"] == reason and out["op"] == "acquire"
 
 
 def test_acquire_rejects_html_and_preserves_prior_file(grabcad_mod, monkeypatch, tmp_path):
     grabcad, session = grabcad_mod
-    _downloads_at(monkeypatch, tmp_path)
+    _model(monkeypatch, session, tmp_path, ["widget.step"], contents=b"<html>sign in</html>")
     root = tmp_path / "downloads" / "grabcad"
     root.mkdir(parents=True)
     old = root / "widget.step"
     old.write_bytes(STEP)
-    _search_page(monkeypatch, session, '<a href="/downloads/widget.step">Widget</a>')
-
-    def download(url, site, dest):
-        dest.write_bytes(b"<html>sign in</html>")
-        return {"ok": True, "dest": str(dest)}
-
-    monkeypatch.setattr(session, "browser_download", download)
     out = grabcad.ADAPTER.acquire({"url": MODEL, "format": "step"})
     assert out["ok"] is False and out["reason"] == "parse_failed"
     assert old.read_bytes() == STEP and sorted(root.iterdir()) == [old]
@@ -262,8 +375,7 @@ def test_acquire_rejects_html_and_preserves_prior_file(grabcad_mod, monkeypatch,
 @pytest.mark.parametrize("reason", ["timeout", "rate_limited", "blocked"])
 def test_acquire_preserves_download_failures(grabcad_mod, monkeypatch, tmp_path, reason):
     grabcad, session = grabcad_mod
-    _downloads_at(monkeypatch, tmp_path)
-    _search_page(monkeypatch, session, '<a href="/downloads/widget.step">Widget</a>')
+    _model(monkeypatch, session, tmp_path, ["widget.step"])
     monkeypatch.setattr(session, "browser_download", lambda *_: {
         "ok": False, "reason": reason, "status": 429, "retry_after_s": 23, "hint": "failed"})
     out = grabcad.ADAPTER.acquire({"url": MODEL})
@@ -271,40 +383,29 @@ def test_acquire_preserves_download_failures(grabcad_mod, monkeypatch, tmp_path,
     assert out["status"] == 429 and out["retry_after_s"] == 23
 
 
-@pytest.mark.parametrize("stem", [
-    r"..\..\outside", "C:outside", "C:%5coutside", "%2e%2e%2foutside",
-    "%2foutside", "%5c%5cserver%5cshare%5coutside", "part:stream", "CON", "nul", "COM%C2%B9",
-])
+@pytest.mark.parametrize("stem", [r"..\..\outside", "C:outside", "part:stream", "CON", "nul", "COM\u00b9"])
 def test_acquire_refuses_unsafe_filename(grabcad_mod, monkeypatch, tmp_path, stem):
     grabcad, session = grabcad_mod
-    _downloads_at(monkeypatch, tmp_path)
-    _search_page(monkeypatch, session, f'<a href="https://catalog.fixture/files/{stem}.step">file</a>')
+    _model(monkeypatch, session, tmp_path, [f"{stem}.step"])
     monkeypatch.setattr(session, "browser_download", lambda *_: pytest.fail("unsafe download"))
     out = grabcad.ADAPTER.acquire({"url": MODEL})
     assert out["reason"] == "policy_refused" and out["original_reason"] == "unsafe_filename"
 
 
-def test_acquire_query_fragment_cannot_control_filename(grabcad_mod, monkeypatch, tmp_path):
+@pytest.mark.parametrize("name", ["../../outside.step", "%2e%2e%2foutside.step", "\u8f74 bracket.step"])
+def test_acquire_stores_every_file_in_its_own_folder(grabcad_mod, monkeypatch, tmp_path, name):
     grabcad, session = grabcad_mod
-    _downloads_at(monkeypatch, tmp_path)
-    href = (r"https://catalog.fixture/files/%E8%BD%B4%20bracket.step"
-            r"?signature=a%2Fb&next=/..\..\evil.zip#C:\escape")
-    _search_page(monkeypatch, session, f'<a href="{href}">file</a>')
-
-    def download(url, site, dest):
-        assert dest.parent == tmp_path / "downloads" / "grabcad"
-        assert dest.name.startswith("轴 bracket-") and dest.suffix == ".step"
-        dest.write_bytes(STEP)
-        return {"ok": True, "dest": str(dest)}
-
-    monkeypatch.setattr(session, "browser_download", download)
+    _model(monkeypatch, session, tmp_path, [name])
     out = grabcad.ADAPTER.acquire({"url": MODEL})
-    assert out["ok"] and Path(out["artifact_path"]).read_bytes() == STEP
+    if out["ok"]:
+        assert Path(out["artifact_path"]).parent == tmp_path / "downloads" / "grabcad"
+    else:
+        assert out["original_reason"] == "unsafe_filename"
 
 
 def test_acquire_refuses_existing_symlink_escape(grabcad_mod, monkeypatch, tmp_path):
     grabcad, session = grabcad_mod
-    _downloads_at(monkeypatch, tmp_path)
+    _model(monkeypatch, session, tmp_path, ["widget.step"])
     root = tmp_path / "downloads" / "grabcad"
     root.mkdir(parents=True)
     outside = tmp_path / "outside" / "model.step"
@@ -319,155 +420,44 @@ def test_acquire_refuses_existing_symlink_escape(grabcad_mod, monkeypatch, tmp_p
         # A directory junction exercises real redirection without Developer Mode.
         import _winapi
         _winapi.CreateJunction(str(outside.parent), str(link))
-    _search_page(monkeypatch, session, '<a href="/downloads/widget.step">file</a>')
     monkeypatch.setattr(session, "browser_download", lambda *_: pytest.fail("escaped download"))
     out = grabcad.ADAPTER.acquire({"url": MODEL})
     assert out["reason"] == "policy_refused" and out["original_reason"] == "unsafe_filename"
     assert outside.read_bytes() == b"preserve"
 
 
-def test_acquire_selects_exact_named_file(grabcad_mod, monkeypatch, tmp_path):
+def test_archive_gives_only_the_requested_format(grabcad_mod, monkeypatch, tmp_path):
     grabcad, session = grabcad_mod
-    _downloads_at(monkeypatch, tmp_path)
-    _search_page(monkeypatch, session, '<a href="/a.step">a.step</a><a href="/b.stp">b.stp</a>')
-
-    def download(url, site, dest):
-        assert url == "https://grabcad.com/b.stp"
-        dest.write_bytes(STEP)
-        return {"ok": True, "dest": str(dest)}
-
-    monkeypatch.setattr(session, "browser_download", download)
-    out = grabcad.ADAPTER.acquire({"url": MODEL, "format": "step", "filename": "b.stp"})
-    assert out["ok"] and out["format"] == "step"
-
-
-@pytest.mark.parametrize("names, reason", [
-    (["one.step", "two.step"], "unsupported"),
-    (["../escape.step"], "parse_failed"),
-])
-def test_archive_refuses_ambiguous_or_unsafe_members(grabcad_mod, monkeypatch, tmp_path, names, reason):
-    grabcad, session = grabcad_mod
-    _downloads_at(monkeypatch, tmp_path)
-    _search_page(monkeypatch, session, '<a href="/downloads/model.zip">Archive</a>')
-
-    def download(url, site, dest):
-        with zipfile.ZipFile(dest, "w") as archive:
-            for name in names:
-                archive.writestr(name, STEP)
-        return {"ok": True, "dest": str(dest)}
-
-    monkeypatch.setattr(session, "browser_download", download)
-    out = grabcad.ADAPTER.acquire({"url": MODEL, "format": "step"})
-    assert out["reason"] == reason and not out["ok"]
-    if reason == "unsupported":
-        assert set(out["candidates"]) == {"one.step", "two.step"}
-        assert out["selection_field"] == "archive_member"
-        assert out["ask_user"]["kind"] == "choice" and out["ask_user"]["suggested"] == "cancel"
-        assert {option["value"] for option in out["ask_user"]["options"]} == {
-            "cancel", "one.step", "two.step"}
-    else:
-        assert out["ask_user"] is None
-    assert not list((tmp_path / "downloads" / "grabcad").iterdir())
+    _model(monkeypatch, session, tmp_path, ["widget.zip"], contents={"model.step": STEP, "model.igs": IGES})
+    out = grabcad.ADAPTER.acquire({"url": MODEL, "format": "iges"})
+    assert out["ok"] and out["format"] == "iges" and out["member"] == "model.igs"
+    assert Path(out["archive_path"]).suffix == ".zip" and Path(out["artifact_path"]).read_bytes() == IGES
+    assert grabcad.ADAPTER.acquire({"url": MODEL, "format": "stl"})["reason"] == "unsupported"
 
 
 def test_archive_member_selection_is_explicit(grabcad_mod, monkeypatch, tmp_path):
     grabcad, session = grabcad_mod
-    _downloads_at(monkeypatch, tmp_path)
-    _search_page(monkeypatch, session, '<a href="/downloads/model.zip">Archive</a>')
-
-    def download(url, site, dest):
-        with zipfile.ZipFile(dest, "w") as archive:
-            archive.writestr("one.step", STEP)
-            archive.writestr("two.step", STEP)
-        return {"ok": True, "dest": str(dest)}
-
-    monkeypatch.setattr(session, "browser_download", download)
+    _model(monkeypatch, session, tmp_path, ["widget.zip"], contents={"one.step": STEP, "two.step": STEP})
     ambiguous = grabcad.ADAPTER.acquire({"url": MODEL})
-    assert ambiguous["selection_field"] == "archive_member"
-    for option in ambiguous["ask_user"]["options"][1:]:
-        name = option["value"]
-        out = grabcad.ADAPTER.acquire({"url": MODEL, ambiguous["selection_field"]: name})
+    assert ambiguous["reason"] == "unsupported" and ambiguous["selection_field"] == "archive_member"
+    assert ambiguous["ask_user"]["kind"] == "choice" and ambiguous["ask_user"]["suggested"] == "cancel"
+    assert not list((tmp_path / "downloads" / "grabcad").iterdir())
+    assert {option["value"] for option in ambiguous["ask_user"]["options"]} == {"cancel", "one.step", "two.step"}
+    for name in ambiguous["candidates"]:
+        out = grabcad.ADAPTER.acquire({"url": MODEL, "archive_member": name})
         assert out["ok"] and out["member"] == name and out["format"] == "step"
 
 
-def test_search_accepts_apostrophes_in_model_title(grabcad_mod, monkeypatch):
+def test_archive_refuses_unsafe_members(grabcad_mod, monkeypatch, tmp_path):
     grabcad, session = grabcad_mod
-    _search_page(monkeypatch, session, (
-        '<a class="modelLink" href="/library/test"><img class="previewImage" '
-        'alt="Designer\'s bracket" src="/images/bracket.jpg"></a>'))
-    hit = grabcad.ADAPTER.search("bracket")[0]
-    assert hit["title"] == "Designer's bracket"
-    assert hit["thumbnail"] == "https://grabcad.com/images/bracket.jpg"
-
-
-def test_archive_missing_requested_format_is_unsupported(grabcad_mod, monkeypatch, tmp_path):
-    grabcad, session = grabcad_mod
-    _downloads_at(monkeypatch, tmp_path)
-    _search_page(monkeypatch, session, '<a href="/downloads/model.zip">Archive</a>')
-
-    def download(url, site, dest):
-        with zipfile.ZipFile(dest, "w") as archive:
-            archive.writestr("part.step", STEP)
-        return {"ok": True, "dest": str(dest)}
-
-    monkeypatch.setattr(session, "browser_download", download)
-    assert grabcad.ADAPTER.acquire({"url": MODEL, "format": "iges"})["reason"] == "unsupported"
-
-
-def test_mixed_formats_prompt_and_selected_file_round_trips(grabcad_mod, monkeypatch, tmp_path):
-    grabcad, session = grabcad_mod
-    _downloads_at(monkeypatch, tmp_path)
-    _search_page(monkeypatch, session, '<a href="/first.step">first.step</a>'
-                                      '<a href="/second.igs">second.igs</a>')
+    _model(monkeypatch, session, tmp_path, ["widget.zip"], contents={"../escape.step": STEP})
     out = grabcad.ADAPTER.acquire({"url": MODEL})
-    assert out["candidates"] == ["first.step", "second.igs"]
-    assert out["selection_field"] == "filename"
-    assert out["ask_user"]["kind"] == "choice" and out["ask_user"]["suggested"] == "cancel"
-
-    def download(url, site, dest):
-        assert url in ("https://grabcad.com/first.step", "https://grabcad.com/second.igs")
-        dest.write_bytes(IGES if url.endswith(".igs") else STEP)
-        return {"ok": True, "dest": str(dest)}
-
-    monkeypatch.setattr(session, "browser_download", download)
-    for option in out["ask_user"]["options"][1:]:
-        name = option["value"]
-        chosen = grabcad.ADAPTER.acquire({"url": MODEL, out["selection_field"]: name})
-        assert chosen["ok"] and chosen["format"] == ("iges" if name.endswith(".igs") else "step")
+    assert out["reason"] == "parse_failed" and out["ask_user"] is None
+    assert not list((tmp_path / "downloads" / "grabcad").iterdir())
 
 
-def test_duplicate_filenames_offer_distinct_paths(grabcad_mod, monkeypatch, tmp_path):
+def test_archive_member_selects_the_archive_beside_a_loose_file(grabcad_mod, monkeypatch, tmp_path):
     grabcad, session = grabcad_mod
-    _downloads_at(monkeypatch, tmp_path)
-    _search_page(monkeypatch, session, '<a href="/one/a.step">a.step</a>'
-                                      '<a href="/two/a.step">a.step</a>')
-    out = grabcad.ADAPTER.acquire({"url": MODEL})
-    assert out["candidates"] == ["/one/a.step", "/two/a.step"]
-
-    def download(url, site, dest):
-        assert url == "https://grabcad.com/two/a.step"
-        dest.write_bytes(STEP)
-        return {"ok": True, "dest": str(dest)}
-
-    monkeypatch.setattr(session, "browser_download", download)
-    assert grabcad.ADAPTER.acquire({"url": MODEL, "filename": out["candidates"][1]})["ok"]
-
-
-def test_direct_file_and_archive_prompt_and_archive_member_selects_zip(grabcad_mod, monkeypatch, tmp_path):
-    grabcad, session = grabcad_mod
-    _downloads_at(monkeypatch, tmp_path)
-    _search_page(monkeypatch, session, '<a href="/a.step">a.step</a><a href="/all.zip">all.zip</a>')
-    out = grabcad.ADAPTER.acquire({"url": MODEL})
-    assert out["candidates"] == ["a.step", "all.zip"]
-    assert out["ask_user"]["kind"] == "choice"
-
-    def download(url, site, dest):
-        assert url == "https://grabcad.com/all.zip"
-        with zipfile.ZipFile(dest, "w") as archive:
-            archive.writestr("one.step", STEP)
-            archive.writestr("two.step", STEP)
-        return {"ok": True, "dest": str(dest)}
-
-    monkeypatch.setattr(session, "browser_download", download)
-    selected = grabcad.ADAPTER.acquire({"url": MODEL, "archive_member": "two.step"})
-    assert selected["ok"] and selected["member"] == "two.step"
+    _model(monkeypatch, session, tmp_path, ["a.step", "all.zip"], contents={"one.step": STEP, "two.step": STEP})
+    out = grabcad.ADAPTER.acquire({"url": MODEL, "archive_member": "two.step"})
+    assert out["ok"] and out["member"] == "two.step"

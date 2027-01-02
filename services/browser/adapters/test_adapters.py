@@ -59,12 +59,6 @@ GRABCAD_SEARCH_HTML = """
 </body></html>
 """
 
-GRABCAD_DETAIL_HTML = """
-<html><body>
-<a href="/downloads/widget-abc.step?token=1">Download STEP</a>
-</body></html>
-"""
-
 GRABCAD_LOGIN_WALL_HTML = '<html><body>Log in to GrabCAD <div id="user_email"></div></body></html>'
 
 TRACEPARTS_TERMS_HTML = """
@@ -269,50 +263,6 @@ def test_grabcad_search_propagates_fetch_failure(adapter_mods, monkeypatch):
     hits = grabcad.ADAPTER.search("widget")
     assert hits[0]["ok"] is False and hits[0]["reason"] == "no_profile"
     assert hits[0]["site"] == "grabcad" and hits[0]["op"] == "search"
-
-
-def test_grabcad_acquire_downloads_and_returns_provenance(adapter_mods, monkeypatch, tmp_path):
-    _adapters_pkg, grabcad, _traceparts, session, _amazon, _mcmaster, _jlcpcb, _pcbway = adapter_mods
-
-    def fake_fetch(url, site):
-        return {"ok": True, "content": GRABCAD_DETAIL_HTML}
-
-    def fake_download(url, site, dest):
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(b"ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;\n")
-        return {"ok": True, "dest": str(dest), "session_profile_used": "grabcad"}
-
-    monkeypatch.setattr(session, "browser_fetch", fake_fetch)
-    monkeypatch.setattr(session, "browser_download", fake_download)
-
-    result = grabcad.ADAPTER.acquire({"title": "Widget Abc", "url": "https://grabcad.com/library/widget-abc"})
-
-    assert result["ok"] is True
-    assert result["source_url"] == "https://grabcad.com/library/widget-abc"
-    assert result["session_profile_used"] == "grabcad"
-    assert "license_note" in result and result["license_note"]
-    assert result["artifact_kind"] == "cad" and result["format"] == "step"
-    assert result["artifact_path"].endswith(".step")
-
-
-def test_grabcad_acquire_login_wall_on_detail_page(adapter_mods, monkeypatch):
-    _adapters_pkg, grabcad, _traceparts, session, _amazon, _mcmaster, _jlcpcb, _pcbway = adapter_mods
-    monkeypatch.setattr(session, "browser_fetch",
-                        lambda url, site: {"ok": True, "content": GRABCAD_LOGIN_WALL_HTML})
-
-    result = grabcad.ADAPTER.acquire({"url": "https://grabcad.com/library/widget-abc"})
-    assert result["ok"] is False
-    assert result["reason"] == "login_required"
-
-
-def test_grabcad_acquire_no_download_link(adapter_mods, monkeypatch):
-    _adapters_pkg, grabcad, _traceparts, session, _amazon, _mcmaster, _jlcpcb, _pcbway = adapter_mods
-    monkeypatch.setattr(session, "browser_fetch",
-                        lambda url, site: {"ok": True, "content": "<html>nothing here</html>"})
-
-    result = grabcad.ADAPTER.acquire({"url": "https://grabcad.com/library/widget-abc"})
-    assert result["ok"] is False
-    assert result["reason"] == "unsupported"
 
 
 def test_grabcad_acquire_rejects_missing_url(adapter_mods):

@@ -60,8 +60,6 @@ std::string jstr(const nlohmann::json& j, const char* key,
 // software GL / automation. Mirror services/browser NATIVE_CHROME_LOGIN sites:
 // open real system Chrome, export cookies → Playwright profile + CEF warm so
 // headless browser_fetch / CEF daemon can reuse the session.
-// External linkage for the same reason as jstr: parts_vendors.cpp's vendor rows
-// forward-declare it so this bot-check rule has exactly one definition.
 // WebView2 is a regular on-screen browser, so the rule does not concern it.
 bool sitePrefersDesktopLogin(const std::string& site) {
 #ifdef CHUDWARE_ENABLE_WEBVIEW2

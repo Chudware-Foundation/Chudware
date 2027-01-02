@@ -268,6 +268,16 @@ def test_pdn_all_failed_nets_is_a_real_error(tools, board):
     _assert_context(r, "ecad_run_pdn(all-failed)")
 
 
+def test_pdn_says_what_to_do_when_memory_runs_out(tools, board, monkeypatch):
+    from services.ecad import pdn
+
+    def full(*a, **k):
+        raise MemoryError("Unable to allocate 30.6 MiB for an array")
+    monkeypatch.setattr(pdn, "solve_pdn", full)
+    r = _call(tools, "ecad_run_pdn", net="+5V", source_refs="J1", doc_id=board)
+    assert not r["ok"] and "memory" in r["error"] and "resolution_mm" in r["error"], r
+
+
 # ---------------------------------------------------------------------------- SI check
 
 def test_sicheck_length_match_group(tools, board):

@@ -21,6 +21,11 @@ fan-out. Never raises: a contract-shaped ``{ok:false, reason, hint}`` on bad inp
 """
 from __future__ import annotations
 
+import os
+import queue
+import threading
+import time
+from contextvars import copy_context
 from typing import Any
 
 
@@ -175,9 +180,65 @@ def _cad_adapters() -> list[Any]:
                      if getattr(a, "key", None) in _CAD_MODEL_SITES]
         if _cef_unavailable() or not driver.backend_available(driver.headless_backend()):
             available = [a for a in available if a.key == "printables"]
-        return sorted(available, key=lambda a: (a.key != "printables", a.key))
+        from .taxonomy import general_model_sites
+        general = general_model_sites()
+        return sorted(available, key=lambda a: (
+            a.key != "printables", general.index(a.key) if a.key in general else len(general), a.key))
     except Exception:  # noqa: BLE001 — no browser stack → RE fallback stands
         return []
+
+
+#: Sites asked at once, as in the hub's live search: each one renders a page.
+_CONCURRENT_SITES = 3
+
+
+def _search_all(adapters: list[Any], query: str) -> tuple[list[list], list[str]]:
+    """Each adapter's hits in order, and the sites that had not answered in time.
+
+    The sites that hold the most models come first, so a slow maker's site costs only itself.
+    """
+    try:
+        budget = float(os.environ.get("CHUDWARE_MATCH_MODEL_BUDGET_S") or 30.0)
+    except ValueError:
+        budget = 30.0
+    deadline = time.monotonic() + budget
+    waiting: queue.SimpleQueue = queue.SimpleQueue()
+    answers: queue.SimpleQueue = queue.SimpleQueue()
+    for item in enumerate(adapters):
+        waiting.put(item)
+
+    def work() -> None:
+        while time.monotonic() < deadline:
+            try:
+                index, adapter = waiting.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                hits = adapter.search(query)
+            except Exception:  # noqa: BLE001 — one bad adapter never sinks the fan-out
+                hits = []
+            answers.put((index, hits if isinstance(hits, list) else []))
+
+    for _ in range(min(_CONCURRENT_SITES, len(adapters))):
+        threading.Thread(target=copy_context().run, args=(work,), name="match-model", daemon=True).start()
+    found: dict[int, list] = {}
+    while len(found) < len(adapters):
+        try:
+            index, hits = answers.get(timeout=max(0.0, deadline - time.monotonic()))
+        except queue.Empty:
+            break
+        found[index] = hits
+    return ([found.get(index, []) for index in range(len(adapters))],
+            [str(getattr(adapter, "key", "")) for index, adapter in enumerate(adapters) if index not in found])
+
+
+def _relevance(product: dict, hit: dict) -> int:
+    """How well a hit's own title names the product, to order hits of one tier."""
+    from .search_relevance import live_relevant, score_record
+    record = {"part_id": _hit_part_id(hit), "title": _first_str(hit, ("title",)), "domain": "catalog",
+              "source": "live", "params": {"site": _hit_site(hit)}}
+    query = " ".join(filter(None, (product["mpn"], product["title"])))
+    return score_record(record, query) + (100 if live_relevant(record, product["mpn"] or query) else 0)
 
 
 def _standard_match(product: dict) -> dict | None:
@@ -250,22 +311,17 @@ def match_model(product: dict, *, limit: int = 8) -> dict:
     # STEP 2 — fan out across CAD-model adapters.
     query = prod["mpn"] or (f"{prod['brand']} {prod['title']}".strip())
     matches: list[dict] = [std] if std is not None else []
-    sites_searched = 0
+    relevance: dict[str, int] = {}
     raw_hits = 0
-    for adapter in _cad_adapters():
+    adapters = _cad_adapters()
+    answers, timed_out = _search_all(adapters, query)
+    for adapter, hits in zip(adapters, answers):
         site = getattr(adapter, "key", "")
-        sites_searched += 1
-        try:
-            hits = adapter.search(query)
-        except Exception:  # noqa: BLE001 — one bad adapter never sinks the fan-out
-            continue
-        if not isinstance(hits, list):
-            continue
         for hit in hits:
             if not isinstance(hit, dict):
                 continue
             # A login-required / degrade response is not a hit: skip (counted for
-            # coverage via sites_searched already), never a fabricated match.
+            # coverage via sites_searched), never a fabricated match.
             if hit.get("ok") is False:
                 continue
             raw_hits += 1
@@ -275,6 +331,8 @@ def match_model(product: dict, *, limit: int = 8) -> dict:
             pid = _hit_part_id(hit)
             hsite = _hit_site(hit) or site
             q = prod["mpn"] or _first_str(hit, ("title",)) or prod["title"]
+            url = _first_str(hit, ("url",))
+            relevance[pid] = _relevance(prod, hit)
             matches.append({
                 "part_id": pid,
                 "title": _first_str(hit, ("title",)),
@@ -283,11 +341,12 @@ def match_model(product: dict, *, limit: int = 8) -> dict:
                 "confidence": tier,
                 "score": _TIER_SCORE[tier],
                 "attach": tier == "exact",
-                "artifact_plan": {"how": "scrape_import", "site": hsite, "query": q},
+                "artifact_plan": {"how": "scrape_import", "site": hsite, "query": q,
+                                  **({"url": url} if url else {})},
             })
 
-    # Deterministic stable sort: score desc, then part_id.
-    matches.sort(key=lambda m: (-m["score"], m["part_id"]))
+    # Deterministic: confidence, then how well the title names the product, then part_id.
+    matches.sort(key=lambda m: (-m["score"], -relevance.get(m["part_id"], 0), m["part_id"]))
 
     has_exact = any(m["confidence"] == "exact" for m in matches)
     best = matches[0] if matches else None
@@ -313,5 +372,6 @@ def match_model(product: dict, *, limit: int = 8) -> dict:
         "matches": matches[:limit],
         "best": best,
         "fallback": fallback,
-        "coverage": {"sites_searched": sites_searched, "raw_hits": raw_hits},
+        "coverage": {"sites_searched": len(adapters), "raw_hits": raw_hits,
+                     **({"timed_out": timed_out} if timed_out else {})},
     }

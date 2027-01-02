@@ -577,6 +577,8 @@ def project_part_row(rec: Mapping[str, Any]) -> dict:
         row["category"] = params.get("reference_category")
     if isinstance(rec.get("offer"), Mapping):
         row.update(rec["offer"])
+    if params.get("model_formats"):
+        row["cad_formats"] = list(params["model_formats"])
     if thumbnail:
         row["thumbnail_url"] = thumbnail
     if "preview" in rec:

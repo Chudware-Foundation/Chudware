@@ -171,18 +171,28 @@ def _size_error(rec: dict, query: str) -> float | None:
     return worst
 
 
+def _is_model(rec: dict) -> bool:
+    return rec.get("source") == "live" and (rec.get("params") or {}).get("kind") == "model"
+
+
+def _has_solid(rec: dict) -> bool:
+    """Whether a live record is known to come as an exact solid, not only as a mesh."""
+    formats = (rec.get("params") or {}).get("model_formats") or []
+    return any(name in str(fmt).casefold() for fmt in formats for name in ("step", "iges"))
+
+
 def sort_key(rec: dict, query: str, score: int | None = None) -> tuple:
-    """Best first: score, then nearest size, then the plainest name ("Flat Washer"
-    before "Split Lock Washer" for a query that names neither)."""
+    """Best first: score, then nearest size, then a model known to be a solid, then the
+    plainest name ("Flat Washer" before "Split Lock Washer" for a query that names neither)."""
     error = _size_error(rec, query)
     name, extra = canonical_names(query), float("inf")
     title = str(rec.get("title") or "").casefold()
     # A bare "M8" names no kind of part, so there is no plainest one.
-    if rec.get("source") != "live" and any(_word_matches(word, title) for word in _query_parts(name)[1]):
+    if (rec.get("source") != "live" or _is_model(rec)) and any(_word_matches(word, title) for word in _query_parts(name)[1]):
         asked = set(_WORD.findall(name))
         extra = sum(word not in asked for word in _WORD.findall(title))
     return (-(score_record(rec, query) if score is None else score),
-            error if error is not None else float("inf"), extra,
+            error if error is not None else float("inf"), _is_model(rec) and not _has_solid(rec), extra,
             dispatch_rank(shipment(rec).get("shipping_status", "")) if rec.get("source") == "live" else 0)
 
 
@@ -293,6 +303,9 @@ def score_record(rec: dict, query: str) -> int:
         title_words = set(_WORD.findall(name))
         filename = str((rec.get("params") or {}).get("model_file") or "").casefold()
         file_words = set(_WORD.findall(filename))
+        if matched and _is_model(rec) and _has_solid(rec):
+            # A mesh of the same name cannot be edited; the library's own exact part (90) stays first.
+            score = max(score, min(89, score + 15))
         unexpected_accessory = bool((_ACCESSORY_WORDS & (title_words | file_words)) - set(terms))
         if unexpected_accessory:
             score = max(0, score - 20)
@@ -320,4 +333,7 @@ def score_record(rec: dict, query: str) -> int:
             score = max(50, score)
         else:
             score = min(49, score)
+    if (rec.get("source") == "live" and (rec.get("params") or {}).get("kind") == "document"
+            and "datasheet" not in terms):
+        score = min(60, score)  # a data sheet describes the part; it is not the part
     return score
