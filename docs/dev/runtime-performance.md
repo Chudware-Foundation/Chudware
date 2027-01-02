@@ -2807,34 +2807,37 @@ face with three edges, and as much again was spent beside it:
 - The reply for `cache.json` was there before the snapshot was made. It is now made after it. The B-rep
   cache stays in front: the STEP writer changes a flag of the curves that the cache stores.
 
-In a document with an imported mesh, `document.json` holds the text of the solid. The save copied that
-text for the document hash and for the size of the archive, and an autosave for the document it writes.
-Hash and size are now taken while the text is made (`CanonicalText`), without keeping it.
+The hash of every document, and its size for the archive, are now taken while `write_document_json` makes
+the text, without keeping it. For 900 features that takes 1.6 ms instead of 2.7. An autosave no longer
+copies the document of a part.
 
 After a snapshot of more than 4 MB the engine returns free memory to the system. The model lay in small
 pieces that the large blocks of the rest of the save do not fit in.
 
 Peak of a new daemon with tcmalloc in MB (24 when it starts). The autosave comes right after the
-import, the save six seconds later:
+import, the save six seconds later. The meshes are compared with the engine that already leaves the geometry
+text out of replies (see "Working on a part with a large import"), the plates with the one before it:
 
 | Document | Autosave | First save | Save of the same again |
 | --- | ---: | ---: | ---: |
-| curved mesh, 29,240 triangles | 1,040 → 728 | 1,046 → 666 | 727 → 653 |
-| curved mesh, 19,320 triangles | 686 → 573 | 647 → 495 | 469 → 448 |
+| curved mesh, 29,240 triangles | 861 → 543 | 752 → 483 | 452 → 418 |
+| curved mesh, 19,320 triangles | 568 → 365 | 539 → 345 | 317 → 303 |
 | plate, 1,600 holes in a pattern | 254 → 226 | 215 → 205 | 179 → 178 |
 | plate, 400 hole features | 126 → 124 | 129 → 126 | 122 → 122 |
 
-Saves take no longer. In two engines that saved in turns the new one was ahead by 0.3 ms of 10.8 for a
-plate with one hole, 1 of 20 ms for 25 holes, 10 of 227 ms for 400 and 0.4 of 4.6 s for the smaller mesh.
+Saves take no longer. In two engines that saved in turns the new one was ahead by 0.3 ms of 10 for a
+plate with one hole, 15 of 288 ms for 400 holes and 0.2 of 3.9 s for the smaller mesh.
 
 Imported curved meshes from about 38,000 triangles cannot be saved: their `document.json` is above 64 MiB.
 The save failed only after it had built the rest, with a peak of 1,836 MB for 48,840 triangles. It now
 fails first (`require_savable_size`), with the same message.
 
 400 random sets of bodies (mirrored, nested, reversed, open, invalid, empty) gave the same text as the
-kernel's writer. So did 632 files of 150 random histories (edits, face colours, names with accents and
-Japanese, assemblies of repeated, mirrored and nested parts) and 16 imported parts, in which every other
-entry was the same as well. Both engines read both sets with the same replies.
+kernel's writer. So did the files of 250 random histories (edits, face colours, names with accents and
+Japanese, assemblies of repeated, mirrored and nested parts) and of 16 imported parts, in which every other
+entry was the same as well. To compare nested assemblies, give each run an empty `XDG_CACHE_HOME`: a
+subassembly read from the assembly cache has solids of its own, so a part used inside and beside it is
+written twice. After a reopen that can still go either way, from run to run of one engine.
 
 Windows gets all of this except the return of free memory. Ruled out: writing one face at a time, which
 would also save the 6 KB a face. The kernel numbers the entities from the root down, and the curves of an
