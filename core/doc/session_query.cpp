@@ -18,7 +18,6 @@
 #include "materials/materials.h"
 #include "util/aicm_handoff.h"
 #include "util/resource_governor.h"
-#include "util/thread_pool.h"
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -3210,21 +3209,20 @@ aicm::AicmBody field_tessellate(Session& s, const CompileResult& r, int body_id)
 
 // Write the tessellated body + a single SCLR chunk via aicm-shm handoff (file fallback).
 std::string field_write_temp_aicm(Session& s, const aicm::AicmBody& body,
-                                  std::vector<uint8_t> chunk) {
-    std::vector<std::vector<uint8_t>> extras;
-    extras.push_back(std::move(chunk));
-    auto blob = std::make_shared<const std::vector<uint8_t>>(aicm::write_aicm({body}, extras));
-    if (blob->empty())
-        throw OpError("invalid_op", "failed to encode field aicm",
-                      {{"reason", "aicm encode failed"}});
+                                  const std::vector<uint8_t>& chunk) {
+    const aicm::PacketParts packet = aicm::aicm_parts(body, chunk);
+    std::vector<chudware::aicm_handoff::ByteRange> ranges;
+    size_t size = 0;
+    for (const auto& [data, bytes] : packet.parts) {
+        ranges.push_back({data, bytes});
+        size += bytes;
+    }
     static std::atomic<unsigned long long> seq{1};
     unsigned long long n = seq.fetch_add(1);
     std::string key = "field_" + std::to_string(n);
-    const auto size = blob->size();
     const auto study_budget = chudware::governor::budget_bytes();
     const auto budget = analysis_cache_budget(study_budget);
-    std::string uri = chudware::aicm_handoff::publish_shared(
-        key, std::move(blob), study_budget / 8);
+    std::string uri = chudware::aicm_handoff::publish_ranges(key, ranges, study_budget / 8);
     if (uri.empty())
         throw OpError("invalid_op", "failed to publish field aicm",
                       {{"reason", "aicm publish failed"}});
@@ -3523,7 +3521,7 @@ json doc_eval_draft(const std::string& doc_id, int body_id, const std::array<dou
 
     auto chunk = aicm::scalar_chunk(body.body_id, "draft", values, vmin, vmax);
     return json{
-        {"aicm_path", field_write_temp_aicm(s, body, std::move(chunk))},
+        {"aicm_path", field_write_temp_aicm(s, body, chunk)},
         {"min_draft_deg", any_finite ? json(static_cast<double>(vmin)) : json(nullptr)},
         {"max_draft_deg", any_finite ? json(static_cast<double>(vmax)) : json(nullptr)},
         {"threshold_deg", threshold},
@@ -3613,7 +3611,7 @@ json doc_eval_curvature(const std::string& doc_id, int body_id, const std::strin
     }
 
     auto chunk = aicm::scalar_chunk(body.body_id, "curvature_" + kind, values, vmin, vmax);
-    json out{{"aicm_path", field_write_temp_aicm(s, body, std::move(chunk))}};
+    json out{{"aicm_path", field_write_temp_aicm(s, body, chunk)}};
     out["min_curvature"] = any ? json(static_cast<double>(vmin)) : json(nullptr);
     out["max_curvature"] = any ? json(static_cast<double>(vmax)) : json(nullptr);
     out["kind"] = kind;
@@ -3801,7 +3799,7 @@ json doc_eval_thickness(const std::string& doc_id, int body_id, double resolutio
     const auto kind = [&](std::size_t i) { return f.opposing_cos[i] > -0.9f ? "taper" : "wall"; };
 
     auto chunk = aicm::scalar_chunk(study->body.body_id, "thickness", values, vmin, vmax);
-    json out{{"aicm_path", field_write_temp_aicm(s, study->body, std::move(chunk))}};
+    json out{{"aicm_path", field_write_temp_aicm(s, study->body, chunk)}};
     if (n_sampled > 0) {
         out["min_thickness_mm"] = static_cast<double>(vmin);
         out["max_thickness_mm"] = static_cast<double>(vmax);
@@ -3934,104 +3932,15 @@ json doc_mesh_wall_thickness(const json& params) {
         throw OpError("invalid_op", "resolution must be a non-negative number of mm",
                       {{"reason", "bad resolution"}});
 
-    // One vertex triple per triangle, carrying the triangle's own normal.
     const std::size_t nv = vertices.size() / 3;
-    const std::size_t nt = triangles.size() / 3;
-    for (std::size_t i = 0; i < 3 * nt; ++i)
+    for (std::size_t i = 0; i < triangles.size(); ++i)
         if (triangles[i] >= nv)
             throw OpError("invalid_op", "triangle index out of range",
                           {{"reason", "bad triangles"}, {"triangle", i / 3}});
-    chudware::geom::ThicknessMesh mesh;
-    mesh.pos.resize(9 * nt);
-    mesh.nrm.resize(9 * nt);
-    std::vector<uint8_t> degenerate(nt);  // no wall to offer
-    constexpr std::size_t kBlock = 4096;
-    chudware::pool::shared().parallel_for(static_cast<int>((nt + kBlock - 1) / kBlock), [&](int block) {
-        const std::size_t first = static_cast<std::size_t>(block) * kBlock;
-        for (std::size_t t = first; t < std::min(nt, first + kBlock); ++t) {
-            const float* v[3];
-            for (int k = 0; k < 3; ++k) v[k] = &vertices[3 * static_cast<std::size_t>(triangles[3 * t + k])];
-            double e1[3], e2[3];
-            for (int k = 0; k < 3; ++k) {
-                e1[k] = static_cast<double>(v[1][k]) - v[0][k];
-                e2[k] = static_cast<double>(v[2][k]) - v[0][k];
-            }
-            const double c[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2],
-                                 e1[0] * e2[1] - e1[1] * e2[0]};
-            const double len = std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
-            degenerate[t] = !(len > 0.0);
-            for (int k = 0; k < 3; ++k)
-                for (int a = 0; a < 3; ++a) {
-                    mesh.pos[9 * t + 3 * k + a] = v[k][a];
-                    mesh.nrm[9 * t + 3 * k + a] = static_cast<float>(c[a] / len);
-                }
-        }
-    });
-    // A vertex with the normal it had in the last triangle blocks nothing new.
-    std::vector<uint32_t> last(nv, std::numeric_limits<uint32_t>::max());
-    std::vector<bool> repeated;
-    repeated.reserve(3 * nt);
-    mesh.idx.reserve(3 * nt);
-    mesh.tri_group.reserve(nt);
-    for (std::size_t t = 0; t < nt; ++t) {
-        if (degenerate[t]) continue;
-        const std::size_t at = 3 * mesh.idx.size();
-        if (at != 9 * t)
-            for (std::vector<float>* values : {&mesh.pos, &mesh.nrm})
-                std::copy_n(values->begin() + 9 * t, 9, values->begin() + at);
-        const float* n = &mesh.nrm[at];
-        for (int k = 0; k < 3; ++k) {
-            uint32_t& before = last[triangles[3 * t + k]];
-            const float* m = before < mesh.idx.size() ? &mesh.nrm[3 * static_cast<std::size_t>(before)] : nullptr;
-            repeated.push_back(m && m[0] == n[0] && m[1] == n[1] && m[2] == n[2]);
-            before = static_cast<uint32_t>(mesh.idx.size());
-            mesh.idx.push_back(before);
-        }
-        mesh.tri_group.push_back(static_cast<uint32_t>(t));
-    }
-    mesh.pos.resize(3 * mesh.idx.size());
-    mesh.nrm.resize(3 * mesh.idx.size());
-    std::vector<uint32_t>().swap(last);
-    std::vector<float>().swap(vertices);
-    const double area = chudware::geom::mesh_area(mesh);
-    double h = 0.0;
-    auto blockers = chudware::geom::refine_to_budget(std::move(mesh), resolution, h);
-    // Query samples need only the coordinates and normals. Release connectivity
-    // before allocating the spatial indexes.
-    std::vector<uint32_t>().swap(blockers.idx);
-    std::vector<uint32_t>().swap(blockers.tri_group);
-    // Refinement appends its vertices, so the first ones are still those of the triangles.
-    // The others keep their order, which decides between equally near blockers.
-    const std::size_t n_blockers = blockers.n_verts();
-    std::size_t kept = 0;
-    for (std::size_t i = 0; i < n_blockers; ++i) {
-        if (i < repeated.size() && repeated[i]) continue;
-        for (std::vector<float>* values : {&blockers.pos, &blockers.nrm})
-            std::copy_n(values->begin() + 3 * i, 3, values->begin() + 3 * kept);
-        ++kept;
-    }
-    blockers.pos.resize(3 * kept);
-    blockers.nrm.resize(3 * kept);
-
-    double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
-    for (std::size_t i = 0; i + 2 < blockers.pos.size(); i += 3)
-        for (int k = 0; k < 3; ++k) {
-            lo[k] = std::min(lo[k], static_cast<double>(blockers.pos[i + k]));
-            hi[k] = std::max(hi[k], static_cast<double>(blockers.pos[i + k]));
-        }
-    const double diag = blockers.pos.empty()
-                            ? 0.0
-                            : std::sqrt((hi[0] - lo[0]) * (hi[0] - lo[0]) +
-                                        (hi[1] - lo[1]) * (hi[1] - lo[1]) +
-                                        (hi[2] - lo[2]) * (hi[2] - lo[2]));
-    // Coverage runs among the query samples, so its reach and tolerance follow their spacing.
     const std::size_t nq = points.size() / 3;
-    const double query_spacing = nq ? std::sqrt(area / static_cast<double>(nq)) : h;
-    chudware::geom::ThicknessOptions opt;
-    opt.coverage_radius_mm = std::max(10.0 * query_spacing, 0.1 * diag);
-    opt.coverage_tolerance_mm = 0.1 * std::max(h, query_spacing);
-    const chudware::geom::ThicknessResult f =
-        chudware::geom::measure_wall_thickness(blockers.pos, blockers.nrm, points, normals, opt);
+    const auto measured = chudware::geom::measure_mesh_thickness(
+        std::move(vertices), std::move(triangles), resolution, points, normals);
+    const chudware::geom::ThicknessResult& f = measured.field;
 
     json thickness = json::array(), opposing = json::array(), direction = json::array();
     for (json* values : {&thickness, &opposing, &direction})
@@ -4046,8 +3955,8 @@ json doc_mesh_wall_thickness(const json& params) {
                 {"thickness", std::move(thickness)},
                 {"opposing_cos", std::move(opposing)},
                 {"wall_direction", std::move(direction)},
-                {"spacing_mm", h},
-                {"n_blockers", n_blockers}};
+                {"spacing_mm", measured.spacing},
+                {"n_blockers", measured.n_blockers}};
 }
 
 json doc_push_pull(const std::string& doc_id, int body_id, int topo_id, double distance,

@@ -141,8 +141,8 @@ def best_bed_yaw(geom: BuildGeometry, params: PrintParams, outline=None) -> tupl
 
 
 def _support_metrics(geom, params):
-    nz = geom.normals[:, 2]
-    bed = (geom.triangle_tops <= _BED_TOL) & (nz < -0.999)
+    nz = geom.normal_z
+    bed = geom.on_bed(_BED_TOL) & (nz < -0.999)
     downward = (nz < -math.sin(math.radians(params.overhang_limit_deg)) - 1e-10) & ~bed
     ids = np.flatnonzero(downward)
     heights = geom.centroids_of(ids)[:, 2].copy()
@@ -181,7 +181,7 @@ def _support_metrics(geom, params):
 def _metrics(geom, params):
     support, overhang, contact, bed, supported = _support_metrics(geom, params)
     dims = geom.size
-    volume = abs(float(geom.triple_products.sum() / 6))
+    volume = abs(float(geom.signed_volumes[0] / 6))
     surface = float(geom.areas.sum())
     # Bounding shell approximation, capped at solid volume; same deterministic
     # extrusion model across candidates, not slicer volume or a time guarantee.
@@ -248,7 +248,7 @@ def _candidates(mesh):
         if not len(ids):
             continue
         area = float(model.areas[ids].sum())
-        normal = (model.normals[ids] * model.areas[ids, None]).sum(axis=0)
+        normal = (model.normals_of(ids) * model.areas[ids, None]).sum(axis=0)
         length = np.linalg.norm(normal)
         if length > 1e-12:
             planar.append((area, face_id, -normal / length))

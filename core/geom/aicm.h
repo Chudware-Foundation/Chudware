@@ -221,6 +221,15 @@ uint32_t append_body_chunks(std::vector<uint8_t>& out, const AicmBody& body);
 std::vector<uint8_t> write_aicm(const std::vector<AicmBody>& bodies,
                                 const std::vector<std::vector<uint8_t>>& extra_chunks = {});
 
+// The packet of one body, and of one more chunk if that is not empty, in parts that follow each
+// other: to publish or hash it without a second copy of the mesh. The parts point into this object,
+// the body and the chunk.
+struct PacketParts {
+    std::vector<uint8_t> head, tail;
+    std::vector<std::pair<const uint8_t*, size_t>> parts;
+};
+PacketParts aicm_parts(const AicmBody& body, const std::vector<uint8_t>& extra_chunk = {});
+
 // Convenience: serialize and write to a file. Returns false on open/write failure.
 bool write_aicm_file(const std::string& path, const std::vector<AicmBody>& bodies,
                      const std::vector<std::vector<uint8_t>>& extra_chunks = {});

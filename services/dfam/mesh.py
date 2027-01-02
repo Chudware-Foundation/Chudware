@@ -37,7 +37,9 @@ class PrintMesh:
 
     def __post_init__(self) -> None:
         self.vertices = np.asarray(self.vertices, dtype=np.float64).reshape(-1, 3)
-        self.triangles = np.asarray(self.triangles, dtype=np.int64).reshape(-1, 3)
+        self.triangles = np.asarray(self.triangles).reshape(-1, 3)
+        if self.triangles.dtype != np.int32:  # as the engine gives them: half the size
+            self.triangles = self.triangles.astype(np.int64, copy=False)
         self.tri_face = np.asarray(self.tri_face, dtype=np.int32).reshape(-1)
         if not len(self.vertices) or not len(self.triangles):
             raise ValueError("print mesh must contain vertices and triangles")
@@ -51,7 +53,7 @@ class PrintMesh:
             raise ValueError("face index out of range")
         keep = np.empty(len(self.triangles), dtype=bool)
         for part in blocks(len(keep)):
-            t = self.vertices[self.triangles[part]]
+            t = self.vertices.take(self.triangles[part], axis=0)
             keep[part] = row_lengths(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])) > 1e-12
         if not keep.all():
             self.triangles = self.triangles[keep]
