@@ -104,15 +104,7 @@ std::string fmt4g(double x) {
 // Centre of mass of a sub-shape, matching the describe convention: edges report the
 // LinearProperties midpoint, faces the SurfaceProperties centroid (BRepGProp centre of
 // mass). Mirrors dress.py::_mass_center.
-gp_Pnt subshape_centroid(const TopoDS_Shape& sub, TopAbs_ShapeEnum kind) {
-    GProp_GProps props;
-    if (kind == TopAbs_FACE) {
-        BRepGProp::SurfaceProperties(sub, props);
-    } else {  // edges (and any 1D sub-shape)
-        BRepGProp::LinearProperties(sub, props);
-    }
-    return props.CentreOfMass();
-}
+gp_Pnt subshape_centroid(const TopoDS_Shape& sub) { return measure_subshape(sub).centroid; }
 
 // Map a target centroid to the NEAREST UNIQUE sub-shape of `shape` of the given kind,
 // within `tol`. `shape` is enumerated via TopExp::MapShapes (which de-duplicates, so a
@@ -130,7 +122,7 @@ TopoDS_Shape nearest_unique_subshape(const TopoDS_Shape& shape, TopAbs_ShapeEnum
     double best_d2 = std::numeric_limits<double>::infinity();
     for (int i = 1; i <= uniq.Extent(); ++i) {
         const TopoDS_Shape& sub = uniq(i);
-        gp_Pnt c = subshape_centroid(sub, kind);
+        gp_Pnt c = subshape_centroid(sub);
         double dx = c.X() - target.x();
         double dy = c.Y() - target.y();
         double dz = c.Z() - target.z();
@@ -170,10 +162,9 @@ TopoInfo unique_edge_info(const TopoDS_Edge& e, int idx) {
     BRepAdaptor_Curve ac(e);
     GeomAbs_CurveType ct = ac.GetType();
     info.surf = edge_curve_string(ct);
-    GProp_GProps props;
-    BRepGProp::LinearProperties(e, props);
-    info.measure = props.Mass();
-    gp_Pnt cm = props.CentreOfMass();
+    const SubshapeMeasure measured = measure_subshape(e);
+    info.measure = measured.size;
+    const gp_Pnt& cm = measured.centroid;
     info.centroid = Eigen::Vector3d(cm.X(), cm.Y(), cm.Z());
     try {
         if (ct == GeomAbs_Line) {
@@ -1025,18 +1016,18 @@ QueryGeometry::QueryGeometry(const TopoDS_Shape& shape, const std::string& of,
     TopTools_IndexedMapOfShape uniq;
     TopExp::MapShapes(shape, kind, uniq);
     cands.resize(uniq.Extent());
+    MeasureOnce::Known* const known = MeasureOnce::current();
     const auto fingerprint = [&](int i) {
         QCand& c = cands[i];
         c.shp = uniq(i + 1);
         c.index = i;
-        GProp_GProps props;
+        const SubshapeMeasure measured = measure_subshape(c.shp, known);
         // I3 — captured for the representative-direction computation (after centroid known).
         GeomAbs_SurfaceType face_st = GeomAbs_OtherSurface;
         std::optional<Eigen::Vector3d> plane_axis;  // signed outward plane normal
         std::optional<Eigen::Vector3d> axis_loc;    // a point ON the cyl/cone axis
         if (want_face) {
             TopoDS_Face f = TopoDS::Face(c.shp);
-            BRepGProp::SurfaceProperties(f, props);
             BRepAdaptor_Surface ad(f);
             GeomAbs_SurfaceType st = ad.GetType();
             face_st = st;
@@ -1080,7 +1071,6 @@ QueryGeometry::QueryGeometry(const TopoDS_Shape& shape, const std::string& of,
             } catch (const Standard_Failure&) { c.axis = std::nullopt; }
         } else {
             TopoDS_Edge e = TopoDS::Edge(c.shp);
-            BRepGProp::LinearProperties(e, props);
             BRepAdaptor_Curve ad(e);
             GeomAbs_CurveType ct = ad.GetType();
             c.surf = q_curve_type(ct);
@@ -1094,8 +1084,8 @@ QueryGeometry::QueryGeometry(const TopoDS_Shape& shape, const std::string& of,
                 }
             } catch (const Standard_Failure&) { c.axis = std::nullopt; }
         }
-        c.measure = props.Mass();
-        gp_Pnt cm = props.CentreOfMass();
+        c.measure = measured.size;
+        gp_Pnt cm = measured.centroid;
         c.centroid = Eigen::Vector3d(cm.X(), cm.Y(), cm.Z());
         // Cylinder/cone: the centroid's foot on the surface axis (c.axis is unit here).
         if (want_face && c.axis && axis_loc)

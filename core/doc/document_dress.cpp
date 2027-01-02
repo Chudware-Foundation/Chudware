@@ -1767,7 +1767,7 @@ void DocumentCompiler::build_hole(const json& feat, const std::string& id, const
     if (tool_union.IsNull())
         throw std::runtime_error("hole: tool union (fuse) failed");
 
-    TopoDS_Shape out = ::geom::cut(body, tool_union);
+    TopoDS_Shape out = ::geom::cut(body, tool_union, outward_solids(body, tool_union));
     if (out.IsNull())
         throw std::runtime_error("hole: boolean cut produced an empty shape");
 
@@ -1798,7 +1798,7 @@ void DocumentCompiler::build_hole(const json& feat, const std::string& id, const
         const TopoDS_Shape thru_union = ::geom::combine_tools(
             ::geom::make_hole_tools(lifted, drill_dir, style, thru_dims));
         if (!thru_union.IsNull()) {
-            TopoDS_Shape thru_out = ::geom::cut(body, thru_union);
+            TopoDS_Shape thru_out = ::geom::cut(body, thru_union, outward_solids(body, thru_union));
             if (!thru_out.IsNull()) {
                 GProp_GProps gp_thru;
                 BRepGProp::VolumeProperties(thru_out, gp_thru);

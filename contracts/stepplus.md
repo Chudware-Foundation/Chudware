@@ -737,3 +737,17 @@ and saved that mesh. The geometry in those files is right, so the engine key sta
   cannot be and the source file is not there either, the import feature fails with the reason.
 - The ids of `cache-local/` (§45) changed, so builds kept from before the list are not used. Each
   affected file is verified once more in the background.
+
+## 48. A saved file is one that opens (2027-01-01, additive)
+
+The writer of `.step+` and `.draw+` applies the reader's admission limits (4,096 entries, 64 MiB per
+required entry, 256 MiB in all, ratio 200) to the finished archive before it takes the place of the target.
+
+- A save that the reader would refuse fails with an `io_error` that names the limit, and the file that was
+  there stays as it was.
+- An entry that deflates beyond the ratio limit is stored. Readers of every version accept it.
+- `cache/views.json` of a `.draw+` is written without indentation. Above 64 MiB it is left out and
+  `drawing_save_standalone` returns a `warning`; opening draws the views from the source. When the source is
+  missing, the save is refused, because the views are all that is left of it.
+- A reader skips a `cache/views.json` above 64 MiB (`entry_limit`) instead of refusing the drawing, so
+  drawings that earlier versions saved this way open.

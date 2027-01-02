@@ -62,7 +62,7 @@ std::vector<SourceTopology> index_source_topology(const std::vector<TopoDS_Shape
 // (sids from `topology`, one entry per shape) are present only when `topology` is given.
 // A failure (bad orientation / OCCT throw) is CONTAINED: error is set + geometry
 // empty (never throws across this boundary), mirroring the Python contract.
-// `lines` (hide_lines of the same shapes, orientation and topology) skips the hidden-line
+// `lines` (hide_lines of the same shapes and orientation) skips the hidden-line
 // removal, which is nearly all of the work.
 struct ViewLines;
 nlohmann::json project_view(const std::vector<TopoDS_Shape>& shapes,
@@ -76,8 +76,7 @@ nlohmann::json project_view(const std::vector<TopoDS_Shape>& shapes,
 // result serves every scale, position and show_hidden. The views are worked out in parallel.
 // Null for a view that failed; project_view reports why.
 std::vector<std::shared_ptr<const ViewLines>> hide_lines(
-    const std::vector<TopoDS_Shape>& shapes, const std::vector<std::string>& orientations,
-    const std::vector<SourceTopology>* topology);
+    const std::vector<TopoDS_Shape>& shapes, const std::vector<std::string>& orientations);
 
 // HLR-project the CUT model for a section view + the hatched section-face polygons.
 // `plane` is {normal:[x,y,z], point:[x,y,z]} (explicit world plane). Returns the
@@ -87,7 +86,7 @@ std::vector<std::shared_ptr<const ViewLines>> hide_lines(
 // it was cut from. The 2D cut_line parent-frame form is
 // DEFERRED (the explicit-plane form is the gate).
 // `kept` keeps the cut bodies and their lines, which are nearly all of the work, for the next
-// call with the same shapes, plane and topology: they serve every scale, position, hatch style
+// call with the same shapes and plane: they serve every scale, position, hatch style
 // and show_hidden. An empty one is filled. A plane that differs by a rounding error will do: the
 // section is drawn at the plane of the cut.
 struct SectionCut;

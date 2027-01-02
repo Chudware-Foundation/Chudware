@@ -23,8 +23,11 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <tuple>
+#include <utility>
 
 #include <Bnd_Box.hxx>
 #include <BRepAdaptor_Curve.hxx>
@@ -36,12 +39,14 @@
 #include <GProp_GProps.hxx>
 #include <GeomAbs_CurveType.hxx>
 #include <GeomAbs_SurfaceType.hxx>
+#include <NCollection_DataMap.hxx>
 #include <TopAbs.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Vec.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
@@ -194,6 +199,37 @@ std::optional<TopoInfo::Torus> face_torus(const TopoDS_Face& f) {
         return std::nullopt;
     }
 }
+
+struct MeasureOnce::Known {
+    std::mutex mutex;
+    NCollection_DataMap<TopoDS_Shape, SubshapeMeasure> shapes;  // by geometry, place and orientation
+};
+
+namespace {
+// Owned, because a crash in the kernel can leave a build without running destructors.
+thread_local std::shared_ptr<MeasureOnce::Known> t_known;
+}  // namespace
+
+MeasureOnce::MeasureOnce() : outer_(std::exchange(t_known, std::make_shared<Known>())) {}
+MeasureOnce::~MeasureOnce() { t_known = std::move(outer_); }
+MeasureOnce::Known* MeasureOnce::current() { return t_known.get(); }
+
+SubshapeMeasure measure_subshape(const TopoDS_Shape& face_or_edge, MeasureOnce::Known* known) {
+    if (known) {
+        std::lock_guard<std::mutex> lock(known->mutex);
+        if (const SubshapeMeasure* made = known->shapes.Seek(face_or_edge)) return *made;
+    }
+    GProp_GProps props;
+    if (face_or_edge.ShapeType() == TopAbs_FACE) BRepGProp::SurfaceProperties(face_or_edge, props);
+    else BRepGProp::LinearProperties(face_or_edge, props);
+    const SubshapeMeasure made{props.Mass(), props.CentreOfMass()};
+    if (known) {
+        std::lock_guard<std::mutex> lock(known->mutex);
+        known->shapes.Bind(face_or_edge, made);
+    }
+    return made;
+}
+
 namespace {
 
 // Exact one-face descriptor shared by full-body enumeration and viewport picks.
@@ -204,10 +240,9 @@ TopoInfo face_info(const TopoDS_Face& face, int idx, const TopoDS_Shape& shape,
     GeomAbs_SurfaceType st = adaptor.GetType();
 
     // Centroid + area via surface mass properties (props.CentreOfMass()).
-    GProp_GProps props;
-    BRepGProp::SurfaceProperties(face, props);
-    double area = props.Mass();
-    gp_Pnt cm = props.CentreOfMass();
+    const SubshapeMeasure measured = measure_subshape(face);
+    double area = measured.size;
+    gp_Pnt cm = measured.centroid;
     Eigen::Vector3d centroid(cm.X(), cm.Y(), cm.Z());
 
     // Axis — plane normal, cylinder/cone axis only (matches the Python oracle).
@@ -317,10 +352,9 @@ TopoInfo edge_info(const TopoDS_Edge& edge, int idx) {
     GeomAbs_CurveType ct = adaptor.GetType();
 
     // Centroid (midpoint) + length via linear mass properties.
-    GProp_GProps props;
-    BRepGProp::LinearProperties(edge, props);
-    double length = props.Mass();
-    gp_Pnt cm = props.CentreOfMass();
+    const SubshapeMeasure measured = measure_subshape(edge);
+    double length = measured.size;
+    gp_Pnt cm = measured.centroid;
     Eigen::Vector3d centroid(cm.X(), cm.Y(), cm.Z());
 
     // Axis — line direction, circle axis only (matches the Python oracle; an

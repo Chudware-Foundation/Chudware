@@ -274,10 +274,10 @@ TopoDS_Shape fuse_touching(const TopoDS_Shape& a, const TopoDS_Shape& b, double 
     return TopoDS_Shape();
 }
 
-TopoDS_Shape cut(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+TopoDS_Shape cut(const TopoDS_Shape& a, const TopoDS_Shape& b, bool outward) {
     // Cut is asymmetric: the result is a's material with b removed (a − b).
     if (b.IsNull()) return a;
-    return run_pair<CutOperation>(a, b);
+    return run_pair<CutOperation>(a, b, nullptr, outward);
 }
 
 TopoDS_Shape cut_unify(const TopoDS_Shape& a, const TopoDS_Shape& b) {

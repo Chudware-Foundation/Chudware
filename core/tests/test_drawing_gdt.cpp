@@ -1691,6 +1691,42 @@ TEST_CASE("Standalone draw+ embeds its source and falls back to stale cached vie
     fs::remove(source_path, ec);
 }
 
+TEST_CASE("A container that is saved opens again") {
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / "chudware_container_limits.draw+";
+    const json drawing{{"schema", "aicad.drawing/1"}, {"name", "Limits"}};
+    const auto save = [&](const std::map<std::string, std::string>& extra) {
+        std::string problem;
+        try {
+            doc::editable_container_save(drawing, path.string(), extra, "aicad.draw+/1", "drawing", ".draw+");
+        } catch (const doc::OpError& e) { problem = e.what(); }
+        return problem;
+    };
+    const auto open = [&] { return doc::editable_container_open(path.string(), "aicad.draw+/", ".draw+"); };
+
+    // Text that packs tighter than the reader admits is stored.
+    const std::string repeated(1 << 21, 'a');
+    CHECK(save({{"notes", repeated}, {"short", std::string(3000, 'b')}}) == "");
+    CHECK(open().extra.at("notes") == repeated);
+    CHECK(open().extra.at("short") == std::string(3000, 'b'));
+
+    // Views that are too large are left out, not a reason to refuse the drawing.
+    std::string large;
+    while (large.size() <= doc::kMaxEditableEntryBytes) large += std::to_string(large.size()) + ' ';
+    CHECK(save({{"cache/views.json", large}, {"notes", "kept"}}) == "");
+    const auto reopened = open();
+    CHECK(reopened.extra.count("cache/views.json") == 0);
+    CHECK(reopened.skipped.at("cache/views.json") == "entry_limit");
+    CHECK(reopened.extra.at("notes") == "kept");
+
+    // What the reader would refuse is not written, and the file before it stays.
+    CHECK(save({{"unknown", large}}).find("could not be opened again") != std::string::npos);
+    std::map<std::string, std::string> many;
+    for (int i = 0; i < 4096; ++i) many["entry-" + std::to_string(i)] = "";
+    CHECK(save(many).find("could not be opened again") != std::string::npos);
+    CHECK(open().extra.at("notes") == "kept");
+    std::filesystem::remove(path);
+}
+
 TEST_CASE("Moving and rescaling a parent carries dimensions and derived cuts") {
     const std::string src = make_block();
     const std::string did =

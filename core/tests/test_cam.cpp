@@ -1859,6 +1859,9 @@ TEST_CASE("session: CAM archives admit metadata and bound actual inflate before 
     };
 
     std::string bytes = cam_fixture_zip({{"job.json", R"({"name":"budget"})"}});
+    cam_zip_u32(bytes, cam_zip_directory(bytes) + 24, 256 * 1024 * 1024);
+    refuse_bytes(bytes, "entry byte limit");
+    bytes = cam_fixture_zip({{"notes", "a"}, {"job.json", "{}"}});
     cam_zip_u32(bytes, cam_zip_directory(bytes) + 24, 64 * 1024 * 1024 + 1);
     refuse_bytes(bytes, "entry byte limit");
     refuse_bytes(cam_fixture_zip({{"job.json", std::string(1024 * 1024, ' ')}}),
@@ -1957,8 +1960,9 @@ TEST_CASE("session: CAM archive JSON work is bounded and saved recipes remain ed
     };
     refused_parse("{\"post_options\":" + std::string(256, '[') + "0" +
                   std::string(256, ']') + "}");
+    // 20 MB of text that would take more than 512 MB as values.
     std::string many_values = "{\"post_options\":{\"values\":[";
-    for (int i = 0; i < 1000000; ++i) many_values += "0,";
+    for (int i = 0; i < 6800000; ++i) many_values += "{},";
     many_values += "0]}}";
     refused_parse(many_values);
     const std::string after = cam_new({{"name", "after parse refusal"}}).at("doc_id");
@@ -1997,6 +2001,60 @@ TEST_CASE("session: CAM archive JSON work is bounded and saved recipes remain ed
     const std::string reopened = cam_open(fixture.path.string()).at("doc_id");
     CHECK(cam_tree(reopened).at("tree").at("name") == "Human edit");
     CHECK(cam_close(reopened));
+    CHECK(cam_close(doc));
+}
+
+TEST_CASE("session: every job that is saved opens again") {
+    CamArchiveFixture fixture;
+    const std::string path = fixture.path.string();
+    const auto bytes = [&] {
+        std::ifstream in(fixture.path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    const std::string doc = cam_new({{"name", "Large"}}).at("doc_id");
+
+    // A 3D operation carries its mesh: 1.1 million numbers, more than an open took once.
+    TriMesh mesh;
+    constexpr int side = 350;
+    for (int y = 0; y < side; ++y)
+        for (int x = 0; x < side; ++x) mesh.verts.push_back({x * 0.37, y * 0.41, (x * y % 7) * 0.3});
+    for (int y = 0; y + 1 < side; ++y)
+        for (int x = 0; x + 1 < side; ++x) {
+            const int i = y * side + x;
+            mesh.tris.push_back({i, i + 1, i + side});
+            mesh.tris.push_back({i + 1, i + side + 1, i + side});
+        }
+    const json added = cam_apply_ops(doc, -1, json::array({
+        {{"op", "add_tool"}, {"tool", {{"number", 1}, {"type", "endmill_ball"}, {"diameter", 4}}}},
+        {{"op", "add_setup"}, {"ref", "S"}, {"setup", {{"stock", {{"type", "box"}, {"min", {0, 0, -5}}, {"max", {130, 144, 2}}}}}}}}));
+    cam_apply_ops(doc, -1, json::array({
+        {{"op", "add_operation"}, {"setup_id", added.at("id_map").at("S")},
+         {"operation", {{"type", "parallel3d"}, {"tool_number", 1}, {"geometry", {{"mesh", to_json(mesh)}}}}}},
+        {{"op", "add_operation"}, {"setup_id", added.at("id_map").at("S")},
+         {"operation", {{"type", "face"}, {"tool_number", 1}}}}}));
+    cam_save(doc, path);
+    const std::string reopened = cam_open(path).at("doc_id");
+    CHECK(cam_job_json(reopened) == cam_job_json(doc));
+    CHECK(cam_close(reopened));
+
+    // Text that packs tighter than an open admits.
+    const json notes{{"notes", std::string(1 << 20, 'a')}};
+    cam_apply_ops(doc, -1, json::array({{{"op", "set_post"}, {"post_options", notes}}}));
+    cam_save(doc, path);
+    const std::string packed = cam_open(path).at("doc_id");
+    CHECK(cam_job_json(packed).at("post_options") == notes);
+    CHECK(cam_close(packed));
+
+    // What could not be opened is not written, and the file before it stays.
+    json deep = 0;
+    for (int i = 0; i < 200; ++i) deep = json::array({deep});
+    cam_apply_ops(doc, -1, json::array({{{"op", "set_post"}, {"post_options", {{"deep", deep}}}}}));
+    const std::string before = bytes();
+    std::string message;
+    try { cam_save(doc, path); } catch (const OpError& e) { message = e.what(); }
+    CHECK(message.find("not saved") != std::string::npos);
+    CHECK(bytes() == before);
+    CHECK(std::distance(std::filesystem::directory_iterator(fixture.directory), {}) == 1);
     CHECK(cam_close(doc));
 }
 
