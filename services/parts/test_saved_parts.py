@@ -274,3 +274,61 @@ def test_names_in_other_scripts_are_kept_apart():
     for n, name in enumerate(names):
         assert save(product_url=f"https://example.com/{n}", name=name)["ok"]
     assert sorted(r["title"].split(" ")[0] for r in records()) == sorted(names)
+
+
+GRABCAD = "https://grabcad.com/library/sg90-servo-1"
+LIVE = "catalog:grabcad::" + GRABCAD
+
+
+@pytest.fixture
+def vendor(monkeypatch, step):
+    """A vendor page that gives ``step``, or refuses with ``answer``; counts the requests."""
+    from services import parts
+    state = {"asked": 0, "answer": {
+        "part_id": LIVE, "domain": "catalog", "title": "SG90 Servo", "source": "live",
+        "params": {"site": "grabcad", "thumbnail": "https://grabcad.com/card.jpg"},
+        "license_note": "Read the licence.", "geometry_ref": {"kind": "import_file", "path": str(step)}}}
+
+    def get(part_id, *, include_live=True, acquire=False):
+        if not include_live:
+            return None
+        state["asked"] += 1
+        return state["answer"]
+    monkeypatch.setattr(parts, "get", get)
+    return state
+
+
+def test_a_fetched_model_joins_the_library_and_is_not_fetched_twice(vendor, step):
+    first = parts_library.acquire_part(LIVE)
+    saved = records("sg90")
+    assert len(saved) == 1 and saved[0]["part_id"] == first["library_part_id"] and saved[0]["title"]
+    kept = Path(saved[0]["geometry_ref"]["path"])
+    assert kept != step and kept.read_text() == STEP
+    row = vendor_parts.list_parts()[0]
+    assert row["supplier"] == "GrabCAD" and row["product_url"] == GRABCAD
+    assert row["notes"] == "Read the licence." and row["image_url"] == "https://grabcad.com/card.jpg"
+    again = parts_library.acquire_part(LIVE, offline=True)
+    assert vendor["asked"] == 1 and again["geometry_ref"]["path"] == str(kept)
+    assert again["part_id"] == LIVE and again["library_part_id"] == first["library_part_id"]
+
+
+def test_a_removed_model_is_fetched_again(vendor):
+    saved = parts_library.acquire_part(LIVE)["library_part_id"]
+    assert remove(saved)["ok"]
+    parts_library.acquire_part(LIVE)
+    assert vendor["asked"] == 2
+
+
+def test_a_vendor_refusal_reaches_the_caller_whole(vendor):
+    from services.parts import worker_rpc
+    vendor["answer"] = refusal = {"ok": False, "reason": "login_required", "hint": "Sign in.",
+                                  "files": [{"name": "a.step", "format": "step"}]}
+    assert parts_library.acquire_part(LIVE) == refusal
+    assert worker_rpc._part_acquire({"part_id": LIVE}, lambda _e: None) == refusal
+    assert records() == []
+
+
+def test_a_library_that_cannot_be_written_only_costs_the_copy(vendor, monkeypatch, step):
+    monkeypatch.setattr(saved_parts, "save", lambda _p: (_ for _ in ()).throw(OSError("disk full")))
+    got = parts_library.acquire_part(LIVE)
+    assert got["geometry_ref"]["path"] == str(step) and "library_part_id" not in got

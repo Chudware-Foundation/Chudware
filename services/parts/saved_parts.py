@@ -6,6 +6,7 @@ vendor that refuses automated requests makes no difference. See contracts/parts.
 """
 from __future__ import annotations
 
+import logging
 import math
 import os
 import re
@@ -19,6 +20,8 @@ from typing import Callable
 
 from services.parts import vendor_parts
 from services.parts.vendor_parts import VendorPart, slug
+
+log = logging.getLogger(__name__)
 
 #: Formats the engine imports. A ZIP holding one of them is unpacked.
 CAD_SUFFIXES = (".step", ".stp", ".iges", ".igs", ".brep", ".stl", ".3mf", ".obj", ".zip")
@@ -331,6 +334,35 @@ def records(query: str = "") -> list[dict]:
     return [_record(row) for row in rows
             if all(word in " ".join(str(row.get(k) or "") for k in (
                 "supplier", "part_number", "description", "notes", "product_url")).casefold() for word in words)]
+
+
+def copy_of(product_url: str) -> dict | None:
+    """The saved part with a CAD file that came from this page, if there is one."""
+    try:
+        link = clean_link(product_url)
+    except SavedPartError:
+        return None
+    return next((_record(row) for row in vendor_parts.list_parts()
+                 if link and row.get("saved") and row.get("product_url") == link
+                 and row.get("cad_path") and Path(row["cad_path"]).is_file()), None)
+
+
+def keep_download(*, product_url: str, name: str, cad_path: str, site: str = "", image_url: str = "",
+                  notes: str = "") -> str:
+    """Save a CAD model fetched from its page, so the next search finds it. Returns its part_id.
+
+    The caller already has the file, so a library that cannot be written only costs the copy.
+    """
+    from services.agent.request_context import in_cell
+    if in_cell():
+        return ""
+    try:
+        from services.parts.gui_rpc import _site_label
+        return str(save({"product_url": product_url, "name": name, "cad_path": cad_path, "image_url": image_url,
+                         "supplier": _site_label(site) if site else "", "notes": notes})["record"].get("part_id") or "")
+    except Exception as exc:  # noqa: BLE001
+        log.warning("could not keep %s in the parts library: %s", product_url, exc)
+        return ""
 
 
 def _reply(action: Callable[[], dict]) -> dict:

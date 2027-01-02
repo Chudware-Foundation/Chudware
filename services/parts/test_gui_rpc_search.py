@@ -172,6 +172,48 @@ def test_manifest_record_download_and_insert_use_shared_acquisition(monkeypatch,
     assert calls[-1][1]["record"] == acquired
 
 
+def test_solid_models_rank_before_meshes_but_after_the_librarys_own_part():
+    from services.parts.search_relevance import score_record, sort_key
+
+    def live(title, formats=()):
+        return {"part_id": f"catalog:x::{title}", "title": title, "domain": "catalog", "source": "live",
+                "params": {"site": "x", "kind": "model", "model_formats": list(formats)}}
+
+    mesh, solid = live("SG90 Servo Valve Control"), live("SG90 - Micro Servo", ["STEP or IGES"])
+    assert sorted([mesh, solid], key=lambda rec: sort_key(rec, "sg90 servo"))[0] is solid
+    plain, gadget = live("SG90 Servo", ["step"]), live("SG90 Servo Motor Module for Arduino", ["step"])
+    assert sorted([gadget, plain], key=lambda rec: sort_key(rec, "sg90 servo"))[0] is plain
+    own = {"part_id": "bearing:608", "title": "Deep-Groove Ball Bearing 608", "designation": "608",
+           "domain": "bearing", "params": {}}
+    assert score_record(own, "608 bearing") > score_record(live("608 Bearing", ["step"]), "608 bearing")
+
+
+def test_a_data_sheet_ranks_behind_the_part_unless_asked_for():
+    from services.parts.search_relevance import score_record
+    sheet = {"part_id": "catalog:x::sheet", "title": "SG90", "domain": "catalog", "source": "live",
+             "params": {"site": "x", "kind": "document", "mpn": "SG90"}}
+    servo = {**sheet, "title": "SG90 - Micro Servo", "params": {"site": "x", "kind": "model"}}
+    assert score_record(sheet, "sg90 servo") < score_record(servo, "sg90 servo")
+    assert score_record(sheet, "sg90 datasheet") >= 90
+
+
+def test_grabcad_is_asked_before_the_shops():
+    from services.parts.gui_rpc import _compute_routing
+    assert _compute_routing({"query": "xt60 connector"})["route_sites"][0] == "grabcad"
+
+
+@pytest.mark.parametrize("query", ["sg90 servo", "NEMA 17 stepper motor 60mm"])
+def test_a_guessed_category_does_not_hide_the_users_own_parts(monkeypatch, query):
+    from services import parts
+    from services.parts.gui_rpc import _compute_routing, _local_records
+    asked = []
+    monkeypatch.setattr(parts, "search", lambda q, *, domain=None, **_: asked.append(domain) or [])
+    routing = _compute_routing({"query": query})
+    assert routing["inferred"] and "library" not in routing["domain"]
+    _local_records(routing, 5)
+    assert "library" in asked[0] and set(routing["domain"]) < set(asked[0])
+
+
 def test_offline_gui_search_never_starts_live_provider(monkeypatch):
     from services import parts
     calls = []
@@ -182,7 +224,7 @@ def test_offline_gui_search_never_starts_live_provider(monkeypatch):
                                    lambda *_: None)
     assert result["ok"]
     # The inferred category first, then the whole library since it held nothing.
-    assert [call["domain"] for call in calls] == [["bearing"], None]
+    assert [call["domain"] for call in calls] == [["bearing", "library"], None]
     assert not any(call["include_live"] for call in calls)
     started = gui_rpc._parts_search_live_start({"query": "bearing", "include_live": False},
                                                lambda *_: None)

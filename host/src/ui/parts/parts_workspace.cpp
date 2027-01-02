@@ -830,6 +830,12 @@ void pollLiveSearch(AppState& st) {
                     S().hasLive = true;
                 }
             }
+        // Sites answer in any order. Put the best match first, until the user is at work in
+        // the list: then rows stay where they are and new ones join at the end.
+        if (S().sortMode == 0 && S().selectedId.empty() && !S().resultsScrolled)
+            std::stable_sort(S().results.begin() + std::min<size_t>(S().localVisible, S().results.size()),
+                             S().results.end(),
+                             [](const PartsItem& a, const PartsItem& b) { return a.score > b.score; });
         collectNotices(r.result);
         applyLiveVendors(r.result);
         S().liveCursor = r.result.value("cursor", S().liveCursor);
@@ -974,6 +980,7 @@ void pollQueue(AppState& st) {
                     else if (e.is_object()) {
                         q.error = e.value("hint", std::string());
                         if (q.error.empty()) q.error = e.value("reason", std::string("Download failed"));
+                        q.needsSignIn = e.value("reason", std::string()) == "login_required";
                         if (e.value("reason", std::string()) == "credentials_required")
                             q.error = "Configure API keys in Settings";
                         if (e.contains("ask_user")) {
@@ -1113,6 +1120,7 @@ void queueDownload(AppState& st, const PartsItem& item) {
     p["item_id"] = item.id;
     p["name"]    = item.name;
     st.rpc.call("parts_download", p, [&st, name = item.name, itemId = item.id, community =
+        item.id.rfind("catalog:grabcad::", 0) == 0 ||
         item.id.rfind("catalog:printables::", 0) == 0 ||
         item.id.rfind("catalog:makerworld::", 0) == 0](const core::RpcResult& r) {
         auto& op = S().itemOperations[itemId];
@@ -1348,6 +1356,19 @@ void generateModelFromLibrary(AppState& st, const PartsItem& item) {
     // on failure we stay on RE with an error toast).
     st.activeWorkspace = AppState::Workspace::ReverseEng;
     st.toast(ui::ToastLevel::Info, "Requesting 3D model for " + item.name + "…");
+}
+
+void signInToVendor(AppState& st, const std::string& site) {
+    if (sitePrefersDesktopLogin(site))
+        for (auto& v : S().vendors)
+            if (v.id == site) {
+                startVendorLogin(st, v);
+                st.toast(ui::ToastLevel::Info,
+                         "Sign in to the supplier in the separate browser window, "
+                         "then close it to resume searching.");
+                return;
+            }
+    startLoginWizard(st, site);
 }
 
 void startVendorLogin(AppState& st, VendorEntry& v) {
@@ -1839,6 +1860,7 @@ void drawPartsLibraryWorkspace(AppState& st) {
     // the right of its table/grid arithmetic, so rows never slide under the pill.
     ImGui::BeginChild("##parts_results", ImVec2(midW, 0), ImGuiChildFlags_None,
                       quoting ? ImGuiWindowFlags_None : ImGuiWindowFlags_NoScrollbar);
+    S().resultsScrolled = ImGui::GetScrollY() > 0.0f;
     ImGui::PopStyleVar();
     if (browserPanelActive()) {
         drawBrowserPanel(st);
@@ -2112,7 +2134,10 @@ void drawPartsLibraryWorkspace(AppState& st) {
         if (S().hasLive) {
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + std::max(1.0f,
                 ImGui::GetContentRegionAvail().x - ui::metrics::px(ui::kChatScrollbarLane)));
-            ImGui::TextDisabled("Library sorted by %s; web results arrive separately.", sortLabel);
+            if (S().sortMode == 0)
+                ImGui::TextDisabled("Library first, then web results; best matches first.");
+            else
+                ImGui::TextDisabled("Library sorted by %s; web results arrive separately.", sortLabel);
             ImGui::PopTextWrapPos();
         }
         // Cold catalog: the rows below are only what is indexed so far. Say so with an

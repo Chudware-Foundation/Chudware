@@ -719,6 +719,7 @@ def fetch_cad_model_impl(url: str, name: str | None = None,
     site = _cad_site(url)
     source_url = url
     license_note = None
+    title = ""
     artifact: Path | None = None
     artifact_kind = None
     download_url = url if _cad_format(url) else None
@@ -744,6 +745,7 @@ def fetch_cad_model_impl(url: str, name: str | None = None,
             artifact = Path(str(acquired.get("artifact_path") or ""))
             artifact_kind = acquired.get("artifact_kind")
             license_note = acquired.get("license_note")
+            title = str(acquired.get("title") or "")
             download_url = acquired.get("raw_url") or acquired.get("download_url") or url
         else:
             if choices:
@@ -837,6 +839,8 @@ def fetch_cad_model_impl(url: str, name: str | None = None,
         json.dumps(provenance, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     result = {"ok": True, "artifact_path": str(path), "format": _cad_format(str(path)),
               "source_url": source_url, "provenance": provenance}
+    if title:
+        result["title"] = title
     if import_part:
         if result["format"] == "fcstd":
             return {**result, "ok": False, "reason": "unsupported_format",
@@ -2274,7 +2278,16 @@ def register_parts_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     @result_contract("Returns {ok, part}; verified geometry is at part.geometry_ref.")
     def part_acquire(part_id: str, offline: bool = False) -> str:
-        """Verify cached geometry or explicitly acquire it from a configured mirror."""
+        """Get a part's CAD file: from the library, a configured mirror, or the vendor's page.
+
+        Takes any part_id from part_search, such as "catalog:grabcad::https://...". A
+        downloaded model stays in the library (library_part_id) and is searchable from
+        then on. A refusal says what to do:
+          login_required : the user signs in once with vendor_login(site); then repeat.
+                           `files` lists what the model holds.
+          candidates     : several files fit. Let the user choose, then call
+                           fetch_cad_model(url, selection_field=..., selection=...).
+        """
         from services.parts.worker_rpc import _part_acquire
         return json.dumps(_part_acquire({"part_id": part_id, "offline": offline},
                                         lambda *_: None), ensure_ascii=False)
@@ -2412,6 +2425,8 @@ def register_parts_tools(mcp: FastMCP) -> None:
         if record is None:
             return _err(f"unknown part_id: {part_id!r} — the parts library has no "
                         f"record with that id.", _place_id_hint(part_id))
+        if record.get("ok") is False:
+            return json.dumps(record, ensure_ascii=False)
         # A provider may canonicalise spelling; use and report the exact record ID.
         canonical = str(record.get("part_id") or "")
         if canonical and canonical != part_id:
@@ -2911,11 +2926,24 @@ def register_parts_tools(mcp: FastMCP) -> None:
         source_url, provenance}; refusals include reason, candidates and, when
         a model choice is needed, ask_user. FreeCAD documents can be downloaded
         but cannot currently be imported natively.
+        A model from a vendor's page is also kept in the parts library
+        (library_part_id), so part_search finds it from then on. GrabCAD and some
+        other sites give files only to members: reason login_required means the user
+        signs in once with vendor_login(site); `files` lists what the model holds.
         """
-        return json.dumps(fetch_cad_model_impl(
+        result = fetch_cad_model_impl(
             url, name, import_part, importer=_import_cad_reference,
             requested_format=format, requested_member=member,
-            selection_field=selection_field, selection=selection, selectors=selectors), ensure_ascii=False)
+            selection_field=selection_field, selection=selection, selectors=selectors)
+        if result.get("ok") and result.get("title"):
+            from services.parts.saved_parts import keep_download
+            provenance = result["provenance"]
+            library_id = keep_download(
+                product_url=result["source_url"], name=result["title"], cad_path=result["artifact_path"],
+                site=provenance["site"], notes=str(provenance.get("license") or ""))
+            if library_id:
+                result["library_part_id"] = library_id
+        return json.dumps(result, ensure_ascii=False)
 
     @mcp.tool()
     def vendor_part_register(supplier: str = "", part_number: str = "",

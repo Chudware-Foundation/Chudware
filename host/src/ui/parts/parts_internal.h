@@ -100,6 +100,7 @@ struct QueueJob {
     std::string artifactMember;
     bool cadValidated = false;
     std::string error;
+    bool needsSignIn = false;  // the site gives the file to signed-in members only
     std::string askUser;
     std::vector<std::string> candidates;
     std::map<std::string, std::string> candidateLabels;
@@ -170,6 +171,7 @@ struct PartsState {
     bool loadingMore = false;
     std::string moreError;
     std::string selectedId;
+    bool resultsScrolled = false;  // the user is reading further down the list
     bool scrollToSelected = false;
     std::set<std::string> visibleThumbs;
     int shotSelectIndex = -1;
@@ -299,6 +301,10 @@ void sendToReverseEngineering(AppState& st, const PartsItem& item);
 // Hidden/disabled for parts that already have a model (item.placeable == true).
 void generateModelFromLibrary(AppState& st, const PartsItem& item);
 void startVendorLogin(AppState& st, VendorEntry& v);
+// The sign-in every button starts: inside the app, or a separate browser window for the
+// sites that need one.
+void signInToVendor(AppState& st, const std::string& site);
+bool sitePrefersDesktopLogin(const std::string& site);   // parts_browser_panel.cpp
 
 // ---- saved parts (parts_saved.cpp) -------------------------------------------------
 constexpr int kSourceSaved = 3;

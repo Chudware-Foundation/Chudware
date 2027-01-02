@@ -458,16 +458,42 @@ def _authorize_network(tool: str) -> None:
         raise PermissionError(reason)
 
 
+def _catalog_link(part_id: str) -> tuple[str, str]:
+    """``(site, page)`` of a live vendor record's id, or empty strings."""
+    site, found, page = part_id.removeprefix("catalog:").partition("::")
+    return (site, page) if found and part_id.startswith("catalog:") else ("", "")
+
+
 def acquire_part(part_id: str, *, offline: bool = False) -> dict:
+    """The part's record with verified geometry.
+
+    A model fetched from a vendor's page is kept in the library (``library_part_id``) and
+    comes from there the next time. A vendor's refusal is returned as its own
+    ``{ok: false, reason, hint, ...}``: it says what to do, such as sign in or choose a file.
+    """
     from services.parts import get
     from services.parts.adapters.local_library_adapter import _vendor_row_to_record
     key = "manifest::" + part_id
     row = vendor_parts._load_index().get(key)
     if not row:
+        from services.parts import saved_parts
+        site, page = _catalog_link(part_id)
         record = get(part_id, include_live=False)
+        if not record and page and (kept := saved_parts.copy_of(page)):
+            return {**kept, "part_id": part_id, "library_part_id": kept["part_id"]}
         if not record and not offline:
             _authorize_network("part_acquire")
             record = get(part_id, include_live=True)
+            if record and record.get("ok") is False:
+                return record
+            geometry = (record or {}).get("geometry_ref") or {}
+            if page and geometry.get("kind") == "import_file":
+                params = record.get("params") or {}
+                library_id = saved_parts.keep_download(
+                    product_url=page, name=str(record.get("title") or ""), cad_path=geometry["path"], site=site,
+                    image_url=str(params.get("thumbnail") or ""), notes=str(record.get("license_note") or ""))
+                if library_id:
+                    record = {**record, "library_part_id": library_id}
         if not record:
             raise KeyError(f"unknown part: {part_id}")
         if not record.get("geometry_ref"):
