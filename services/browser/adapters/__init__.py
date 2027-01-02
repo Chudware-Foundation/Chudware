@@ -26,6 +26,8 @@ decoupled from the agent loop's implementation.
 from __future__ import annotations
 
 import hashlib
+import html
+import json
 import os
 import re
 import sys
@@ -85,6 +87,21 @@ def fail(site: str, op: str, reason: str, hint: str = "", *, url: str | None = N
          ask_user: str | None = None) -> dict:
     return {"ok": False, "site": site, "op": op, "reason": reason, "hint": hint,
             "url": url, "status": status, "retry_after_s": retry_after_s, "ask_user": ask_user}
+
+
+def json_content(content: str) -> dict | None:
+    """The JSON object a browser shows for a web API address, bare or inside its ``<pre>``."""
+    try:
+        value = json.loads(content)
+    except (TypeError, ValueError):
+        match = re.search(r"<pre\b[^>]*>(.*?)</pre\s*>", content or "", re.I | re.S)
+        if not match:
+            return None
+        try:
+            value = json.loads(html.unescape(match.group(1)))
+        except ValueError:
+            return None
+    return value if isinstance(value, dict) else None
 
 
 def model_selection_question(site: str, url: str, candidates: list[str]) -> dict:

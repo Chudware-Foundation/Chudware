@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 from services.browser.cad_validate import classify_artifact, extract_cad, validate_cad
 
 from .. import challenge, profiles, session
-from . import (abs_url, download_path, fail, login_required, make_hit,
+from . import (abs_url, download_path, fail, json_content, login_required, make_hit,
                model_selection_question, provenance_envelope, quote_query, register, source_failure)
 from ._retail import card_image
 
@@ -83,20 +83,6 @@ def _format(value: str) -> str:
     return _ALIASES.get(value, value)
 
 
-def _json_content(content: str) -> dict | None:
-    try:
-        value = json.loads(content)
-    except (TypeError, ValueError):
-        match = re.search(r"<pre\b[^>]*>(.*?)</pre\s*>", content or "", re.I | re.S)
-        if not match:
-            return None
-        try:
-            value = json.loads(html.unescape(match.group(1)))
-        except ValueError:
-            return None
-    return value if isinstance(value, dict) else None
-
-
 def _login_failure(url: str, response: dict | None = None) -> dict:
     prompt = login_required(SITE, url)
     if response:
@@ -144,7 +130,7 @@ def _instance_download_url(url: str, instance_id: str) -> tuple[str | None, dict
         if challenge.is_login_page(response.get("content"), response.get("final_url") or url):
             return None, _login_failure(url)
         return None, fail(SITE, "acquire", "parse_failed", "Missing MakerWorld download response.", url=url)
-    data = _json_content(html.unescape(capture.group(1)))
+    data = json_content(html.unescape(capture.group(1)))
     if not data:
         return None, fail(SITE, "acquire", "parse_failed", "Invalid MakerWorld download response.", url=url)
     if data.get("error"):
@@ -255,7 +241,7 @@ class MakerWorldAdapter:
         response = session.browser_fetch(metadata_url, SITE, no_cache=True)
         if not response.get("ok"):
             return _login_failure(url, response) if response.get("reason") == "login_required" else response
-        metadata = _json_content(response.get("content") or "")
+        metadata = json_content(response.get("content") or "")
         if not metadata:
             if challenge.is_login_page(response.get("content"), response.get("final_url") or metadata_url):
                 return _login_failure(url)

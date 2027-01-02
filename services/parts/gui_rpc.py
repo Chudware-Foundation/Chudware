@@ -601,7 +601,8 @@ def _compute_routing(p: dict) -> dict:
             # Do not forward a mismatched or unsupported product URL to other suppliers.
             route_sites = []
     if len(route_sites) > 1:
-        route_sites = sorted(route_sites, key=lambda key: key not in US_DISTRIBUTION)
+        # GrabCAD holds the most solid models: behind every shop it ran out of time.
+        route_sites = sorted(route_sites, key=lambda key: (key != "grabcad", key not in US_DISTRIBUTION))
 
     vendor_query = query or (_browse_query(category_id) if category_id else "")
     return {"query": query, "category_id": category_id, "domain": domain, "site": site,
@@ -621,7 +622,11 @@ def _local_records(rt: dict, limit: int, filters: dict | None = None) -> list[di
     options = {"limit": limit, "include_live": False}
     if filters:
         options["filters"] = filters
-    records = _search(rt["query"], domain=rt["domain"], **options)
+    domain = rt["domain"]
+    if rt["inferred"] and domain:
+        # The user's own parts carry no category, so a guessed one must not hide them.
+        domain = [*([domain] if isinstance(domain, str) else domain), "library"]
+    records = _search(rt["query"], domain=domain, **options)
     if not rt["inferred"]:
         return records
 

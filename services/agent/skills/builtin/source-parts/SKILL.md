@@ -32,6 +32,7 @@ Avoid: "a small bolt", "bearing for the shaft" without size.
 1. `part_search` / `make_standard_part` for catalog and standard parts (servos, steppers, bearings, fasteners, extrusions); use `part_get` to confirm dimensions, `list_standard_parts` for family/size keys, and `part_place` for a catalog record.
    The `part_search` preview sheet labels match JSON row indices. Use CAD renders and product photos to select candidates, not to establish dimensions or identity; confirm those with `part_get` before acquiring. Missing previews are explicitly marked; `previews=False` skips the sheet.
 2. `match_model` / `part_source` for a discrete product's CAD. Follow the candidate's artifact plan; confirm ambiguous product identities.
+   Model sites such as GrabCAD are part of `part_search`: `cad_formats` "STEP or IGES" marks a solid. `part_acquire(part_id)` downloads it and keeps it in the library, then `part_place` places it. GrabCAD gives files to members only: on `login_required` ask the user to sign in once with `vendor_login(site="grabcad")`, then repeat. Community models are not verified: measure one before mating to it.
 3. `fetch_cad_model(url)` for a specific model page or STEP/IGES file found by web search; if `import_part=False`, pass its `artifact_path` to `import_artifact`.
 4. Web search only for specs/datasheets absent from the library. Then COMMIT to cited dimensions with clearance and build; never loop on research. For an MG90S six-axis arm, search MG90S first, use its referenced servo envelope and mount dimensions, then design mating brackets.
 
