@@ -312,6 +312,8 @@ def test_queue_tools_preserve_structured_notices(monkeypatch):
     from services.browser import queue
     failure = {"ok": False, "site": "grabcad", "op": "search", "reason": "rate_limited",
                "hint": "try later", "status": 429, "retry_after_s": 12, "ask_user": None}
+    starts = []
+    monkeypatch.setattr(queue, "ensure_worker_started", lambda: starts.append("started"))
     monkeypatch.setattr(queue, "enqueue", lambda *_: failure)
     monkeypatch.setattr(queue, "queue_status", lambda: {"ok": True, "jobs": [{"error": failure}]})
     class ToolSink:
@@ -324,7 +326,9 @@ def test_queue_tools_preserve_structured_notices(monkeypatch):
             return register
     sink = ToolSink()
     tools.register_parts_tools(sink)
+    assert starts == []  # no worker threads until there is a job for them
     assert json.loads(sink.tools["scrape_enqueue"]("grabcad", "bearing")) == failure
+    assert starts == ["started"]
     assert json.loads(sink.tools["scrape_queue_status"]())["jobs"][0]["error"] == failure
     selections = []
     monkeypatch.setattr(queue, "select_member", lambda job_id, member, fmt:
@@ -332,6 +336,7 @@ def test_queue_tools_preserve_structured_notices(monkeypatch):
     result = json.loads(sink.tools["scrape_enqueue"](job_id="job1", member="part.step", format="step"))
     assert result["id"] == "retry"
     assert selections == [("job1", "part.step", "step")]
+    assert starts == ["started", "started"]
 
 
 def test_import_artifact_refuses_pdf_before_native_import(monkeypatch, tmp_path):

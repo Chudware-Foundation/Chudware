@@ -163,10 +163,12 @@ def _own_file(row: dict) -> Path | None:
         return None
 
 
-def _another_part(row: dict | None, link: str, staged: Path | None) -> bool:
-    """Whether a part that only shares its name with ``row`` is a different one."""
+def _another_part(row: dict | None, number: str, link: str, staged: Path | None) -> bool:
+    """Whether a part that only shares its name or its key with ``row`` is a different one."""
     if row is None:
         return False
+    if str(row.get("part_number")).casefold() != number.casefold():
+        return True   # a key keeps only plain letters, so names in other scripts can share one
     same_link = bool(link) and link == row.get("product_url")
     return not same_link and bool((link and row.get("product_url")) or (staged and row.get("cad_path")))
 
@@ -236,7 +238,7 @@ def save(params: dict) -> dict:
             old_key = _find(index, part_id) if part_id else ""
             key = f"{slug(supplier)}::{slug(number)}"
             base, copy = number, 1
-            while named_only and not part_id and _another_part(index.get(key), link, staged):
+            while named_only and not part_id and _another_part(index.get(key), number, link, staged):
                 copy += 1
                 number = f"{base} {copy}"
                 key = f"{slug(supplier)}::{slug(number)}"
@@ -269,7 +271,8 @@ def save(params: dict) -> dict:
             if staged or moving:
                 origin = staged or current
                 part = VendorPart(supplier=row["supplier"], part_number=row["part_number"])
-                dest = vendor_parts._part_dir(part) / f"{slug(row['part_number'])}{origin.suffix.lower()}"  # noqa: SLF001
+                dest = vendor_parts._part_dir(part) / (  # noqa: SLF001
+                    vendor_parts.folder_name(row["part_number"]) + origin.suffix.lower())
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 try:
                     if staged:
@@ -278,7 +281,8 @@ def save(params: dict) -> dict:
                         # Copied, so the old entry stays whole if the index cannot be written.
                         shutil.copyfile(current, dest)
                 except OSError as exc:
-                    raise SavedPartError("file_in_use", f"The CAD file could not be stored: {exc.strerror or exc}.") from exc
+                    raise SavedPartError("file_in_use", "The CAD file could not be stored. Close any program that has "
+                                                       f"this part's file open, then save again. ({exc.strerror or exc})") from exc
                 row.update(cad_path=str(dest), cad_format=dest.suffix.lstrip(".").replace("stp", "step")
                            .replace("igs", "iges"), source_mtime=dest.stat().st_mtime)
                 if staged:

@@ -148,6 +148,8 @@ def test_mate_readers_close_after_quiet_minutes_and_open_again(tmp_path, monkeyp
 
     monkeypatch.setattr(cb, "_dispatch_call", dispatch)
     monkeypatch.setattr(cb, "active_daemon_mode", lambda: False)
+    # An engine of its own: an earlier test may have left readers open in the real one.
+    monkeypatch.setattr(cb, "_engine_start_id", lambda: "this test")
     for reader in ("reader-0", "reader-1"):
         for _ in range(2):
             with asm._asm_component_doc(str(path), "assembly") as doc:
