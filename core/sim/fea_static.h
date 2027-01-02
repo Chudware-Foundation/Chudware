@@ -616,6 +616,8 @@ struct FeaContactOptions {
     // With stress_rate or plasticity: also look for the load factor at which the parts buckle, FeaStaticResult::buckles_at. With plasticity
     // it is that of metal that does not yield.
     const SteadyLoad* pressed = nullptr;
+    // n*3: how the bolts moved the parts before the load came, if there are any. The gaps they closed are none to the load.
+    std::vector<double> tightened_mm;
     FeaFrictionStart friction_start;
     // Which springs touched in an earlier solve of the same parts, one per spring: a guess to start from that only saves
     // rounds. Not with friction.

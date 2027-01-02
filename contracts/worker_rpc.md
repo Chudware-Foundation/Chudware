@@ -5943,3 +5943,8 @@ movement or only the friction between parts holds them where they are.
 Where a steady load changes the shape and the stress of a part enough to matter, `sim_run_modal` gives the frequencies about that state. Where the
 movement differs by more than 2 % from the linear one it also gives `steady_load.max_disp_large_movement_mm` and the warning
 `large_movement:`. `steady_load.max_disp_mm` stays the linear movement.
+
+## Pull of bolted covers above a gap (append-only, 2027-01-02)
+
+Bolted studies give the fields of "The pull of a bolted cover" and "Pull of bolted covers with friction" also where joints had gaps that the bolts
+closed. They are left out where gaps that the load closes take up more than 5 % of the movement.

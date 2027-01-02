@@ -291,21 +291,21 @@ def test_a_thin_lid_pulls_its_feet_together(tools, load, exact_mm, exact_pull_n)
     assert support["force_n"][0] + support["stretch_force_n"][0] == pytest.approx(exact_pull_n, rel=0.05 if load > 0.3 else 0.01)
 
 
-@pytest.mark.parametrize("friction", [None, 0.1])
-def test_the_bolts_of_a_thin_lid_have_to_hold_its_pull(tools, friction):
+@pytest.mark.parametrize("friction, gap", [(None, 0), (0.1, 0), (0.1, 0.1)])
+def test_the_bolts_of_a_thin_lid_have_to_hold_its_pull(tools, friction, gap):
     """The lid above on one bolt at each end: the friction needed is its pull. The linear result asks for a sixth of it, and for a fortieth where friction is solved
-    for. Takes more than 25 contact steps."""
+    for. Takes more than 25 contact steps. A gap below the lid that the bolts close changes little."""
     def hole(name, x, z):
         return {"op": "add_feature", "feature": {"type": "cylinder", "name": name, "mode": "cut", "at": [x, 0, z], "params": {"radius": 2.75, "height": 40}}}
 
-    doc = _part(tools, f"bolted lid {friction}", _box("Left", (20, 20, 15), (-70, -10, -15)), hole("A", -60, -7), _box("Right", (20, 20, 15), (50, -10, -15)), hole("B", 60, -7),
-                _box("Lid", (140, 20, 1), (-70, -10, 0)), hole("C", -60, 0), hole("D", 60, 0))
+    doc = _part(tools, f"bolted lid {friction} {gap}", _box("Left", (20, 20, 15), (-70, -10, -15)), hole("A", -60, -7), _box("Right", (20, 20, 15), (50, -10, -15)), hole("B", 60, -7),
+                _box("Lid", (140, 20, 1), (-70, -10, gap)), hole("C", -60, 0), hole("D", 60, 0))
     out = _contact_result(tools, _run(
-        tools, "run_fea_contact", doc_id=doc, material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 15000}, load=[{"face": {"near": [0, 0, 1]}, "pressure": 0.1}],
-        bolts=[{"head": [x, 0, 1], "nut": [x, 0, -15], "size": "M5", "grade": "8.8"} for x in (-60, 60)], mesh_size_mm=4, interface_size_mm=2.5,
-        fixtures=[{"near": [-60, 0, -15]}, {"near": [60, 0, -15]}, {"face": {"near": [0, -10, 0.5]}, "dofs": [1]}, {"face": {"near": [0, 10, 0.5]}, "dofs": [1]}],
+        tools, "run_fea_contact", doc_id=doc, material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 15000}, max_gap_mm=0.2, load=[{"face": {"near": [0, 0, 1 + gap]}, "pressure": 0.1}],
+        bolts=[{"head": [x, 0, 1 + gap], "nut": [x, 0, -15], "size": "M5", "grade": "8.8"} for x in (-60, 60)], mesh_size_mm=4, interface_size_mm=2.5,
+        fixtures=[{"near": [-60, 0, -15]}, {"near": [60, 0, -15]}, {"face": {"near": [0, -10, 0.5 + gap]}, "dofs": [1]}, {"face": {"near": [0, 10, 0.5 + gap]}, "dofs": [1]}],
         **({"friction": friction} if friction else {})))
-    assert [face["friction_needed_n"] for face in out["bolts"]["clamped_faces"]] == pytest.approx([799.4] * 2, rel=0.03)
+    assert [face["friction_needed_n"] for face in out["bolts"]["clamped_faces"]] == pytest.approx([799.4] * 2, rel=0.04)
     if friction:
         assert out["bolts"]["verdict"] == "fail" and max(face["slip_safety_factor"] for face in out["bolts"]["clamped_faces"]) < 0.85
     assert abs(out["reactions"]["supports"][0]["force_n"][0]) < 200

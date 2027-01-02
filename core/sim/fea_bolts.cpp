@@ -578,6 +578,7 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
     }
     options.touching_start.clear();
     options.pressed = pressed;
+    options.tightened_mm = first.displacement;
     loaded = tightened;
     if (!first.ok) {
         first.error += " (while tightening the bolts, before the working loads)";

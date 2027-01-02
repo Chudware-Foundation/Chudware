@@ -1607,8 +1607,10 @@ grip they change little.
 
 A static result says `large_movement` when this changes the movement by more than 2 %, or when the part moves more than a tenth of its own size. It gives
 no safety factor when it moves more than its size. A study with yielding gives the same figures while
-nothing yields, and the warning alone once something does. Not covered: a gap between bolted
-parts that closes. A part that moves further than in the linear result has to be ten times below its buckling load, and one that moves less three times; nearer to it
+nothing yields, and the warning alone once something does. Gaps that the bolts close while they are tightened change little: with
+0.03 and 0.1 mm below the lid and a friction of 0.1 each foot has to hold 772 and 777 N, where the lid that lies flat has 798 N. Without this check the lid with 0.03 mm read
+18 N and a slip safety factor of 34. Without `friction` the grip of points that close late counts from before they touched, so there a gap makes the force too
+high: 929 and 1455 N with 0.1 mm. Not covered: a gap between bolted parts that only the load closes, where it takes up more than 5 % of the movement. A part that moves further than in the linear result has to be ten times below its buckling load, and one that moves less three times; nearer to it
 `near_buckling` speaks alone. The pressure is taken to keep its direction.
 
 **With heat** the load finds a part that is pressed or pulled already. The heat alone moves it by `T` and leaves the stress `σ₀ = C(ε(T) − αΔT)`, which takes one more solve. The steps

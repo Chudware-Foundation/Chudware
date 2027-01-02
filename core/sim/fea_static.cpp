@@ -5286,7 +5286,20 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     if (frictional && bolts.empty()) res.buckles_without_friction = unless_loose(Hold::Nothing, buckles_with);
                     prof.mark("buckling check");
                     // A thin cover pulls at its bolts once it sags. The load alone moves the parts by `movement_rate` while the joint stays shut.
-                    if (!bolts.empty() && !closes && res.buckles_at && *res.buckles_at > 1.0 && contact_options.pressed->held_heat_mpa.empty()) {
+                    // Gaps that the tightening closed change nothing about that, and one that the load closes only little.
+                    const auto joint_stays = [&] {
+                        const std::vector<double>& tight = contact_options.tightened_mm;
+                        if (tight.size() != movement_rate.size()) return false;
+                        double largest = 0.0, off = 0.0;
+                        for (int d = 0; d < n_dof; ++d) {
+                            if (free[d] < 0) continue;
+                            const double by_load = uf(free[d]) - tight[static_cast<std::size_t>(d)];
+                            largest = std::max(largest, std::abs(by_load));
+                            off = std::max(off, std::abs(by_load - movement_rate[static_cast<std::size_t>(d)]));
+                        }
+                        return off < 0.05 * largest;
+                    };
+                    if (!bolts.empty() && (!closes || joint_stays()) && res.buckles_at && *res.buckles_at > 1.0 && contact_options.pressed->held_heat_mpa.empty()) {
                         if (frictional) {  // the pull goes against the way the feet of a cover slid, so they grip again
                             for (std::size_t p = 0; p < pairs.size(); ++p) pairs[p].kt = pairs[p].k;
                             moves(std::numeric_limits<double>::infinity(), movement_rate, more);
