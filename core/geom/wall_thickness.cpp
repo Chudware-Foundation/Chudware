@@ -1483,7 +1483,7 @@ ThicknessResult measure(const Walls& walls, const Read& read, Bounds bounds,
 
     // Coverage: a point inside a smaller ball than its own sits in thinner material than
     // its own ball measured (rib tops, pin ends, the faces beside a thin web).
-    constexpr auto none = std::numeric_limits<uint32_t>::max();
+    static constexpr auto none = std::numeric_limits<uint32_t>::max();
     std::vector<uint32_t> cover(nq, none);
     {
         const auto small_ball = [&](float r) { return std::isfinite(r) && r <= options.coverage_radius_mm; };
