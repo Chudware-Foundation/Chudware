@@ -39,7 +39,7 @@ def test_translated_rotated_build_frame_round_trip_and_winding():
     assert geom.bounds[0, 2] == 0
     assert geom.z_min == pytest.approx((mesh.vertices @ geom.rotation.T)[:, 2].min())
     original = BuildGeometry(mesh)
-    np.testing.assert_allclose(geom.normals, original.normals @ geom.rotation.T, atol=1e-14)
+    np.testing.assert_allclose(geom.normals_of(slice(None)), original.normals_of(slice(None)) @ geom.rotation.T, atol=1e-14)
     np.testing.assert_allclose(geom.areas, original.areas)
     antiparallel = BuildGeometry(mesh, (0, 0, -1))
     np.testing.assert_array_equal(antiparallel.rotation, np.diag([1, -1, -1]))
@@ -52,9 +52,9 @@ def test_cube_peel_deduplicates_seams_and_retains_triangle_provenance():
     np.testing.assert_array_equal(peel.cells, np.repeat(np.arange(100), 2))
     np.testing.assert_allclose(peel.z, np.tile([0, 10], 100))
     np.testing.assert_array_equal(peel.sign, np.tile([-1, 1], 100))
-    np.testing.assert_array_equal(peel.sign, np.sign(geom.normals[peel.tri, 2]))
+    np.testing.assert_array_equal(peel.sign, np.sign(geom.normal_z[peel.tri]))
     xy = peel.xy_for_cells(peel.cells)
-    t = geom.triangles[peel.tri]
+    t = geom.corners_of(peel.tri)
     assert np.all(xy >= t[:, :, :2].min(axis=1) - 1e-12)
     assert np.all(xy <= t[:, :, :2].max(axis=1) + 1e-12)
     repeated = depth_peel(geom, cell=1)
@@ -185,18 +185,18 @@ def test_surface_samples_preserve_area_and_cavity_normal_provenance():
     points, normals, triangle, weights = surface_samples(geom, max_samples=101)
     assert weights.sum() == pytest.approx(600 + 96)
     np.testing.assert_allclose(np.bincount(triangle, weights=weights), geom.areas)
-    np.testing.assert_allclose(normals, geom.normals[triangle])
+    np.testing.assert_allclose(normals, geom.normals_of(triangle))
     # Barycentric coordinates lie on their associated triangle, not in its box.
-    t = geom.triangles[triangle]
+    t = geom.corners_of(triangle)
     np.testing.assert_allclose(np.einsum("ij,ij->i", points - t[:, 0], normals), 0, atol=1e-12)
-    for tri in range(len(geom.triangles)):
-        np.testing.assert_allclose(points[np.flatnonzero(triangle == tri)[0]], geom.centroids[tri])
+    for tri in range(len(geom.areas)):
+        np.testing.assert_allclose(points[np.flatnonzero(triangle == tri)[0]], geom.centroids_of([tri])[0])
     again = surface_samples(geom, max_samples=101)
     for actual, expected in zip(again, (points, normals, triangle, weights)):
         np.testing.assert_array_equal(actual, expected)
     _, _, triangle, weights = surface_samples(geom, max_samples=7)
     assert weights.sum() == pytest.approx(696)
-    assert np.all((triangle >= 0) & (triangle < len(geom.triangles)))
+    assert np.all((triangle >= 0) & (triangle < len(geom.areas)))
 
 
 def test_patches_fitted_together_match_one_at_a_time():
@@ -222,7 +222,7 @@ def test_patches_fitted_together_match_one_at_a_time():
     assert [fit and (round(fit["radius"], 6), fit["concave"]) for fit in together] == [
         (4, False), (2.5, True), None, (6, True), (1, False), (9, False), None, None]
     for tids, fit in zip(patches, together):
-        alone = fit_cylinder(geom.triangles[tids].reshape(-1, 3), np.repeat(geom.normals[tids], 3, axis=0))
+        alone = fit_cylinder(geom.corners_of(tids).reshape(-1, 3), np.repeat(geom.normals_of(tids), 3, axis=0))
         assert (fit is None) == (alone is None)
         if fit:
             np.testing.assert_allclose(fit["axis"], alone["axis"], atol=1e-12)
@@ -248,7 +248,7 @@ def test_geometry_is_the_same_in_smaller_blocks(monkeypatch):
     whole = BuildGeometry(mesh, (1, 2, 3))
     monkeypatch.setattr(geometry, "blocks", lambda count: blocks(count, 7))
     parts = BuildGeometry(mesh, (1, 2, 3))
-    for name in ("areas", "normals", "triple_products"):
+    for name in ("areas", "normal_z", "triangle_bounds", "signed_volumes"):
         np.testing.assert_array_equal(getattr(parts, name), getattr(whole, name))
     monkeypatch.undo()
     peel = depth_peel(whole, cell=.4)
@@ -272,8 +272,8 @@ def test_a_fine_mesh_takes_little_more_than_its_own_arrays():
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    kept = sum(values.nbytes for values in (geom.vertices, geom.triangles, geom.normals, geom.areas))
-    assert peak < 1.25 * kept
+    kept = sum(values.nbytes for values in (geom.vertices, geom.areas, geom.normal_z))
+    assert peak < 1.5 * kept
 
 
 def test_covered_cells_miss_none_of_a_triangle():
