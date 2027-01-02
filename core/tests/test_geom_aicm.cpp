@@ -58,6 +58,7 @@
 #include <gp_Vec.hxx>
 
 #include "geom/aicm.h"
+#include "geom/delabella.h"
 #include "geom/features.h"
 #include "geom/sweep_triangulate.h"
 #include "geom/curves.h"
@@ -591,6 +592,67 @@ TEST_CASE("the walls of an extruded spline profile are meshed") {
     int broken = 0;
     CHECK(shared_edge_gap(prism, broken) < 1e-9);
     CHECK(broken == 0);
+}
+
+// A hole that touches the sides of a block leaves corners whose points are on one circle. On some
+// of them rounding breaks the hull Delabella finds the triangles with. OCCT's mesher then crashed,
+// which left the face without triangles, or it never came back.
+TEST_CASE("the corners beside a hole that touches the sides are meshed") {
+    for (const double at : {0.1, 1.3, 12.1, 50.1}) {
+        CAPTURE(at);
+        const gp_Pnt corner(at - 4, at - 4, -6);
+        const gp_Ax2 axis(gp_Pnt(at, at, -20), gp::DZ());
+        const TopoDS_Shape block = BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(corner, 8, 8, 12).Shape(),
+                                                   BRepPrimAPI_MakeCylinder(axis, 4, 40).Shape());
+        geom::mesh_body(block);
+
+        const MeshCounts got = mesh_counts(block);
+        CHECK(got.faces > 4);
+        CHECK(got.unmeshed == 0);
+        GProp_GProps exact;
+        BRepGProp::SurfaceProperties(block, exact);
+        CHECK(got.area == doctest::Approx(exact.Mass()).epsilon(1e-3));
+        int broken = 0;
+        CHECK(shared_edge_gap(block, broken) < 1e-9);
+        CHECK(broken == 0);
+    }
+}
+
+// Where the hull holds, the triangles cover the box; the near-circular ones may overlap, which
+// BRepMesh repairs when it puts the edges in.
+TEST_CASE("a broken hull is reported before any triangle") {
+    int refused = 0;
+    for (int seed = 0; seed < 3000; ++seed) {
+        // The corner beside a quarter circle, and the box the mesher puts around it.
+        const int steps = 4 + seed % 61;
+        const double radius = 1.0 + 0.0027 * seed, at = 0.1 * (seed % 97);
+        std::vector<double> xy{at, at};
+        for (int k = 0; k <= steps; ++k) {
+            const double turn = 0.5 * std::acos(-1.0) * k / steps;
+            xy.insert(xy.end(), {at + radius - radius * std::cos(turn),
+                                 at + radius - radius * std::sin(turn)});
+        }
+        const double low = at - 0.1 * radius, high = at + 1.1 * radius;
+        xy.insert(xy.end(), {low, low, high, low, high, high, low, high});
+        for (double& v : xy) v = (v - low) / (high - low) - 0.5;
+
+        double area = 0.0;
+        std::size_t count = 0;
+        const bool done = geom::delaunay_triangles(xy, [&](int a, int b, int c) {
+            const double ux = xy[2 * b] - xy[2 * a], uy = xy[2 * b + 1] - xy[2 * a + 1];
+            const double vx = xy[2 * c] - xy[2 * a], vy = xy[2 * c + 1] - xy[2 * a + 1];
+            area += 0.5 * (uy * vx - ux * vy);
+            ++count;
+        });
+        if (done) {
+            CHECK(area > 1.0 - 1e-9);
+        } else {
+            ++refused;
+            CHECK(count == 0);
+        }
+    }
+    CHECK(refused > 0);
+    CHECK(refused < 1000);  // 67 on Linux, 309 where long double is no wider than double
 }
 
 // A wing bends tightly around its nose and not at all along its span. Scaling both directions
