@@ -1068,7 +1068,8 @@ def search_parts_v2(query: str = "", domain: str = "", limit: int = 20,
                     site_info["hint"] = hint
                 site_details.append(site_info)
             notices.append({"site": "", "reason": "timeout",
-                            "hint": f"{len(timed_out)} live source(s) exceeded the search budget.",
+                            "hint": f"{len(timed_out)} live source(s) exceeded the search budget. "
+                                    "Repeat the same search to get them: their pages are kept once loaded.",
                             "sites": site_details})
         if category_id.startswith("references") or dom == "reference":
             from services.parts.gui_rpc import _matches_category

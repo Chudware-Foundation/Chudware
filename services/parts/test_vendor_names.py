@@ -74,3 +74,14 @@ def test_a_search_page_address_is_not_a_part_number():
     item = gui_rpc._record_to_item({"part_id": "catalog:meanwell::https://www.meanwell.com/webapp/product/search.aspx?prod=LRS-50",
                                     "title": "LRS-50", "source": "live", "domain": "catalog", "params": {"site": "meanwell"}})
     assert item["part_number"] == "LRS-50"
+
+
+def test_a_vendor_shown_by_itself_gets_more_time_than_a_search_that_waits_for_all(monkeypatch):
+    from services.parts import hub
+    monkeypatch.delenv("CHUDWARE_PARTS_LIVE_BUDGET_S", raising=False)
+    together = hub._live_budget_s()
+    token = hub._live_slot_held.set(True)
+    try:
+        assert hub._live_budget_s() >= 2 * together
+    finally:
+        hub._live_slot_held.reset(token)
