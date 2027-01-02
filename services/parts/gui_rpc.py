@@ -199,6 +199,10 @@ def _params_summary(params: dict, limit: int = 6) -> str:
     return "  ".join(bits)
 
 
+# Sellers decorate titles with these, and the app's font draws each one as "?".
+_EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]+")
+
+
 def _vendor_of(rec: dict) -> str:
     pid = rec.get("part_id", "")
     if rec.get("domain") == "catalog" and pid.startswith("catalog:"):
@@ -271,6 +275,8 @@ def _record_to_item(rec: dict) -> dict:
     if price_notes:
         desc = f"{price_notes}  {desc}".strip()
     title = str(rec.get("title") or "")
+    if _EMOJI.search(title):
+        title = " ".join(_EMOJI.sub(" ", title).split()) or title
     if gref.get("kind") == "core_family" and gref.get("family") == "hobby_servo":
         # Normalize older servo records that carry a descriptive sentence as title.
         desc = f"{title}  {desc}".strip()

@@ -347,6 +347,8 @@ def test_a_category_keeps_the_parts_its_vendors_sell_under_other_names(category_
     ("lowes", "https://www.lowes.com/search?searchTerm=608+bearing"),
     ("amazon", "https://www.amazon.com/s?k=608+bearing"),
     ("mcmaster", "https://www.mcmaster.com/608%20bearing/"),
+    ("makerworld", "https://makerworld.com/en/search/models?keyword=608+bearing"),
+    ("printables", "https://www.printables.com/search/models?q=608+bearing"),
     ("freecadlibrary", ""),  # a file index, not a page to read
     ("no_such_vendor", ""),
 ])
@@ -433,3 +435,13 @@ def test_a_vendor_result_shows_its_description_and_part_number_only():
     rec["params"]["sku"] = "08Y403D-LW4"
     assert gui_rpc._record_to_item(rec)["part_number"] == "08Y403D-LW4"
     assert gui_rpc._site_label("anaheimautomation") == "Anaheim Automation"
+
+
+@pytest.mark.parametrize("title, shown", [
+    ("\U0001F528 Full-Size Hammer (3-piece) ⚡️", "Full-Size Hammer (3-piece)"),
+    ("Schraube M8 × 25 mm, Ø 8 ±0.1°", "Schraube M8 × 25 mm, Ø 8 ±0.1°"),
+    ("\U0001F528", "\U0001F528"),
+])
+def test_titles_are_shown_without_emoji(title, shown):
+    """The app's font draws an emoji as a question mark."""
+    assert gui_rpc._record_to_item({"part_id": "catalog:x::1", "domain": "catalog", "title": title})["name"] == shown

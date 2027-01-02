@@ -19,6 +19,7 @@ from ._retail import card_image
 
 SITE = "makerworld"
 BASE_URL = "https://makerworld.com"
+SEARCH_URL_TMPL = BASE_URL + "/en/search/models?keyword={query}"
 # MakerWorld offers sign-in from the header of its home page.
 LOGIN_URL = BASE_URL + "/en"
 _MODEL = re.compile(r"^/(?:[a-z]{2}(?:-[a-z]{2})?/)?models/(\d+)(?:-[^/]*)?/?$", re.I)
@@ -180,7 +181,7 @@ class MakerWorldAdapter:
     api = True
 
     def search(self, query: str) -> list[dict]:
-        url = BASE_URL + "/en/search/models?keyword=" + quote_query(query)
+        url = SEARCH_URL_TMPL.format(query=quote_query(query))
         response = session.browser_fetch(url, SITE)
         if not response.get("ok"):
             return [response]

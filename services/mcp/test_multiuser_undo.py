@@ -210,6 +210,44 @@ def test_two_gui_users_interleave_and_stamp_user(scratch_daemon):
         assert n == 4, f"lost update? feature_count={n} tree={tree!r} last={r_b3!r}"
 
 
+def test_writer_who_names_nobody_is_not_named(scratch_daemon):
+    """The GUI shows "edited by <display>", so an account id there reads as another person."""
+    gui = _gui("a@x", "Alice")
+    scratch_daemon.append(_pid(gui))
+    doc = gui.call("doc_new", {"name": "Shared"})["doc_id"]
+    worker = _mcp_client()
+    assert not worker.call("doc_apply_ops", {"doc_id": doc, "ops": _box_ops("worker")}).get("_is_error")
+    changed = _wait_events(gui, "doc.changed")
+    assert changed and _user_of(changed[-1]) == {"id": "", "display": ""}, changed
+
+
+@pytest.mark.parametrize("method, params", [
+    ("parts_make", {"family": "bearing", "size": "608"}),
+    ("part_import_file", {"path": "corner.step"}),
+    ("part_place", {"part_id": "bearing:608", "record": {
+        "part_id": "bearing:608", "geometry_ref": {"kind": "core_family", "family": "bearing", "size": "608"}}}),
+])
+def test_library_previews_stay_out_of_the_app(scratch_daemon, tmp_path, method, params):
+    """Previews are drawn from throwaway parts: a GUI must hear of them no more than of a cache."""
+    gui = _gui("a@x", "Alice")
+    scratch_daemon.append(_pid(gui))
+    worker = _mcp_client()
+    if "path" in params:
+        source = worker.call("parts_make", {"family": "bearing", "size": "608", "internal": True})["doc_id"]
+        params = {"path": str(tmp_path / params["path"])}
+        assert not worker.call("doc_export_step", {"doc_id": source, **params}).get("_is_error")
+        worker.call("doc_close", {"doc_id": source})
+    _events(gui, "doc.changed")
+    made = worker.call(method, {**params, "internal": True})
+    assert made.get("doc_id") and not made.get("_is_error"), made
+    worker.call("doc_close", {"doc_id": made["doc_id"]})
+    gui.call("ping")
+    time.sleep(0.3)
+    gui.call("ping")
+    heard = [e for e in gui.poll_events() if (e.get("data") or {}).get("doc_id") == made["doc_id"]]
+    assert not heard, heard
+
+
 # -------------------------------------------------------------- scenario 3
 
 
