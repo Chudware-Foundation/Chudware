@@ -41,7 +41,7 @@ import urllib.parse
 from .. import challenge, session as _session
 from ..cad_validate import validate_cad
 from . import (download_path, fail, is_login_wall, login_required, make_hit,
-               provenance_envelope, quote_query, register, source_failure,
+               own_address, provenance_envelope, quote_query, register, source_failure,
                terms_confirmation_required)
 from ._rendered_cards import first, parse
 from ._retail import priced
@@ -303,7 +303,7 @@ class McMasterAdapter:
             content, page_url, failure = _catalog_page("search", query=query.upper())
             return [failure] if failure else [
                 hit for hit in _product_rows(content, page_url) if hit["sku"] == query.upper()]
-        address = query if re.match(r"https://(?:www\.)?mcmaster\.com/", query) else ""
+        address = own_address(query, *self.hosts)
         content, page_url, failure = (_catalog_page("search", url=address) if address
                                       else _catalog_page("search", query=query))
         if failure:

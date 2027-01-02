@@ -77,20 +77,38 @@ class GraingerAdapter(RetailAdapter):
         for group in root.find_all(lambda n: re.fullmatch(r"collection-\d+", n.attrs.get("data-testid") or "")):
             heading = first(group, lambda n: (n.attrs.get("data-testid") or "").startswith("collection-title-"))
             image = first(group, lambda n: n.tag == "img" and n.attrs.get("data-testid") == "scaled-image")
-            for row in group.find_all(lambda n: n.tag == "tr"):
-                link = first(row, lambda n: n.tag == "a" and (n.attrs.get("href") or "").startswith("/product/"))
-                if not heading or not link or not link.text():
+            names = []
+            for row in group.find_all(lambda n: n.tag == "tr") if heading else []:
+                cells = [cell for cell in row.children if getattr(cell, "tag", "") in ("td", "th")]
+                if any(cell.tag == "th" for cell in cells):
+                    names = [" ".join(cell.text().split()) for cell in cells]
                     continue
-                cells = [" ".join(cell.text().split()) for cell in row.children if getattr(cell, "tag", "") == "td"]
-                specs = [cell for cell in cells[:-1] if cell.strip("\u2014- ")]
-                price = re.search(r"\$\s*([\d,]+(?:\.\d{2})?)(.*)",
-                                  cells[-1].removesuffix(link.text()) if cells else "")
-                hit = {"title": f"{heading.text()} {link.text()}", "url": link.attrs["href"],
-                       "sku": link.text(), "description": ", ".join(specs),
-                       "thumbnail": image.attrs.get("src") if image else None, "price": None}
-                if price:
-                    hit.update(priced(price.group(1), price.group(2)))
-                hits.append(hit)
+                specs = []
+                for i, cell in enumerate(cells):
+                    name = names[i] if len(names) == len(cells) else ""
+                    link = first(cell, lambda n: n.tag == "a" and (n.attrs.get("href") or "").startswith("/product/"))
+                    text = " ".join(cell.text().split())
+                    if not link or not link.text():
+                        # A dash, or a brand that does not make this size, says nothing.
+                        if not first(cell, lambda n: n.tag == "span" and "No product" in n.text()) and (
+                                text.strip("\u2014- ") not in ("", "Multiple")):
+                            specs.append(f"{name} {text}".strip())
+                        continue
+                    # One column per brand, each with its own item and price.
+                    brand = name if name.isupper() else None
+                    hit = {"title": " ".join(filter(None, (brand, heading.text(), link.text()))),
+                           "url": link.attrs["href"], "sku": link.text(), "manufacturer": brand,
+                           "description": ", ".join(specs),
+                           "thumbnail": image.attrs.get("src") if image else None, "price": None}
+                    # The cell's tooltip also says what the price buys: "$5.46 / each".
+                    # A table without brands has the price in its last column.
+                    told = cell.attrs.get("title") or text.removesuffix(link.text())
+                    if "$" not in told and brand is None:
+                        told = " ".join(cells[-1].text().split())
+                    price = re.search(r"\$\s*([\d,]+(?:\.\d{2})?)(.*)", told)
+                    if price:
+                        hit.update(priced(price.group(1), price.group(2)))
+                    hits.append(hit)
         if hits:
             return hits
         for tile in root.find_all(lambda n: n.tag == "a" and re.fullmatch(

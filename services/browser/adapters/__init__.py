@@ -63,6 +63,16 @@ def abs_url(base: str, href: str | None) -> str | None:
         return None
 
 
+def own_address(query: str, *hosts: str) -> str:
+    """``query`` when it is a page of one of ``hosts``, so a category a search found can be opened."""
+    try:
+        parsed = urlparse(query.strip())
+    except ValueError:
+        return ""
+    host = (parsed.hostname or "").removeprefix("www.")
+    return query.strip() if parsed.scheme == "https" and host in hosts else ""
+
+
 def make_hit(site: str, *, title: str, url: str, kind: str = "product",
              sku: str | None = None, mpn: str | None = None, manufacturer: str | None = None,
              price: float | None = None, currency: str | None = None, stock: int | None = None,

@@ -20,6 +20,7 @@ the McMaster tests in test_adapters.py.
 from __future__ import annotations
 
 import importlib
+import json
 
 import pytest
 
@@ -163,7 +164,7 @@ def test_misumi_query_encoding_and_product_json(misumi_mods, monkeypatch):
     ('<title>Access Denied</title>', "blocked"),
     ('<html>Please complete the security check</html>', "captcha"),
     ('<script id="__NEXT_DATA__">invalid json</script>', "parse_failed"),
-    ('<script id="__NEXT_DATA__">{"props":{"pageProps":{"npnlCategoryData":{}}}}</script>', "unsupported"),
+    ('<script id="__NEXT_DATA__">{"props":{"pageProps":{"npnlCategoryData":{}}}}</script>', "parse_failed"),
 ])
 def test_misumi_reports_unusable_pages(misumi_mods, monkeypatch, content, reason):
     misumi, session = misumi_mods
@@ -225,3 +226,50 @@ def test_misumi_rejects_non_cad_response(misumi_mods, monkeypatch):
     out = misumi.ADAPTER.acquire({"url": "https://us.misumi-ec.com/vona2/detail/example/",
                                   "sku": "PSFJ6-100"})
     assert out["reason"] == "parse_failed" and "artifact_path" not in out
+
+
+def _category(data, path="/vona2/selector/linear-shafts/"):
+    return ('<script id="__NEXT_DATA__" type="application/json">' + json.dumps({"props": {"pageProps": {
+        "npnlCategoryData": data, "selectorInfo": {"currentPath": path}}}}) + "</script>")
+
+
+def test_misumi_kind_of_part_lists_its_series(misumi_mods, monkeypatch):
+    """ "linear shaft" is redirected to a category page (trimmed from 2027-01-02)."""
+    misumi, session = misumi_mods
+    page = _category({"urlstub": "linear-shafts", "subcategories": [
+        {"name": "Round Linear Shafts", "urlstub": "round-linear-shafts", "part_cnt": 1005,
+         "desc_short": "Precision-machined shafts.", "img": "/web/ec_ctgr/round.jpg"}, {"name": "no address"}]})
+    monkeypatch.setattr(session, "browser_fetch", lambda *a: {"ok": True, "content": page})
+    hit, = misumi.ADAPTER.search("linear shaft")
+    assert (hit["kind"], hit["title"]) == ("series", "Round Linear Shafts")
+    assert hit["url"] == "https://us.misumi-ec.com/vona2/selector/linear-shafts/round-linear-shafts/"
+    assert hit["description"] == "Precision-machined shafts. 1005 parts."
+    assert hit["thumbnail"] == "https://us.misumi-ec.com/web/ec_ctgr/round.jpg"
+
+
+def test_misumi_series_address_gives_its_part_number_starts(misumi_mods, monkeypatch):
+    misumi, session = misumi_mods
+    address = "https://us.misumi-ec.com/vona2/selector/linear-shafts/round-linear-shafts/"
+    page = _category({"name": "Round Linear Shafts", "part_cnt": 3, "specs": [
+        {"name": "typeCode", "values": ["0", "SFJ", "PSFJ"]}]}, "/vona2/selector/linear-shafts/round-linear-shafts/")
+    asked = []
+    monkeypatch.setattr(session, "browser_fetch", lambda url, site: (
+        asked.append(url) or {"ok": True, "content": page, "final_url": url}))
+    hit, = misumi.ADAPTER.search(address)
+    assert asked == [address] and hit["url"] == address
+    assert hit["description"] == "3 parts. Part numbers start with SFJ, PSFJ."
+
+
+@pytest.mark.parametrize(("sku", "kind"), [("SFJ10-[15-1200/1]", "series"), ("SFJ10-200", "product")])
+def test_misumi_part_number_opens_the_product(misumi_mods, monkeypatch, sku, kind):
+    misumi, session = misumi_mods
+    page = '<script type="application/ld+json">' + json.dumps({
+        "@context": "https://schema.org", "@type": "Product", "name": "Linear Shaft", "sku": sku,
+        "brand": {"@type": "Brand", "name": "MISUMI"}, "image": "//us.misumi-ec.com/PHOTO/1.jpg"}) + "</script>"
+    url = "https://us.misumi-ec.com/vona2/detail/110302634310/"
+    monkeypatch.setattr(session, "browser_fetch", lambda *a: {"ok": True, "content": page, "final_url": url})
+    hit, = misumi.ADAPTER.search("SFJ10")
+    assert (hit["title"], hit["kind"], hit["url"]) == (f"Linear Shaft ({sku})", kind, url)
+    # A number with a length still to choose is not one anybody can order.
+    assert hit["sku"] == (sku if kind == "product" else None)
+    assert hit["thumbnail"] == "https://us.misumi-ec.com/PHOTO/1.jpg"

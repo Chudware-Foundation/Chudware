@@ -60,10 +60,10 @@ class EightyTwentyAdapter(RetailAdapter):
         hits = self.parse_search_page(content, page_url)
         if hits:
             return [self._normalize_hit(hit, page_url) for hit in hits]
-        if _standalone_login(content):
-            return [source_failure(self.key, "search", login_required(self.key, page_url), url=page_url)]
         if self.is_no_results(content):
             return []
+        if _standalone_login(content):
+            return [source_failure(self.key, "search", login_required(self.key, page_url), url=page_url)]
         return [fail(self.key, "search", "parse_failed", "No recognizable results on the page.", url=page_url)]
 
     def parse_search(self, content: str) -> list[dict]:

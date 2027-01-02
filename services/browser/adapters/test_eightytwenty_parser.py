@@ -45,3 +45,9 @@ def test_wall_and_unparseable(monkeypatch):
     monkeypatch.setattr(session, "browser_fetch", lambda url, site:
                         {"ok": True, "content": "<html>unrecognized</html>"})
     assert adapter.search("bolt")[0]["reason"] == "parse_failed"
+
+
+def test_no_results_beats_the_sign_in_dialog(monkeypatch):
+    html = '<h1>Sign In</h1><form><input type="password"></form><div>Your search returned no results.</div>'
+    monkeypatch.setattr(session, "browser_fetch", lambda url, site: {"ok": True, "content": html})
+    assert adapter_module.ADAPTER.search("LM358") == []

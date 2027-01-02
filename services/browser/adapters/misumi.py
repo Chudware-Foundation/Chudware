@@ -14,7 +14,9 @@ the useful fields are ``name`` (title), ``url_detail`` (leading-slash-relative
 product URL), and ``unique_id`` (the series/category code). ``sku`` is present
 but EMPTY on the results page (``['']``) — MISUMI parts are configurable series,
 so a concrete part number/price only exist after on-site configuration; hence
-results are typed ``kind="series"`` and carry no price. ``search`` now parses
+results are typed ``kind="series"`` and carry no price. A search for a kind of part
+("linear shaft") is redirected to a category page, which lists its series, and a search
+for a part number's start ("SFJ10") to that product's page (both seen 2027-01-02). ``search`` now parses
 that JSON blob (verified against the real saved page) instead of speculative
 CSS-class regex, which never matched the live DOM. The ``_PART_RE`` / ``_PRICE_RE``
 / ``_DOWNLOAD_RE`` regexes below remain a best-effort shape for ``acquire`` on a
@@ -29,9 +31,9 @@ from urllib.parse import urlsplit
 
 from .. import challenge, session as _session
 from ..cad_validate import validate_cad
-from . import (abs_url, download_path, fail, is_login_wall, login_required, make_hit,
+from . import (abs_url, download_path, fail, is_login_wall, login_required, make_hit, own_address,
                provenance_envelope, quote_query, register, source_failure)
-from ._retail import _price
+from ._retail import _price, parse_jsonld_products
 
 SITE = "misumi"
 BASE_URL = "https://us.misumi-ec.com"
@@ -79,6 +81,47 @@ def _page_failure(content: str, url: str, op: str) -> dict | None:
     return None
 
 
+def _category_hits(page_props: dict, page_url: str) -> list[dict]:
+    """What a category page offers: its series, or the series it is about.
+
+    A search for a kind of part ("linear shaft") is redirected to such a page.
+    """
+    data, here = page_props.get("npnlCategoryData"), page_props.get("selectorInfo")
+    path = here.get("currentPath") if isinstance(here, dict) else None
+    if not isinstance(data, dict):
+        return []
+    base = abs_url(BASE_URL + "/", path) or page_url
+    series = [(item, abs_url(base, f"{item['urlstub']}/")) for item in data.get("subcategories") or []
+              if isinstance(item, dict) and item.get("name") and item.get("urlstub")]
+    if not series and data.get("name"):
+        series = [(data, base)]
+    hits = []
+    for item, url in series:
+        # The first letters of its part numbers; a search for "SFJ10" opens that part's page.
+        codes = next((spec["values"] for spec in item.get("specs") or []
+                      if isinstance(spec, dict) and spec.get("name") == "typeCode"), [])
+        codes = [code for code in codes if isinstance(code, str) and code != "0"]
+        facts = [item.get("desc_short"), f"{item['part_cnt']} parts" if item.get("part_cnt") else None,
+                 f"Part numbers start with {', '.join(codes)}" if codes else None]
+        hits.append(make_hit(SITE, title=item["name"], url=url, kind="series", thumbnail=item.get("img"),
+                             extra={"description": " ".join(f"{fact.rstrip('.')}." for fact in facts if fact)}))
+    return hits
+
+
+def _part_hit(content: str, page_url: str) -> dict | None:
+    """The product whose page a search for its part number opens."""
+    product = next((p for p in parse_jsonld_products(content) if p.get("title")), None)
+    if not product:
+        return None
+    sku = product.get("sku")
+    # "SFJ10-[15-1200/1]" still has a length to choose.
+    open_choice = not sku or "[" in sku
+    return make_hit(SITE, title=f"{product['title']} ({sku})" if sku else product["title"], url=page_url,
+                    kind="series" if open_choice else "product", sku=None if open_choice else sku,
+                    manufacturer=product["brand"] or "MISUMI", thumbnail=product["image"],
+                    extra={"part_number_pattern": sku} if sku and open_choice else None)
+
+
 class MisumiAdapter:
     key = SITE
     hosts = ("misumi-ec.com",)
@@ -88,13 +131,16 @@ class MisumiAdapter:
     api = False
 
     def search(self, query: str) -> list[dict]:
-        url = SEARCH_URL_TMPL.format(query=quote_query(query))
+        url = own_address(query, "misumi-ec.com", "us.misumi-ec.com") or SEARCH_URL_TMPL.format(query=quote_query(query))
         result = _session.browser_fetch(url, SITE)
         if not result.get("ok"):
             return [source_failure(SITE, "search", result, url=url)]
         content = result.get("content", "")
         if issue := _page_failure(content, url, "search"):
             return [issue]
+        page_url = result.get("final_url") or url
+        if "/vona2/detail/" in page_url and (part := _part_hit(content, page_url)):
+            return [part]
 
         m = _NEXT_DATA_RE.search(content)
         if not m:
@@ -107,11 +153,8 @@ class MisumiAdapter:
             return [fail(SITE, "search", "parse_failed", "MISUMI search data is malformed.", url=url)]
         kw = page_props.get("hawksearchKeywordSearchResponse")
         if not isinstance(kw, dict) or "Results" not in kw:
-            if any(k in page_props for k in ("npnlCategoryResponse", "cmsCategoryResponse",
-                                             "npnlCategoryData")):
-                return [fail(SITE, "search", "unsupported",
-                             "MISUMI returned a category landing page; browse it or search by series.",
-                             url=url)]
+            if hits := _category_hits(page_props, page_url):
+                return hits
             return [fail(SITE, "search", "parse_failed", "MISUMI result list is missing.", url=url)]
         results = kw["Results"]
         if not isinstance(results, list):

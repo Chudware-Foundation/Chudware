@@ -1,7 +1,8 @@
 """maxon search and product-page CAD/datasheet acquisition.
 
-The en-us search embeds product records in Next.js data; its product links and
-images belong to the US shop. Downloads remain subject to the vendor's terms.
+The site's own search finds articles, not products (seen 2027-01-02), so a search opens
+the US shop's list for the kind of product asked for and picks its filters from the sizes
+in the query. Downloads remain subject to the vendor's terms.
 """
 from __future__ import annotations
 
@@ -11,20 +12,19 @@ import re
 import zipfile
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from services.browser.cad_validate import classify_artifact, extract_cad, validate_cad
 from services.browser.challenge import classify_challenge
 
 from .. import session as _session
 from . import (abs_url, download_path, fail, is_login_wall, login_required, make_hit,
-               provenance_envelope, quote_query, register, source_failure)
+               own_address, provenance_envelope, register, source_failure)
+from ._rendered_cards import first, parse
 from ._retail import _price
 
 SITE = "maxon"
 BASE_URL = "https://www.maxongroup.com"
-SHOP_URL = "https://www.maxongroup.us"
-SEARCH_URL_TMPL = BASE_URL + "/en-us/search?q={query}"
 LICENSE_NOTE = (
     "maxon CAD models and datasheets are fetched under the user's own "
     "authenticated maxon session for their own engineering use and are not "
@@ -33,9 +33,6 @@ LICENSE_NOTE = (
 )
 _LOGIN_WALL_MARKERS = ('Log in to maxon', 'id="loginForm"', 'class="login-form"',
                        'Please sign in to download')
-_NEXT_DATA_RE = re.compile(
-    r'<script\b(?=[^>]*\bid\s*=\s*["\']__NEXT_DATA__["\'])[^>]*>(?P<json>.*?)</script\s*>',
-    re.IGNORECASE | re.DOTALL)
 _ANCHOR_RE = re.compile(
     r'<a\b[^>]*\bhref\s*=\s*(["\'])(?P<href>.*?)\1[^>]*>(?P<text>.*?)</a\s*>',
     re.IGNORECASE | re.DOTALL)
@@ -49,20 +46,6 @@ _ALIASES = {"stp": "step", "igs": "iges"}
 
 def _strip_tags(text: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", text or "")).strip()
-
-
-def _usd_price(preis: str) -> float | None:
-    """Pull a numeric USD price from maxon's currency-tagged Preis field."""
-    if not isinstance(preis, str):
-        return None
-    match = re.search(r"(?:^|\|)USD~~[^=|]*=([^|]+)", preis, re.IGNORECASE)
-    return _price(match.group(1)) if match else None
-
-
-def _category(record: dict) -> str | None:
-    cats = [record.get(f"Kategorie{i}") for i in range(1, 5)]
-    cats = [c.strip() for c in cats if isinstance(c, str) and c.strip()]
-    return " / ".join(cats) if cats else None
 
 
 class _CardFragments(HTMLParser):
@@ -261,6 +244,91 @@ class MotorAdapter:
             manufacturer=result.get("manufacturer"), **details)
 
 
+# What the query calls for → the shop's section for it. Motors otherwise.
+_SECTIONS = (("compactdrive", r"compact drive|\bidx"), ("gear", r"gear|\bgp[xs]?\b|\bgpx"),
+             ("sensor", r"encoder|sensor|\benx|resolver"),
+             ("controller", r"controller|\bepos|\bescon|servo drive|amplifier|\bdriver\b"),
+             ("accessories", r"accessor|cable|\bbrake|connector"))
+# The unit after a number → the filter it belongs to.
+_UNITS = {"mm": "CC_OuterDiameterRanged__c", "w": "CC_TypePowerRanged__c", "v": "CC_NominalVoltageRanged__c"}
+
+
+# Presses the list's own "Load more" a few times.
+_MORE_JS = r"""(function(){var t0=Date.now(),seen=0,pressed=0,since=Date.now();
+(function tick(){
+ var n=document.querySelectorAll('tr a[href*="/shop/product/"]').length,
+  b=document.querySelector('button[class*="loadMore"]');
+ if(n!==seen){seen=n;since=Date.now();}
+ var quiet=Date.now()-since>700,over=Date.now()-t0>12000;
+ if(seen&&quiet&&b&&pressed<4&&!over){pressed++;since=Date.now()+2000;b.click();}
+ else if(seen&&quiet||over){var d=document.createElement('div');d.id='__aicad_capture';d.hidden=true;
+  d.setAttribute('data-status',seen?'ok':'empty');document.documentElement.appendChild(d);return;}
+ setTimeout(tick,150);})();})();"""
+
+
+def _tokens(text: str) -> set[str]:
+    """Words and numbers apart, so "DCX22" matches "DCX 22"."""
+    return set(re.findall(r"[a-z]+|\d+(?:\.\d+)?", text.lower()))
+
+
+def _list_url(query: str) -> str:
+    section = next((name for name, words in _SECTIONS if re.search(words, query, re.I)), "motor")
+    return f"{BASE_URL}/en-us/shop/products/{section}"
+
+
+def _filters(content: str, query: str) -> dict:
+    """The filter boxes on the page that the query asks for: ``{field: {value: True}}``."""
+    options: dict[str, list[str]] = {}
+    for box in parse(content).find_all(lambda n: n.tag == "input" and n.attrs.get("type") == "checkbox"):
+        if box.attrs.get("name") and box.attrs.get("value"):
+            options.setdefault(box.attrs["name"], []).append(box.attrs["value"])
+    chosen, words = {}, _tokens(query)
+    # "ECX SPEED range" before "EC range": the program with the most words the query has.
+    programs = [(len(names), value) for value in options.get("CC_ProductProgram__c", [])
+                if (names := _tokens(value) - {"range"}) and names <= words]
+    if programs:
+        chosen["CC_ProductProgram__c"] = {max(programs)[1]: True}
+    sizes = re.findall(r"(\d+(?:\.\d+)?)\s*(mm|w|v)\b", query.lower())
+    # A program's name carries its diameter: "DCX 22".
+    if programs and not any(unit == "mm" for _, unit in sizes):
+        sizes += [(number, "mm") for number in re.findall(r"[a-z]\s?(\d+)(?!\d|\s*[wv]\b)", query.lower())[:1]]
+    for number, unit in sizes:
+        for value in options.get(_UNITS[unit], []):
+            low, _, high = value.partition(" - ")
+            if high and float(low) < float(number) <= float(high):
+                chosen[_UNITS[unit]] = {value: True}
+    return chosen
+
+
+def _spaced(node) -> str:
+    parts = [child if isinstance(child, str) else _spaced(child) for child in node.children]
+    return " ".join(" ".join(parts).split())
+
+
+def _rows(content: str, page_url: str) -> list[dict]:
+    hits = []
+    for row in parse(content).find_all(lambda n: n.tag == "tr"):
+        link = first(row, lambda n: n.tag == "a" and "/shop/product/" in n.attrs.get("href", ""))
+        name = first(row, lambda n: n.tag == "h3")
+        if not link or not name:
+            continue
+        sku = unquote(urlsplit(link.attrs["href"]).path.rsplit("/", 1)[-1])
+        image = first(row, lambda n: n.tag == "img")
+        about = first(row, lambda n: n.tag == "div" and "productInfo" in n.attrs.get("class", "").split("__")[-1:])
+        note = about.text().removeprefix(name.text()).strip() if about else ""
+        # Each further cell holds a name and a value: "Diameter", "16 mm".
+        facts = [_spaced(cell) for cell in row.children if getattr(cell, "tag", "") == "td"]
+        cost = re.search(r"Price per item\s*\$\s*([\d,.]+)", _spaced(row))
+        price = _price(cost.group(1)) if cost else None
+        facts = [fact for fact in facts if fact and "Price per item" not in fact and not fact.endswith("-")]
+        hits.append(make_hit(
+            SITE, title=f"{name.text()} ({sku})", url=abs_url(page_url, link.attrs["href"]), sku=sku, mpn=sku,
+            manufacturer="maxon", price=price, currency="USD" if price is not None else None,
+            thumbnail=image.attrs.get("src") if image else None,
+            extra={"description": ", ".join(filter(None, (note, *facts)))}))
+    return hits
+
+
 class MaxonAdapter(MotorAdapter):
     key = SITE
     hosts = ("maxongroup.com", "maxongroup.us")
@@ -268,46 +336,38 @@ class MaxonAdapter(MotorAdapter):
     login_markers = _LOGIN_WALL_MARKERS
 
     def search(self, query: str) -> list[dict]:
-        url = SEARCH_URL_TMPL.format(query=quote_query(query))
-        result = _session.browser_fetch(url, SITE)
+        url = own_address(query, "maxongroup.com") or _list_url(query)
+        found = self._list(url)
+        if isinstance(found, dict):
+            return [found]
+        hits, content = found
+        # The page names its own filters; the sizes in the query choose among them.
+        chosen = _filters(content, query) if "fields=" not in url else {}
+        if chosen:
+            fields = quote(quote(json.dumps(chosen, separators=(",", ":")), safe=""), safe="")
+            narrowed = self._list(f"{url}?fields={fields}", more=True)
+            if isinstance(narrowed, tuple) and narrowed[0]:
+                hits = narrowed[0]
+        # Listed from the lowest price; put those that share most words with the query first.
+        words = _tokens(query)
+        return sorted(hits, key=lambda hit: -len(words & _tokens(f"{hit['title']} {hit['sku']} {hit['description']}")))
+
+    def _list(self, url: str, *, more: bool = False) -> tuple[list[dict], str] | dict:
+        """``(hits, content)`` of a shop page, with ``more`` than its first 24 rows, or its failure."""
+        result = _session.browser_interact(
+            url, SITE, _MORE_JS, settle=0.3, timeout=14.0, cache_key=f"{url}#more",
+            cacheable=lambda page: 'data-status="ok"' in page) if more else _session.browser_fetch(url, SITE)
         if not result.get("ok"):
-            return [source_failure(SITE, "search", result, url=url)]
-        content = result.get("content") or ""
-        match = _NEXT_DATA_RE.search(content)
-        wall = self._page_failure("search", result.get("final_url") or url, content, check_login=not bool(match))
-        if wall:
-            return [wall]
-        try:
-            data = json.loads(match.group("json")) if match else None
-            products = data["props"]["pageProps"]["productSearchData"]["products"]
-            if not isinstance(products, list):
-                raise ValueError("products is not a list")
-        except (TypeError, ValueError, KeyError):
-            return [fail(SITE, "search", "parse_failed", "The product search data is missing or malformed.", url=url)]
-        hits = []
-        for entry in products:
-            record = entry.get("record") if isinstance(entry, dict) else None
-            if not isinstance(record, dict):
-                continue
-            name, link = record.get("Name"), record.get("Deeplink")
-            if not isinstance(name, str) or not name.strip() or not isinstance(link, str):
-                continue
-            product_url = abs_url(SHOP_URL, link)
-            if not product_url:
-                continue
-            pn = record.get("Artikelnummer")
-            pn = str(pn).strip() if pn is not None else None
-            price = _usd_price(record.get("Preis"))
-            image = record.get("ImageURL")
-            thumbnail = abs_url(SHOP_URL, image) if isinstance(image, str) else None
-            category = _category(record)
-            hits.append(make_hit(SITE, title=html.unescape(name).strip(), url=product_url,
-                                 kind="product", sku=pn or None, mpn=pn or None, manufacturer="maxon",
-                                 price=price, currency="USD" if price is not None else None,
-                                 thumbnail=thumbnail, extra={"category": category} if category else None))
-        if products and not hits:
-            return [fail(SITE, "search", "parse_failed", "No usable product records were found.", url=url)]
-        return hits
+            return source_failure(SITE, "search", result, url=url)
+        content, page_url = result.get("content") or "", result.get("final_url") or url
+        hits = _rows(content, page_url)
+        if not hits:
+            wall = self._page_failure("search", page_url, content)
+            if wall:
+                return wall
+            if not re.search(r"\b0 of 0 products|no products", content, re.I):
+                return fail(SITE, "search", "parse_failed", "The shop page shows no product list.", url=url)
+        return hits, content
 
 
 ADAPTER = register(MaxonAdapter())
