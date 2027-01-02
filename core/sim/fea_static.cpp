@@ -5335,14 +5335,17 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                                     if (const int at = free[static_cast<std::size_t>(3 * node + k)]; at >= 0) by(k) += weight * u(at);
                             return by;
                         };
-                        // What point p carries sideways after moving on. What it held before fades with the pressure on it.
+                        // What point p carries sideways after moving on. What it held before fades with the pressure on it. With Hold::Friction it slides
+                        // where that is more than friction holds.
                         const auto sideways = [&](std::size_t p, double was, double is, const Eigen::Vector3d& slid) -> Eigen::Vector3d {
                             if (is >= 0.0) return Eigen::Vector3d::Zero();
                             const ContactPair& cp = pairs[p];
                             const Eigen::Vector3d n = Eigen::Vector3d::Map(cp.n), before = frictional ? Eigen::Vector3d::Zero().eval() : apart(cp, uf);
                             const Eigen::Vector3d held = frictional ? Eigen::Vector3d(-Eigen::Vector3d::Map(cp.friction.force_n.data()))
                                                                     : Eigen::Vector3d(usual[p] * (before - n.dot(before) * n));
-                            return (was < 0.0 ? std::min(1.0, is / was) : 0.0) * held + grip(cp) * (slid - n.dot(slid) * n);
+                            const Eigen::Vector3d both = (was < 0.0 ? std::min(1.0, is / was) : 0.0) * held + grip(cp) * (slid - n.dot(slid) * n);
+                            const double most = hold == Hold::Friction ? cp.mu * -is * cp.k : std::numeric_limits<double>::infinity();
+                            return both.norm() > most ? Eigen::Vector3d(most / both.norm() * both) : both;
                         };
                         const auto rest = [&](const Eigen::VectorXd& u) {
                             const Eigen::VectorXd more_moved = u - uf;
@@ -5471,7 +5474,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                                                        contact_options.pressed->held_heat_mpa);
                             if (!res.large && pressed_hard(res.buckles_at)) res.large.emplace();
                             better(slides);
-                        } else if (closes && std::isfinite(largest) && contact_options.pressed->held_heat_mpa.empty()) {
+                        } else if (closes && std::isfinite(largest)) {
                             Eigen::VectorXd left = more;  // of the load, once the parts that closed their gaps took theirs
                             for (std::size_t p = 0; p < pairs.size(); ++p)
                                 if (contact_active[p])
@@ -5481,6 +5484,11 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                             const Eigen::VectorXd alone = again(left);
                             if (alone.size() == n_free && (alone - uf).lpNorm<Eigen::Infinity>() < 0.05 * uf.lpNorm<Eigen::Infinity>())
                                 res.large = on_stops(slides, Hold::Nothing);
+                        } else if (frictional && pressed_hard(res.buckles_at)) {  // friction alone holds the part, and the points that touch change as it bends
+                            std::vector<double> unused;
+                            if (std::isfinite(moves(std::numeric_limits<double>::infinity(), unused, more, Hold::Friction)))
+                                res.large = on_stops([](const ContactPair& cp) { return cp.k; }, Hold::Friction);
+                            res.large_unknown = false;  // near_buckling says so then
                         }
                         prof.mark("large-movement check");
                     }

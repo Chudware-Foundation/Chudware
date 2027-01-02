@@ -112,6 +112,22 @@ def test_a_post_that_is_pressed_pulls_harder_at_its_bolts(tools):
     assert both[0] / alone == pytest.approx(math.tan(x) / x, rel=0.05)
 
 
+@pytest.mark.parametrize("press, push", [(3e4, 300), (5e4, 150)])
+def test_a_post_that_friction_holds_bends_more_as_it_is_pressed(tools, press, push):
+    """A loose post on a plate. Its top moves sideways 3 (tan x - x) / x^3 times as far as without the press, x^2 = P L^2 / E I, here with its own buckling load."""
+    doc = _part(tools, f"post held by friction {press}", _box("Base", (60, 60, 20), (-30, -30, -10)), _box("Post", (20, 20, 300), (-10, -10, 10)))
+    out = _contact_result(tools, _run(tools, "run_fea_contact", doc_id=doc, material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 5000}, fixtures=["-z"], max_gap_mm=0.1,
+                                      load=[{"face": {"near": [0, 0, 310]}, "force": [0, push, -press]}], friction=0.3))["summary"]
+    x = math.pi / 2 / math.sqrt(out["buckling_load_factor"])
+
+    def sideways(moved):  # the corner of the top that moves most also sinks: by what the post gets shorter, and by 10 mm times how far the top tilts
+        sinks, tilt = press * 300 / (400 * 2e5), 10 * 1.5 / 300
+        return (math.sqrt(moved**2 * (1 + tilt**2) - sinks**2) - sinks * tilt) / (1 + tilt**2)
+
+    assert sideways(out["max_disp_large_movement_mm"]) / sideways(out["max_disp_mm"]) == pytest.approx(3 * (math.tan(x) - x) / x**3, rel=0.03)
+    assert out["max_von_mises_large_movement_mpa"] > 1.05 * out["max_von_mises_mpa"]
+
+
 def test_friction_decides_how_a_loose_post_buckles(tools):
     """A post between a base and a block that can only move down: 4 pi^2 E I / L^2 where its ends stick, a quarter of that where they slide. The joints give, so both are lower."""
     load, side, length = 3e4, 10, 200
@@ -361,15 +377,28 @@ def test_shaking_counts_how_a_pressed_bar_bends(tools):
     assert out["peak_parts_mpa"]["steady"] == pytest.approx(5 * 200 * 3 / 180 * math.tan(x) / x + force / 60, rel=0.03)
 
 
+def _strip_on_a_stop(tools, name, pressure, **more):
+    doc = _part(tools, name, _box("Strip", (100, 20, 1), (-50, -10, -0.5)), _box("Stop", (10, 20, 10), (-5, -10, -11.1)))
+    sides = [{"face": {"near": [20, y, 0]}, "dofs": [1]} for y in (-10, 10)]  # a wide strip
+    return _contact_result(tools, _run(tools, "run_fea_contact", doc_id=doc, material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 15000}, max_gap_mm=0.8, mesh_size_mm=3,
+                                       interface_size_mm=1, load=[{"face": {"near": [0, 0, 0.5]}, "pressure": pressure}],
+                                       fixtures=[{"near": [-50, 0, 0]}, {"near": [50, 0, 0]}, *sides, {"near": [0, 0, -11.1]}], **more))
+
+
+@pytest.mark.parametrize("warmer, exact_pull_n, exact_mpa, high", [(-10, 1083.7, 304.7, 1.1), (15, -599.7, 232.0, 1.3)])
+def test_a_heated_strip_that_comes_to_rest_on_a_stop_pulls(tools, warmer, exact_pull_n, exact_mpa, high):
+    """The next test's strip at 0.1 MPa. Exact: the tension is that of its stretch less (1 + nu) alpha dT. The wall also keeps it from getting thicker, which adds stress."""
+    out = _strip_on_a_stop(tools, f"heated strip over a stop {warmer}", 0.1, temperature={"uniform_c": 20 + warmer, "reference_c": 20, "alpha_per_k": 1.2e-5})
+    wall = out["reactions"]["supports"][1]
+    assert wall["force_n"][0] + wall["stretch_force_n"][0] == pytest.approx(exact_pull_n, rel=0.03)
+    assert exact_mpa < out["summary"]["max_von_mises_large_movement_mpa"] < exact_mpa * high
+
+
 @pytest.mark.parametrize("pressure, exact_mm, exact_pull_n, exact_mpa", [(0.05, 0.5734, 352, 208.8), (0.1, 0.6, 413, 276.0), (1.0, 0.9087, 1883, 1122.9)])
 def test_a_strip_that_comes_to_rest_on_a_stop_pulls(tools, pressure, exact_mm, exact_pull_n, exact_mpa):
     """The strip with a stop of 10 mm 0.6 mm below it. At 0.05 MPa only the linear strip reaches the stop, at 1 MPa it bends on beside it. Exact: a clamped
     beam with the tension of its own stretch, in finite differences, with the stop as a limit. Elements of 1.5 mm have half the error of the stress."""
-    doc = _part(tools, f"strip over a stop {pressure}", _box("Strip", (100, 20, 1), (-50, -10, -0.5)), _box("Stop", (10, 20, 10), (-5, -10, -11.1)))
-    sides = [{"face": {"near": [20, y, 0]}, "dofs": [1]} for y in (-10, 10)]  # a wide strip
-    out = _contact_result(tools, _run(tools, "run_fea_contact", doc_id=doc, material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 15000}, max_gap_mm=0.8, mesh_size_mm=3,
-                                      interface_size_mm=1, load=[{"face": {"near": [0, 0, 0.5]}, "pressure": pressure}],
-                                      fixtures=[{"near": [-50, 0, 0]}, {"near": [50, 0, 0]}, *sides, {"near": [0, 0, -11.1]}]))
+    out = _strip_on_a_stop(tools, f"strip over a stop {pressure}", pressure)
     assert out["summary"]["max_disp_large_movement_mm"] == pytest.approx(exact_mm, rel=0.01)
     assert abs(out["reactions"]["supports"][0]["stretch_force_n"][0]) == pytest.approx(exact_pull_n, rel=0.02)
     assert out["summary"]["max_von_mises_large_movement_mpa"] == pytest.approx(exact_mpa, rel=0.07 if pressure == 1.0 else 0.025)

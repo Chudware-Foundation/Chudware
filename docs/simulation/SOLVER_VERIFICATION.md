@@ -1690,7 +1690,29 @@ warning also comes when the supports carry more than a tenth of the load besides
 large movement has a pull of 313.6 N on a block, the study 314.6 N, and each foot has to hold about that. The linear result has 12 N, a slip safety factor of 52. Only
 faces that the bolts clamp count as gripping; the lid slides on the stop. Without `friction` it sticks there too, and the feet read 375 and 217 N. Checked by
 `services/mcp/test_buckling_and_sheets_live.py::test_a_strip_that_comes_to_rest_on_a_stop_pulls` and `::test_a_bolted_lid_that_comes_to_rest_on_a_stop_pulls_at_its_bolts`.
-Not with heat.
+
+**With heat** the balance starts from the heated linear result in the same way. The strip over that stop at 0.1 MPa, warmer or colder than its walls, which a minus sign shows pressed together:
+
+| Warmer by | Pull on a wall: linear | Exact | Said | Stress: linear | Exact | Said |
+|---|---|---|---|---|---|---|
+| −10 °C | 689 N | 1084 | 1090 | 299 MPa | 304.7 | 326 |
+| 8 °C | −552 N | −121 | −137 | 290 MPa | 247.9 | 269 |
+| 15 °C | −1035 N | −600 | −611 | 317 MPa | 232 | 294 |
+
+The stop grows and shrinks too. The stress is that at a rigid wall, which also keeps the strip from getting thicker there; the exact strip leaves that out. Checked by
+`::test_a_heated_strip_that_comes_to_rest_on_a_stop_pulls`. Bolted parts take no heat in this study.
+
+**Held by friction alone.** A post that stands on a plate under its load bends like one that is clamped, but the points under it lift off and slide as it does. The balance is solved with both:
+each point holds up to its friction times the pressure on it. A steel post of 20 x 20 x 300 mm on a loose plate, pushed sideways at its top, against beam theory with the buckling load of the
+study, `3 (tan x − x) / x³` with `x² = P L² / EI`:
+
+| Load on top | From the side | Buckles at | Sideways movement grows: theory | Said |
+|---|---|---|---|---|
+| 30 kN | 100 N | 2.33 | 1.74 | 1.73 |
+| 30 kN | 300 N | 2.33 | 1.74 | 1.75 |
+| 50 kN | 150 N | 1.40 | 3.49 | 3.44 |
+
+Before, such a part had only the warning `near_buckling`. Without `friction` nothing holds it, and it keeps that. Checked by `::test_a_post_that_friction_holds_bends_more_as_it_is_pressed`.
 
 A cover that lies on its supports without bolts can pull on them with no more than the friction there. That pull is not given. Checked by
 `services/mcp/test_buckling_and_sheets_live.py::test_a_strip_that_a_block_presses_on_stretches_too`.
