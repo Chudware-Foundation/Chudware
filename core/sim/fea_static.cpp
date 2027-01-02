@@ -5162,13 +5162,14 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     if (reduced[d] >= 0 && !roller[d]) more(reduced[d]) = loads[static_cast<std::size_t>(d)];
                 // What keeps touching points from sliding. Usual: the small spring of the solve, or friction. That spring is stiffer than a slender
                 // post that sways, so the buckling check has one of a hundredth of the load over the size of the model: at most 1 % of the factor.
-                enum class Hold { Usual, Friction, Nothing };
+                // Grip: they do not slide at all.
+                enum class Hold { Usual, Friction, Nothing, Grip };
                 Eigen::Vector3d low = node_pt(tets.front()), high = low;
                 for (int nid : tets) {
                     low = low.cwiseMin(node_pt(nid));
                     high = high.cwiseMax(node_pt(nid));
                 }
-                const double slack = 0.01 * (applied.norm() + clamp) / (high - low).norm() /
+                double slack = 0.01 * (applied.norm() + clamp) / (high - low).norm() /
                                      static_cast<double>(std::max<std::ptrdiff_t>(1, std::count(contact_active.begin(), contact_active.end(), true)));
                 // The movement under `rhs`, as a rule per load, while the active pairs with a gap of at most `gap` touch. Returns the largest, NaN
                 // where there is none.
@@ -5180,6 +5181,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                         const double push = cp.gap0 <= gap ? cp.k : 1e-8 * cp.k;
                         const double grip = hold == Hold::Usual      ? std::max(cp.kt, 1e-6 * cp.k)
                                             : hold == Hold::Friction ? std::max(cp.kt, slack)
+                                            : hold == Hold::Grip     ? cp.k
                                                                      : slack;
                         const double sideways = std::min(1.0, grip / cp.k) * push;
                         for (int i = 0; i < 3; ++i)
@@ -5188,7 +5190,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                                     for (const auto& [col, wc] : cp.opening)
                                         add_touching(row, col, i, j,
                                                      wr * wc * ((push - sideways) * cp.n[i] * cp.n[j] + (i == j ? sideways : 0.0) +
-                                                                (across.empty() || hold == Hold::Nothing ? 0.0 : across[p](i, j) * push / cp.k)));
+                                                                (across.empty() || hold == Hold::Nothing || hold == Hold::Grip ? 0.0 : across[p](i, j) * push / cp.k)));
                     }
                     Eigen::VectorXd rate;
                     if (!solve_iteration(rhs, rate) || !rate.allFinite()) return std::numeric_limits<double>::quiet_NaN();
@@ -5257,16 +5259,31 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     } else if (hold == Hold::Friction) {
                         std::vector<double> unused;
                         if (!std::isfinite(moves(std::numeric_limits<double>::infinity(), unused, more, hold))) return std::nullopt;
+                    } else if (hold == Hold::Grip) {
+                        if (!std::isfinite(moves(std::numeric_limits<double>::infinity(), rate, more, hold))) return std::nullopt;
                     }
                     const std::optional<double> all = factor_for(moved);
                     if ((!closes && bolts.empty()) || !all || *all <= 1.0) return all;
                     const std::optional<double> further = factor_for(rate);
                     return further ? std::optional<double>(1.0 + *further * (1.0 - 1.0 / *all)) : std::nullopt;
                 };
+                // A part that lies loose on a face slides off as soon as that face tilts. The check finds that as a shape held by nothing but `slack`,
+                // whose factor grows with the root of it: 3.2 times for ten times the spring. That is a motion the study leaves out
+                // (free_motion_mm) and not buckling, whose factor grows by less than 0.1. So then the parts are taken not to slide.
+                const auto unless_loose = [&](Hold hold, const std::function<std::optional<double>(Hold)>& factor) {
+                    const std::optional<double> found = factor(hold);
+                    if (hold == Hold::Usual || !found || *found >= 15.0) return found;  // further off it changes no verdict
+                    slack *= 10.0;
+                    const std::optional<double> stiffer = factor(hold);
+                    slack *= 0.1;
+                    if (stiffer && *stiffer < 2.0 * *found) return found;
+                    res.buckles_without_sliding = true;
+                    return factor(Hold::Grip);
+                };
                 if (contact_options.pressed && tet10 && most > 0.0) {
                     // Tight bolts hold the faces they clamp. Whether that lasts is checked on its own.
-                    res.buckles_at = buckles_with(frictional ? Hold::Friction : bolts.empty() ? Hold::Nothing : Hold::Usual);
-                    if (frictional && bolts.empty()) res.buckles_without_friction = buckles_with(Hold::Nothing);
+                    res.buckles_at = unless_loose(frictional ? Hold::Friction : bolts.empty() ? Hold::Nothing : Hold::Usual, buckles_with);
+                    if (frictional && bolts.empty()) res.buckles_without_friction = unless_loose(Hold::Nothing, buckles_with);
                     prof.mark("buckling check");
                     // A thin cover pulls at its bolts once it sags. The load alone moves the parts by `movement_rate` while the joint stays shut.
                     if (!bolts.empty() && !closes && res.buckles_at && *res.buckles_at > 1.0 && contact_options.pressed->held_heat_mpa.empty()) {
@@ -5284,7 +5301,6 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 // Until the first gap closes, the parts stand without the help of what they touch then.
                 if (closes && contact_options.pressed && tet10 && bolts.empty() && !movement_rate_start.empty()) {
                     std::vector<double> loose;
-                    const bool found = std::isfinite(moves(tol_g, loose, more, frictional ? Hold::Friction : Hold::Nothing));
                     double first = std::numeric_limits<double>::infinity();  // the load at which it closes
                     for (const ContactPair& cp : pairs) {
                         double closing = 0.0;  // per load
@@ -5292,7 +5308,11 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                             for (int k = 0; k < 3; ++k) closing -= weight * cp.n[k] * movement_rate_start[static_cast<std::size_t>(3 * node + k)];
                         if (cp.gap0 > tol_g && closing > 0.0) first = std::min(first, cp.gap0 / closing);
                     }
-                    if (const auto alone = found ? factor_for(loose) : std::nullopt; alone && *alone < first) {
+                    const auto alone = unless_loose(frictional ? Hold::Friction : Hold::Nothing, [&](Hold hold) -> std::optional<double> {
+                        if (!std::isfinite(moves(tol_g, loose, more, hold))) return std::nullopt;
+                        return factor_for(loose);
+                    });
+                    if (alone && *alone < first) {
                         res.buckles_at = alone;
                         res.buckles_before_touching = true;
                         res.large.reset();

@@ -876,6 +876,13 @@ A version between two releases said 2.46 for the last row. A post of 20 x 20 x 3
 33,000 unknowns, and 2.48 and 9.57 on 711,000. There the check takes 18 s of 37, and 52 s of 147 with friction. The loose post of 300 mm from the table above gives 3.49 to 3.50 with friction from 0.02 to 0.3, and 3.49 without. Checked by
 `services/mcp/test_end_to_end_theory_live.py::test_friction_decides_how_a_loose_post_buckles`.
 
+**A part that lies loose** on a face slides off as soon as that face tilts. With nothing but that small spring to hold it, the check finds this as a shape of its own, whose factor
+grows with the root of the spring. Ten times the spring then gives 3.2 times the factor, where buckling grows by less than 0.1. Such a slide is a motion that the study leaves out
+and names in the warning `free_motion`, so the check goes on with the parts not sliding, and the warning says that. A strip of 20 x 2 mm with a loose block on its end read 0.011
+for a load that it carries with a safety factor of 3.3. A block that lies loose on a post of 10 x 10 x 200 mm buckles with it at the load of a post of 210 mm, within 2 %. A post that
+slides between its end blocks keeps the 1.215 of the table. Checked by
+`services/mcp/test_end_to_end_theory_live.py::test_a_loose_block_that_can_slide_off_is_not_taken_for_buckling`.
+
 **In a load cycle** each end counts. A load that pulls a post and then reverses pushes it as hard, and `K x = −λ G x` has the factor for that with the same matrix. The warning names the
 end that comes closest, and where it reaches 1 no life is given. A post of 10 x 10 x 300 mm under 7 kN, pulled first and then pushed, says 0.653 (Euler 0.653), and with a push of 0.4 times
 the pull 1.63. Until January 2, 2027 it got a life and no warning. Checked by
