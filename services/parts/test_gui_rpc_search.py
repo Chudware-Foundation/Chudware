@@ -325,3 +325,13 @@ def test_a_vendor_that_refuses_offers_its_own_search_page(monkeypatch):
     notice, = job["notices"]
     assert notice["reason"] == "captcha"
     assert notice["search_url"] == "https://www.homedepot.com/s/608%20bearing"  # not the check page
+
+
+@pytest.mark.parametrize("title, shown", [
+    ("\U0001F528 Full-Size Hammer (3-piece) ⚡️", "Full-Size Hammer (3-piece)"),
+    ("Schraube M8 × 25 mm, Ø 8 ±0.1°", "Schraube M8 × 25 mm, Ø 8 ±0.1°"),
+    ("\U0001F528", "\U0001F528"),
+])
+def test_titles_are_shown_without_emoji(title, shown):
+    """The app's font draws an emoji as a question mark."""
+    assert gui_rpc._record_to_item({"part_id": "catalog:x::1", "domain": "catalog", "title": title})["name"] == shown
