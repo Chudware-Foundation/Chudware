@@ -3865,6 +3865,34 @@ static nlohmann::json bolted_rings(Mesh& m, nlohmann::json& top) {
                                                             {"grade", "8.8"}, {"preload_n", 20000}}})}};
 }
 
+TEST_CASE("bolts: a joint that is tightened once for several loads answers each as if it were alone") {
+    Mesh m;
+    nlohmann::json top;
+    auto study = bolted_rings(m, top);
+    const auto at = [&](double pull) {
+        study["loads"] = nlohmann::json::array({nlohmann::json{{"faces", top}, {"type", "force"}, {"vector", {0.3 * pull, 0, pull}}}});
+        const auto out = chudware::sim::fea_run_static(study);
+        REQUIRE_MESSAGE(out.value("ok", false), out.value("error", std::string()));
+        return out;
+    };
+    const double loads[] = {3000, 9000, 1000, 8500};  // up to where the rings open
+    std::vector<nlohmann::json> alone, together;
+    for (double pull : loads) alone.push_back(at(pull));
+    {
+        const chudware::sim::SameJoint joint;
+        for (double pull : loads) together.push_back(at(pull * (1.0 + 1e-9)));  // another load, or the stored result would answer
+    }
+    for (std::size_t i = 0; i < alone.size(); ++i) {
+        const auto a = alone[i]["von_mises"].get<std::vector<double>>(), b = together[i]["von_mises"].get<std::vector<double>>();
+        REQUIRE(a.size() == b.size());
+        double off = 0.0;
+        for (std::size_t n = 0; n < a.size(); ++n) off = std::max(off, std::abs(a[n] - b[n]));
+        CHECK(off < 1e-3 * alone[i]["summary"]["max_von_mises_mpa"].get<double>());
+        CHECK(alone[i]["bolts"]["bolts"][0]["bolt_force_n"].get<double>() ==
+              doctest::Approx(together[i]["bolts"]["bolts"][0]["bolt_force_n"].get<double>()).epsilon(1e-5));
+    }
+}
+
 TEST_CASE("bolts: shaking loads the joint with the mass that it carries") {
     // 200 kg on the upper ring. What the joint carries at any moment is that mass times its acceleration, so the forces are
     // known without the joint. Of a pull the clamp loses all, and what the bolt lets go too: at the rim it bends the rings so that

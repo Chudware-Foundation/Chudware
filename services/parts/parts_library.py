@@ -125,6 +125,9 @@ def scan_library_folder(folder: str | None = None) -> dict:
 
         supplier = _supplier_for(f, root)
         part_number = f.stem
+        saved = index.get(f"{slug(supplier)}::{slug(part_number)}") or {}
+        if existing is None and saved.get("saved") and saved.get("cad_path"):
+            continue  # the user saved this part with its own CAD file
         specs = parse_specs_from_name(f.stem)
         # Register WITHOUT copying: the library folder is itself the canonical store, so we
         # point cad_path at the file in place (keeps scans cheap + avoids duplicate bytes).

@@ -154,6 +154,7 @@ def _register(
 
 # ---- Supplier/vendor parts cache (registry only; insert runs in the C++ core) ----
 _register("vendor_parts", "services.parts.vendor_parts", "WORKER_METHODS", structured=True)
+_register("saved_parts", "services.parts.saved_parts", "WORKER_METHODS", structured=True)
 
 # ---- Deliverables ----
 _register("deliverables", "services.deliverables.worker_rpc", "WORKER_METHODS")
@@ -321,7 +322,8 @@ def dispatch_request(req: dict, emit_event: EmitFn) -> object:
         params = dict(req.get("params") or {})
         if in_cell() and ("control_delegate" in req or "control_delegate" in params):
             raise ValueError("forbidden_right")
-        if in_cell() and method in {"vendor_part_register_local_cad", "vendor_part_scan_library"}:
+        if in_cell() and method in {"vendor_part_register_local_cad", "vendor_part_scan_library",
+                                    "parts_saved_describe", "parts_saved_save"}:
             for key in ("cad_path", "folder", "artifact_path"):
                 if params.get(key):
                     params[key] = str(cell_path(params[key]))

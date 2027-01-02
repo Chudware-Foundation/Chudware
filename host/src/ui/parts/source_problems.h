@@ -12,6 +12,11 @@ namespace parts {
 // surface as a hint line instead of blank rows.
 struct Notice {
     std::string site, reason, hint;
+    std::string searchUrl;      // the same search on the vendor's own site, when it has one
+};
+
+struct SiteLink {
+    std::string name, url;
 };
 
 struct SourceProblems {
@@ -19,6 +24,8 @@ struct SourceProblems {
     bool needsUser   = false;   // a sign-in, API key or browser check would fix at least one
     bool needsQuery  = false;   // the category has no browse term: the user has to type one
     std::vector<std::string> lines;   // one per reason: "Took too long: Amazon, MISUMI"
+
+    std::vector<SiteLink> links;      // failed vendors whose own site can show the search
 
     std::string text() const;   // the lines, newline-separated
 };

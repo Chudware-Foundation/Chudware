@@ -69,6 +69,7 @@ SourceProblems describeProblems(const std::vector<Notice>& notices,
             ++out.failed;
             out.needsUser |= want.needsUser;
             add(want.text, label(n.site));
+            if (!n.searchUrl.empty()) out.links.push_back({label(n.site), n.searchUrl});
         }
     };
     for (const auto& w : kWordings) collect(w);

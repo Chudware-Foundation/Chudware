@@ -111,6 +111,7 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   say so when you quote the result.
   summary.peak_stress_mesh_error_percent estimates how far the mesh can throw the peak stress and min_fos
   off: quote it with them. With the warning peak_stress_coarse use a smaller mesh_size_mm and compare.
+  With clamp_beside_bolt no mesh helps: fix the part farther from the bolt, by the thickness of the clamped parts or more.
   With margin_within_mesh_error the part passes by less than that: do not call it safe before a finer mesh does.
   A loose_elements warning means a headline value or a load/fixture lies on mesh elements that
   hang on the part by their corners only; stress and movement there can be false. Read
@@ -3432,6 +3433,8 @@ def cad_guide_text(topic: str = "") -> str:
             "       select candidates, not prove dimensions or identity; confirm both\n"
             "       with part_get before acquiring. previews=False skips the sheet.\n"
             "       For ECAD, doc_id selects the KiCad project library context.\n"
+            "       'library:' records with `saved` are the user's own picks; prefer them.\n"
+            "       One without geometry_ref is only a link: ask the user for its CAD file.\n"
             "       Examples:\n"
             "         part_search('M8 socket head')         → fastener records\n"
             "         part_search('6205')                   → ISO 6205 bearing\n"

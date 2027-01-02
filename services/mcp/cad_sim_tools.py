@@ -5849,7 +5849,9 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
         summary.buckling_load_factor : at how many times this load a perfect part buckles. min_fos knows nothing of
         buckling. null means far off (100 or more) or never. With contact or
-        bolts it holds for the faces that touch under this load. Not there: not looked for (plasticity, friction).
+        bolts it holds for the faces that touch under this load, with plasticity for metal that does not yield: then
+        the warning gives the load at which yielding and buckling together bring the part down. Not there: not looked
+        for (friction that is solved for).
         Below 10 the warning near_buckling asks for run_fea_buckling, whose design_load_factor and yield_load_factor
         are what to judge the part by. At 1 or below the part buckles under this load and min_fos is null.
 
@@ -5869,7 +5871,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
 
         summary.peak_stress_mesh_error_percent estimates how far the mesh can throw the peak stress
         off, up or down, and min_fos with it. Quote it with them. Above 10 a peak_stress_coarse
-        warning asks for smaller elements; null means that the mesh is too coarse to tell. A
+        warning asks for smaller elements; null means that the mesh is too coarse to tell, or with the
+        warning clamp_beside_bolt that no mesh can: fix the part farther from the bolt. A
         margin_within_mesh_error warning means that the part passes by less than that: do not call
         it safe, solve again with smaller elements.
         summary.inner_corner has the same shape and appears when a scalar lies at a sharp inner

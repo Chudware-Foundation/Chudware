@@ -294,7 +294,7 @@ def _geometry_identity(record: dict) -> dict | None:
         from services.agent.request_context import cell_path
         try:
             path = cell_path(str(gref.get("path") or ""))
-            if path.suffix.lower() not in {".step", ".stp", ".iges", ".igs", ".stl"}:
+            if path.suffix.lower() not in {".step", ".stp", ".iges", ".igs", ".brep", ".stl", ".3mf", ".obj"}:
                 return None
             stat = path.stat()
             if not path.is_file() or not 0 < stat.st_size <= _MAX_CAD_BYTES:
@@ -339,7 +339,7 @@ def _render_local_part_png(record: dict, identity: dict, out_path: str):
             created = cb.call("parts_make", params)
         elif kind == "import_file":
             created = cb.call("part_import_file", {"path": gref["path"],
-                              "as_solid": Path(gref["path"]).suffix.lower() == ".stl"})
+                              "as_solid": Path(gref["path"]).suffix.lower() in {".stl", ".3mf", ".obj"}})
         else:
             from services.mcp.parts_tools import _PARAMETRIC_BUILDERS
             builder = _PARAMETRIC_BUILDERS.get(kind)

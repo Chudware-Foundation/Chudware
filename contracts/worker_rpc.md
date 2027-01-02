@@ -576,6 +576,9 @@ the app data vendor cache for local AI workflows.
 | `vendor_part_context` | `{limit?, query?}` → `{count, parts, llm_context, capabilities}` compact enough to inject into local-model prompts. |
 | `vendor_part_insert` | `{supplier, part_number, doc_id?/into?, base_revision?, name?}` → normal doc ops response after adding an `import` feature with vendor metadata preserved in feature params. |
 
+`parts_saved_describe`, `parts_saved_save` and `parts_saved_remove` keep the user's own saved parts
+in the same registry: see `contracts/parts.md` §15.
+
 ### Recognition & overlap (appended)
 
 | method | params → result |
@@ -5879,3 +5882,18 @@ A bolted study without heat and solved friction whose joints have no gap to clos
 `friction_needed_n` and `slip_safety_factor` of its clamped faces then count the pull of a cover that
 stretches. A part that moves less than the linear result says is judged down to three times below its
 buckling load, any other down to ten. `contact.max_iterations` defaults to 100, before 25.
+
+## Buckling of metal that yields (append-only, 2027-01-01)
+
+A static study with `plasticity` on ten-node elements gives `summary.buckling_load_factor` too, for metal that
+does not yield. Below 15 a warning starts with `near_buckling:` or `buckles_under_this_load:`. With the
+collapse factor known it also says where yielding and buckling together bring the part down, and
+`min_fos` is null when that is at or below this load.
+
+## Clamps beside bolts (append-only, 2027-01-01)
+
+`summary.peak_stress_mesh_error_percent` is null, with a warning that starts with `clamp_beside_bolt:`, where the
+highest stress is read at a fixed face from metal that a tight bolt presses together. In a bolted study
+`contact_edge_peak:`, `contact_edge_stress:` and `summary.contact_edges` also name an edge with a small share of
+the whole contact force: one that takes more than three quarters of the force near it, with a stress within a
+tenth of the peak.
