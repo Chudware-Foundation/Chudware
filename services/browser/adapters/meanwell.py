@@ -62,7 +62,7 @@ class MeanWellAdapter(RetailAdapter):
     key = SITE
     hosts = ("meanwell.com",)
     result_kinds = ("series",)
-    cad_acquisition = False
+    cad_acquisition = True
     login_required = False
     api = False
     base_url = BASE_URL
@@ -87,6 +87,11 @@ class MeanWellAdapter(RetailAdapter):
                 url=self.search_url(query),
             )]
         return hits
+
+    def model_url(self, content: str, page_url: str) -> str | None:
+        """The "3D" file of the series, a ZIP with its STEP model."""
+        match = re.search(r'href="([^"]+-3D\.(?:zip|stp|step))"', content, re.I)
+        return abs_url(page_url, unescape(match[1])) if match else None
 
     def parse_search(self, content: str) -> list[dict]:
         hits: list[dict] = []

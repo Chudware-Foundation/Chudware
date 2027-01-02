@@ -25,7 +25,7 @@ from urllib.parse import urlparse
 
 from .. import session as _session
 from ..challenge import classify_challenge, is_login_page
-from . import (abs_url, download_path, fail, is_login_wall, login_required, make_hit,
+from . import (abs_url, download_path, download_public_cad, fail, is_login_wall, login_required, make_hit,
                provenance_envelope, quote_query, source_failure)
 
 # ---------------------------------------------------------------------------
@@ -620,6 +620,25 @@ class RetailAdapter:
 
     # --- acquire ------------------------------------------------------------
 
+    no_file_hint = "No datasheet link found."
+
+    def model_url(self, content: str, page_url: str) -> str | None:
+        """The CAD file a product page offers to everyone; None for its datasheet instead."""
+        return None
+
+    def _acquire_model(self, model_url: str, result: dict, source_url: str, **fields: Any) -> dict:
+        dest, refusal = download_path(self.key, model_url, default="model.zip")
+        if refusal is not None:
+            return source_failure(self.key, "acquire", refusal, url=model_url)
+        member = result.get("archive_member")
+        outcome = download_public_cad(model_url, dest, requested_member=member)
+        if not outcome.get("ok"):
+            return source_failure(self.key, "acquire", outcome, url=model_url)
+        return provenance_envelope(
+            source_url=source_url, session_profile_used="public", license_note=self.license_note,
+            artifact_path=str(dest), artifact_kind="cad", format=dest.suffix.lstrip(".").lower(),
+            member=member, raw_url=model_url, **fields)
+
     def extract_params(self, result: dict, spec: dict, content: str) -> dict:
         """Canonical engineering params for this hit; default = machining params
         (only emits what the spec table actually names). Metals vendors override
@@ -647,7 +666,7 @@ class RetailAdapter:
         mpn = str(result.get("mpn") or "")
         identifier, field = (sku, "sku") if sku else (mpn, "mpn")
         listed = sorted({str(p[field]) for p in products if p.get(field)})
-        if identifier and listed and identifier not in listed:
+        if identifier and listed and identifier.casefold() not in {name.casefold() for name in listed}:
             identity = hashlib.sha256(f"{self.key}:{url}:{field}:{identifier}".encode("utf-8")).hexdigest()[:16]
             question = {"id": f"browser_product_mismatch.{identity}", "kind": "text",
                         "prompt": f"Which {self.key} {field.upper()} should be acquired?",
@@ -655,8 +674,8 @@ class RetailAdapter:
                         "why": f"The requested {field.upper()} is {identifier}, but the page lists {', '.join(listed)}."}
             return {**fail(self.key, "acquire", "unsupported", question["why"],
                            url=url, ask_user=question), "candidates": listed}
-        product = next((p for p in products if (sku and str(p.get("sku") or "") == sku) or
-                        (mpn and str(p.get("mpn") or "") == mpn)), None)
+        product = next((p for p in products if (sku and str(p.get("sku") or "").casefold() == sku.casefold()) or
+                        (mpn and str(p.get("mpn") or "").casefold() == mpn.casefold())), None)
         if product is None:
             final_url = page.get("final_url") or url
             product = next((p for p in products
@@ -667,9 +686,12 @@ class RetailAdapter:
         product = product or {}
         params = self.extract_params(result, spec, content) or {}
 
+        model_url = self.model_url(content, page.get("final_url") or url)
+        if model_url:
+            return self._acquire_model(model_url, result, url, title=result.get("title") or product.get("title"))
         datasheet_url = find_datasheet_url(content, page.get("final_url") or url)
         if not datasheet_url:
-            return fail(self.key, "acquire", "not_found", "No datasheet link found.", url=url)
+            return fail(self.key, "acquire", "not_found", self.no_file_hint, url=url)
         dest, refusal = download_path(self.key, datasheet_url, default="document.pdf")
         if refusal is not None:
             return source_failure(self.key, "acquire", refusal, url=datasheet_url)

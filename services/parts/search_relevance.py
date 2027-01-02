@@ -307,6 +307,8 @@ def score_record(rec: dict, query: str) -> int:
         title_words = set(_WORD.findall(name))
         filename = str((rec.get("params") or {}).get("model_file") or "").casefold()
         file_words = set(_WORD.findall(filename))
+        if (rec.get("params") or {}).get("kind") == "page":
+            return min(score, 20)  # an article that names the part is not the part
         if matched and _is_model(rec) and _has_solid(rec):
             # A mesh of the same name cannot be edited; the library's own exact part (90) stays first.
             score = max(score, min(89, score + 15))

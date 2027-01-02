@@ -101,7 +101,7 @@ def test_mw_header_signin_is_not_a_wall(mw_mod, monkeypatch):
 def test_mw_capabilities_and_empty_series_explanation(mw_mod, monkeypatch):
     session, mw = mw_mod
     assert (mw.ADAPTER.hosts, mw.ADAPTER.result_kinds) == (("meanwell.com",), ("series",))
-    assert not mw.ADAPTER.cad_acquisition and not mw.ADAPTER.login_required and not mw.ADAPTER.api
+    assert mw.ADAPTER.cad_acquisition and not mw.ADAPTER.login_required and not mw.ADAPTER.api
     empty = '<div id="productSearch"><div class="header"><h2 class="h5">Search Results</h2></div></div>'
     monkeypatch.setattr(session, "browser_fetch", lambda url, site: {"ok": True, "content": empty})
     notice = mw.ADAPTER.search("power supply")[0]
@@ -161,3 +161,16 @@ def test_mw_datasheet_is_a_document(mw_mod, monkeypatch, tmp_path):
     rejected = mw.ADAPTER.acquire({"title": "LRS-350", "url": mw.BASE_URL + "/series/LRS"})
     assert not rejected["ok"] and rejected["reason"] == "parse_failed"
     assert "artifact_path" not in rejected
+
+
+def test_mw_the_3d_model_comes_before_the_datasheet(mw_mod, monkeypatch, tmp_path):
+    session, meanwell = mw_mod
+    page = '<a href="LRS-50-spec.pdf">Datasheet</a><a href="/upload/pdf/LRS-50/LRS-50-3D.zip">3D</a>'
+    monkeypatch.setattr(session, "browser_fetch", lambda *_: {"ok": True, "content": page})
+    asked = []
+    monkeypatch.setattr("services.browser.adapters._retail.download_public_cad",
+                        lambda url, dest, **kw: asked.append(url) or {"ok": True, "dest": str(dest)})
+    out = meanwell.ADAPTER.acquire({"url": "https://www.meanwell.com/webapp/product/search.aspx?prod=LRS-50",
+                                    "title": "LRS-50"})
+    assert asked == ["https://www.meanwell.com/upload/pdf/LRS-50/LRS-50-3D.zip"]
+    assert (out["ok"], out["artifact_kind"], out["format"], out["title"]) == (True, "cad", "zip", "LRS-50")

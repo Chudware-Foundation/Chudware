@@ -51,3 +51,9 @@ def test_no_results_beats_the_sign_in_dialog(monkeypatch):
     html = '<h1>Sign In</h1><form><input type="password"></form><div>Your search returned no results.</div>'
     monkeypatch.setattr(session, "browser_fetch", lambda url, site: {"ok": True, "content": html})
     assert adapter_module.ADAPTER.search("LM358") == []
+
+
+def test_the_check_on_the_cad_form_is_left_to_the_person(monkeypatch):
+    monkeypatch.setattr(session, "browser_fetch", lambda *_: {"ok": False, "reason": "captcha"})
+    out = adapter_module.ADAPTER.acquire({"url": "https://8020.net/1010.html"})
+    assert out["reason"] == "captcha" and "download the file there" in out["hint"]

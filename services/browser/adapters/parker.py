@@ -41,6 +41,7 @@ _AS568_RE = re.compile(r"\bAS\s?568[A-Z]?[\s-]*(\d{3})\b", re.I)
 
 
 def _text(value: str) -> str:
+    value = re.sub(r"</?(?:b|em|mark|strong)\b[^>]*>", "", value, flags=re.I)  # a highlighted part of a word
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", value))).strip()
 
 
@@ -201,9 +202,15 @@ class _IndustrialAdapter:
     def search_url(self, query: str) -> str:
         return self.search_url_tmpl.format(query=quote_query(query))
 
+    def _search_is_down(self, page: dict) -> bool:
+        """The vendor answered with its own error page, as a normal page."""
+        return "/statuscode/5" in str(page.get("final_url") or "")
+
     def search(self, query: str) -> list[dict]:
         url = self.search_url(query)
         page = _session.browser_fetch(url, self.key)
+        if page.get("ok") and page.get("cached") and self._search_is_down(page):
+            page = _session.browser_fetch(url, self.key, no_cache=True)
         if not page.get("ok"):
             return [source_failure(self.key, "search", page, url=url)]
         content = page.get("content") or ""
@@ -229,6 +236,9 @@ class _IndustrialAdapter:
             return hits
         if re.search(r"\b(?:no results|no products found|0 results)\b", visible_text(content), re.I):
             return []
+        if self._search_is_down(page):
+            return [fail(self.key, "search", "transport_failed",
+                         f"{self.manufacturer}'s own search is not working at the moment. Try again later.", url=url)]
         return [fail(self.key, "search", "parse_failed", "No recognizable search results on the page.", url=url)]
 
     def acquire(self, result: dict) -> dict:

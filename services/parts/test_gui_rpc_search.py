@@ -1,6 +1,7 @@
 """Parts Library GUI search routing in a desktop build without CEF."""
 from __future__ import annotations
 
+import json
 import threading
 import time
 from types import SimpleNamespace
@@ -409,3 +410,26 @@ def test_a_series_address_lists_its_parts_in_the_order_of_the_page(monkeypatch):
     assert "unmatched_terms" not in found and "address" not in found["results"][0]
     assert (found["results"][1]["kind"], found["results"][1]["address"]) == ("series", _SERIES + "Round/")
     assert gui_rpc._record_to_item(rows[1])["lists_parts"] is True
+
+
+def test_an_article_that_names_the_part_ranks_behind_it():
+    """THK answers "SSR15" with two questions from its FAQ first."""
+    from services.parts.search_relevance import score_record
+    faq = {"part_id": "catalog:thk::faq", "title": "What does SSR15 mean?", "domain": "catalog", "source": "live",
+           "params": {"site": "thk", "kind": "page"}}
+    rail = {**faq, "title": "Model SSR15", "params": {"site": "thk", "kind": "series"}}
+    assert score_record(faq, "ssr15") < score_record(rail, "ssr15")
+
+
+def test_a_vendor_result_shows_its_description_and_part_number_only():
+    """The details used to list "site=… url=…" and call "08y403d-lw4.html" the part number."""
+    url = "https://www.anaheimautomation.com/08y403d-lw4.html"
+    rec = {"part_id": "catalog:anaheimautomation::" + url, "title": "Stepper Motor", "domain": "catalog",
+           "source": "live", "params": {"site": "anaheimautomation", "url": url, "kind": "product",
+                                        "description": "NEMA 08, 1.8°"}}
+    item = gui_rpc._record_to_item(rec)
+    assert item["part_number"] == "08y403d-lw4"
+    assert "NEMA 08" in json.dumps(item, ensure_ascii=False) and "site=" not in json.dumps(item)
+    rec["params"]["sku"] = "08Y403D-LW4"
+    assert gui_rpc._record_to_item(rec)["part_number"] == "08Y403D-LW4"
+    assert gui_rpc._site_label("anaheimautomation") == "Anaheim Automation"

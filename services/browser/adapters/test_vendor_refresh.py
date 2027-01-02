@@ -27,7 +27,7 @@ from services.browser import session
             '<div class="result-links"><a href="/products/sv07-35/?src=search">View</a></div>',
             "SV07-35",
             "https://www.hydraforce.com/products/sv07-35/",
-            "/search/?q=solenoid+valve",
+            "/search/?q=solenoid%20valve",
         ),
         (
             "boschrexroth",

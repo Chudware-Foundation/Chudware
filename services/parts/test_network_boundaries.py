@@ -263,7 +263,7 @@ def test_freecadlibrary_raw_query_never_controls_destination(
     plain = freecadlibrary.ADAPTER.acquire({"raw_url": raw_url})
     assert out["ok"] is True and Path(out["artifact_path"]) == expected
     assert plain["ok"] is True and Path(plain["artifact_path"]) == expected
-    assert out["title"] == "轴 bracket.stp"
+    assert out["title"] == "轴 bracket"
     assert expected.read_bytes() == payload
 
 

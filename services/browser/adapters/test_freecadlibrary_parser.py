@@ -84,7 +84,7 @@ def test_fcl_search_filters_tree_by_filename(fcl_mod, monkeypatch):
     assert all(h["thumbnail"] is None and h["price"] is None for h in hits)
 
     first = hits[0]
-    assert first["title"] == "servo-screw-1.7x6.2mm.step"
+    assert first["title"] == "servo-screw-1.7x6.2mm"
     assert first["path"] == (
         "Electrical Parts/Servos/Emax-ES08A/servo-screw-1.7x6.2mm.step")
     assert first["url"] == (
@@ -94,7 +94,7 @@ def test_fcl_search_filters_tree_by_filename(fcl_mod, monkeypatch):
         "https://raw.githubusercontent.com/FreeCAD/FreeCAD-library/master/"
         "Electrical%20Parts/Servos/Emax-ES08A/servo-screw-1.7x6.2mm.step")
 
-    assert hits[1]["title"] == "servo-screw-2x7_5mm.step"
+    assert hits[1]["title"] == "servo-screw-2x7 5mm"
 
 
 def test_fcl_search_url_is_git_tree_api():
@@ -121,7 +121,8 @@ def test_fcl_search_previews_are_associated_by_exact_basename(fcl_mod, monkeypat
     monkeypatch.setattr(session, "browser_fetch",
                         lambda *_: {"ok": True, "content": json.dumps(payload)})
     hits = fcl.ADAPTER.search("table")
-    assert len(hits) == 2
+    assert [hit["title"] for hit in hits] == ["FCBL table other", "FCBL table parametric"]
+    hits.reverse()
     assert hits[0]["thumbnail"] == (
         "https://raw.githubusercontent.com/FreeCAD/FreeCAD-library/master/"
         "Architectural%20Parts/Living%20room/FCBL_table_parametric.png")
@@ -205,3 +206,27 @@ def test_fcl_validates_native_freecad_files(fcl_mod, monkeypatch):
     acquired = fcl.ADAPTER.acquire({"url": fcl._blob_url("sample.FCStd")})
     assert acquired["ok"] and acquired["artifact_kind"] == "cad" and acquired["format"] == "fcstd"
     assert zipfile.is_zipfile(acquired["artifact_path"])
+
+
+def _library(monkeypatch, session, *paths):
+    payload = {"tree": [{"type": "blob", "path": path} for path in paths], "truncated": False}
+    monkeypatch.setattr(session, "browser_fetch", lambda *_: {"ok": True, "content": json.dumps(payload)})
+
+
+def test_the_freecad_twin_of_a_step_model_is_left_out(fcl_mod, monkeypatch):
+    """Chudware cannot open it, and it used to come first."""
+    session, fcl = fcl_mod
+    _library(monkeypatch, session, "Bearings/608ZZ_Ball_Bearing.fcstd", "Bearings/608ZZ_Ball_Bearing.step",
+             "Bearings/608_bearing_holder.FCStd")
+    assert [hit["title"] for hit in fcl.ADAPTER.search("608 bearings")] == [
+        "608ZZ Ball Bearing", "608 bearing holder"]
+
+
+def test_the_folders_say_what_kind_of_part_it_is(fcl_mod, monkeypatch):
+    session, fcl = fcl_mod
+    folder = "Fasteners/Hexagon socket head cap screws/"
+    _library(monkeypatch, session, folder + "Screw M8x100 ISO4762.step", folder + "Screw M8x12 ISO4762.step",
+             folder + "Screw M80x12 ISO4762.step", "Fasteners/Washers/M8.step")
+    hits = fcl.ADAPTER.search("M8 socket head screw")
+    assert [hit["title"] for hit in hits] == ["Screw M8x12 ISO4762", "Screw M8x100 ISO4762"]
+    assert hits[0]["description"] == "Fasteners, Hexagon socket head cap screws"

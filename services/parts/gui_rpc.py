@@ -72,6 +72,41 @@ _SITE_LABELS: dict[str, str] = {
     "metalsdepot":      "Metals Depot",
     "printables":       "Printables",
     "makerworld":       "MakerWorld",
+    "8020":             "80/20",
+    "acpcomposites":    "ACP Composites",
+    "anaheimautomation": "Anaheim Automation",
+    "applerubber":      "Apple Rubber",
+    "baileyhydraulics": "Bailey Hydraulics",
+    "batteryspace":     "BatterySpace",
+    "boschrexroth":     "Bosch Rexroth",
+    "cadenas":          "3Dfindit (CADENAS)",
+    "componentsearchengine": "Component Search Engine",
+    "coremarkmetals":   "Coremark Metals",
+    "cui":              "Same Sky (CUI)",
+    "datasheet4u":      "Datasheet4U",
+    "dfrobot":          "DFRobot",
+    "fibreglast":       "Fibre Glast",
+    "freecadlibrary":   "FreeCAD Library",
+    "futureelectronics": "Future Electronics",
+    "gbstandards":      "GB Standards",
+    "globaloring":      "Global O-Ring",
+    "hdsc":             "HDSC",
+    "hiwin":            "HIWIN",
+    "hydraforce":       "HydraForce",
+    "igus":             "igus",
+    "marcorubber":      "Marco Rubber",
+    "maxon":            "maxon",
+    "meanwell":         "MEAN WELL",
+    "orientalmotor":    "Oriental Motor",
+    "professionalplastics": "Professional Plastics",
+    "rockwest":         "Rock West Composites",
+    "seeedstudio":      "Seeed Studio",
+    "servocity":        "ServoCity",
+    "speedymetals":     "Speedy Metals",
+    "surpluscenter":    "Surplus Center",
+    "thk":              "THK",
+    "ultralibrarian":   "Ultra Librarian",
+    "wch":              "WCH",
 }
 
 # API pricing providers (the engine_oracle/parts_providers.py chain was deleted —
@@ -222,7 +257,8 @@ def _record_to_item(rec: dict) -> dict:
     price, currency = offer["price"] or 0.0, offer["currency"]
     params = rec.get("params") or {}
     gref = rec.get("geometry_ref") or {}
-    desc = _params_summary(params)
+    # A vendor's result has a field of its own for everything but its description.
+    desc = "" if rec.get("source") == "live" else _params_summary(params)
     description = rec.get("description") or params.get("description")
     if description:
         desc = f"{description}  {desc}".strip()
@@ -247,7 +283,9 @@ def _record_to_item(rec: dict) -> dict:
     part_id = str(rec.get("part_id") or "")
     part_number = rec.get("designation") or ""
     if not part_number and part_id.startswith("catalog:") and "::" in part_id:
-        part_number = urllib.parse.urlsplit(part_id.split("::", 1)[1]).path.rstrip("/").rsplit("/", 1)[-1]
+        leaf = urllib.parse.urlsplit(part_id.split("::", 1)[1]).path.rstrip("/").rsplit("/", 1)[-1]
+        part_number = str(params.get("sku") or params.get("mpn") or params.get("part_number") or "") or re.sub(
+            r"\.(?:html?|aspx?|php)$", "", urllib.parse.unquote(leaf), flags=re.I)
     if not part_number:
         part_number = part_id.rsplit(":", 1)[-1]
     if length is not None:

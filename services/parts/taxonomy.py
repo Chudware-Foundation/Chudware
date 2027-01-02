@@ -237,7 +237,7 @@ def general_model_sites() -> list[str]:
     node = get_node("vendors.cad_models") or {}
     sites = node.get("general_model_sites")
     if not isinstance(sites, list):
-        return ["grabcad", "traceparts", "3dcontentcentral", "printables", "makerworld"]
+        return ["grabcad", "freecadlibrary", "traceparts", "3dcontentcentral", "printables", "makerworld"]
     return list(dict.fromkeys(site for site in sites if isinstance(site, str) and site))
 
 

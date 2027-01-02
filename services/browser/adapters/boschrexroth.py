@@ -29,6 +29,12 @@ class BoschRexrothAdapter(_IndustrialAdapter):
     login_markers = ("Please log in", "Log in to download", "Sign in to your account")
     result_kinds = ("product", "series", "category", "document", "page")
 
+    def _search_is_down(self, page: dict) -> bool:
+        """It counts "Product (6)" but lists none, with or without an apology."""
+        content = page.get("content") or ""
+        counted = re.search(r"\bProduct \([1-9]\d*\)", _text(content))
+        return bool(counted) and not self.parse_search(content, self.base_url)
+
     def parse_search(self, content: str, base: str) -> list[dict]:
         blocks = (card_blocks(content, "div", "search-result-item") or
                   card_blocks(content, "div", "search-result") or

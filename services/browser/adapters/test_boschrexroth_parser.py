@@ -133,3 +133,20 @@ def test_the_site_lists_brochures_first_and_chudware_last(monkeypatch):
     monkeypatch.setattr(session, "browser_fetch", lambda *_: {"ok": True, "content": content})
     assert [(hit["title"], hit["kind"]) for hit in bosch.ADAPTER.search("linear rail")] == [
         ("Linear guides", "category"), ("Cleanroom", "page"), ("p901749_en.pdf", "document")]
+
+
+def test_an_outage_is_named_and_not_kept(monkeypatch):
+    """The page counts its results and lists none (2027-01-02); the saved copy must not answer a retry."""
+    down = "<h1>Search results</h1><b>Product</b> (6) <b>Downloads</b> (0)"
+    card = ('<div>Product (6)</div><a class="item-headline" href="/en/us/c/runner">Ball <mark>runner block</mark>s</a>')
+    calls = []
+
+    def fetch(url, site, **options):
+        calls.append(options)
+        return {"ok": True, "content": card if options.get("no_cache") else down, "cached": not options}
+    monkeypatch.setattr(session, "browser_fetch", fetch)
+    hit, = bosch.ADAPTER.search("runner block")
+    assert calls == [{}, {"no_cache": True}] and hit["title"] == "Ball runner blocks"
+    monkeypatch.setattr(session, "browser_fetch", lambda *_, **__: {"ok": True, "content": down})
+    error, = bosch.ADAPTER.search("runner block")
+    assert error["reason"] == "transport_failed" and "Try again later" in error["hint"]
