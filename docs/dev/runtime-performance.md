@@ -1829,6 +1829,39 @@ A result is not reused for copies of the same two parts elsewhere in the assembl
 exact only where the relative placement agrees to the last bit, and the location of the overlap
 would be rounded differently. 300 parts made of 50 copies of one unit take about 1 s in all.
 
+**The first check of imported parts.** An assembly of 75 detailed imported parts took about 185 s of
+CPU. The same questions were asked several times, and some did not need their exact answer:
+
+* Two solids whose faces have overlapping boxes went to a Boolean. Now each such pair of faces is
+  first held against a plane between their convex hulls. The hulls contain the faces, and the plane
+  must leave the tolerances of both plus 1e-6 mm free, so faces that touch or nearly touch never
+  pass. Corners of every shell then tell whether one solid lies inside the other. Without that
+  proof the Boolean runs as before. It answers 298 of the 664 pairs of solids here.
+* Only the tightest gaps are listed (20 by default), but every gap was measured exactly. The search
+  now stops for a pair once its gap is proven larger than the last one that is listed.
+* A pair whose Common lost material is measured along lines. The mesh for that was made twice. It
+  is now kept until the pair is done, and stores each corner once.
+* The kernel tested each solid for being inside out again in every Boolean. That is now asked once.
+* The faces around an overlap are first tried by the distance to their plane, cylinder, cone, sphere
+  or torus.
+
+Ranges of three alternating runs in a daemon on Linux, memory in MB:
+
+| 75 imported parts, 2,775 pairs, 89 clashes | Before | After |
+|---|---:|---:|
+| CPU seconds | 183-187 | 133-139 |
+| seconds | 26.5-28.3 | 23.2-25.1 |
+| memory at the start | 108-109 | 108-110 |
+| peak | 797-891 | 689-717 |
+| right after | 592-800 | 256-261 |
+| some seconds later | 169-171 | 165 |
+
+Assemblies of 300 simple parts take as long and as much memory as before. The remaining time is
+mostly Booleans of parts that do touch.
+
+A gap that is not listed is no longer measured, so a failure to measure it no longer makes the
+report incomplete. A pair that a plane separates no longer mentions a Boolean that failed.
+
 ### Assembly edits and open documents
 
 Three Windows runs per build used `--assembly-copies 8`. These builds
