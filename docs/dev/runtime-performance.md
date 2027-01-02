@@ -2860,6 +2860,21 @@ left out, doubled, reversed or moved, corners and edges shifted, and all of that
 through IGES. 429 IGES exports and imports of generated parts, real models and damaged files gave the
 same files, bodies and errors as before.
 
+The solid health check, the geometry analysis, the model integrity check, `refine` and the clearance for
+taking a part out also ran the full check only for a yes or no, and now ask `geom::brep_valid`. Elapsed
+seconds for a plate with 1,600 holes, and peak above the start in a daemon with tcmalloc:
+
+| | before | after |
+|---|---:|---:|
+| `eval_solid_health` | 7.2 s, 39 MB | 1.5 s, 15 MB |
+| `eval_geometry_analysis` | 5.6 s | 0.3 s |
+| `eval_model_integrity` | 5.5 s | 0.2 s |
+
+With 400 holes, `eval_removal_clearance` runs a third fewer instructions and `refine` an eighth fewer.
+`eval_check` lists what is wrong, and keeps the full check for a body that is not valid. Shelling,
+threads, splits, fillets, `heal`, imports, exports, interference and comparisons gained nothing or under
+4% from the same change, so they keep the kernel's check.
+
 ### SAT files with many solids
 
 Every SAT export is read back too, and the reader healed and checked the bodies one after another.
