@@ -1109,16 +1109,87 @@ TEST_CASE("doc_save cache policy leaves the rebuild caches out and the part reop
     CHECK(zip_members(path).count("cache.ckpt") == 1);
 }
 
+namespace {
+// FNV-1a over the whole text of a document without its id: what stepplus_doc_hash has to give.
+std::string dumped_hash(json doc) {
+    if (doc.is_object()) doc.erase("id");
+    std::uint64_t h = 1469598103934665603ULL;
+    for (const unsigned char c : doc.dump(2)) h = (h ^ c) * 1099511628211ULL;
+    char text[17];
+    std::snprintf(text, sizeof(text), "%016llx", static_cast<unsigned long long>(h));
+    return text;
+}
+}  // namespace
+
+// The same for documents that the engine makes. Were the text another one, every saved cache would miss.
+TEST_CASE("the text and the hash of a part and an assembly are those of dump(2), also after reopening") {
+    using namespace chudware::doc;
+    AppearanceFiles files("document-text");
+    const auto check = [](const json& doc) {
+        CHECK(editable_document_json(doc) == doc.dump(2));
+        CHECK(stepplus_doc_hash(doc) == dumped_hash(doc));
+    };
+    const auto check_saved = [&](const std::string& id, const std::filesystem::path& path) {
+        check(doc_tree(id).at("tree"));
+        doc_save(id, path.string());
+        doc_close(id);
+        const json saved = stepplus_open(path.string()).doc;
+        check(saved);
+        CHECK(zip_members(path).at("document.json") == saved.dump(2));
+        const json opened = doc_open(path.string());
+        CHECK(opened.at("cache_hit") == true);
+        const std::string again = opened.at("doc_id");
+        check(doc_tree(again).at("tree"));
+        doc_close(again);
+    };
+
+    const std::string part = doc_new("part", "Tr\u00e4ger \u65e5\u672c").at("doc_id");
+    const auto line = [](const char* id, double x1, double y1, double x2, double y2) {
+        return json{{"id", id}, {"type", "line"}, {"construction", false},
+                    {"p1", {x1, y1}}, {"p2", {x2, y2}}};
+    };
+    const json sketched = doc_apply_ops(part, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "sketch"}, {"name", "Umri\u00df"}, {"params",
+            {{"entities", {line("e1", 0, 0, 40, 0), line("e2", 40, 0, 40, 20.1), line("e3", 40, 20.1, 0, 20.1),
+                           line("e4", 0, 20.1, 0, 0)}}, {"constraints", json::array()}}},
+            {"refs", {{"plane", "plane.top"}}}}}}}), false);
+    const json profile = {{"kind", "region"}, {"sketch", sketched.at("id_map").at("$0")}};
+    const json built = doc_apply_ops(part, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "extrude"}, {"name", "Boss"},
+            {"params", {{"depth", 8.0}, {"mode", "boss"}, {"end", "blind"}}},
+            {"refs", {{"profile", json::array({profile})}}}}}},
+        {{"op", "add_feature"}, {"feature", {{"type", "hole"}, {"name", "Bohrung \u00f8 4"},
+            {"params", {{"style", "simple"}, {"diameter", 4.0}, {"end", "through_all"},
+                        {"positions", json::array({json::array({10.0, 10.0})})}}},
+            {"refs", {{"face", {{"of", "face"}, {"side", "top"}}}}}}}},
+        {{"op", "set_material"}, {"key", "alu_6061"}},
+        {{"op", "set_appearance"}, {"id", "b1"}, {"color", {0.1, 0.2, 0.8}}}}), false);
+    for (const json& status : built.at("rebuild").at("feature_status"))
+        REQUIRE_MESSAGE(status.at("ok") == true, status.dump());
+    const auto part_path = files.dir / "part.step+";
+    check_saved(part, part_path);
+
+    const std::string assembly = doc_new("assembly", "Gestell \"\u00e9\"").at("doc_id");
+    const auto placed = [&](double x, bool fixed) {
+        return json{{"op", "asm_insert_component"}, {"source", {{"path", part_path.string()}}}, {"fixed", fixed},
+                    {"transform", {1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}}};
+    };
+    const json ids = doc_apply_ops(assembly, -1, json::array({placed(0, true), placed(60.3, false),
+                                                              placed(-60, true)}), false).at("id_map");
+    const auto face = [&](const char* component) {
+        return json{{"component", ids.at(component)}, {"selector",
+                    {{"kind", "face"}, {"centroid", {40.0, 10.05, 4.0}}}}};
+    };
+    doc_apply_ops(assembly, -1, json::array({{{"op", "asm_add_mate"}, {"mate", {{"type", "distance"},
+        {"value", {{"value", 12.5}, {"expr", nullptr}}}, {"align", "aligned"}, {"suppressed", false},
+        {"refs", json::array({face("$0"), face("$1")})}}}}}), false);
+    CHECK(doc_tree(assembly).at("tree").at("components").size() == 3);
+    CHECK(doc_tree(assembly).at("tree").at("mates").size() == 1);
+    check_saved(assembly, files.dir / "assembly.step+");
+}
+
 TEST_CASE("a document is hashed and measured as the text it is saved as, without its id") {
     using namespace chudware::doc;
-    const auto hash = [](json doc) {
-        if (doc.is_object()) doc.erase("id");
-        std::uint64_t h = 1469598103934665603ULL;
-        for (const unsigned char c : doc.dump(2)) h = (h ^ c) * 1099511628211ULL;
-        char text[17];
-        std::snprintf(text, sizeof(text), "%016llx", static_cast<unsigned long long>(h));
-        return std::string(text);
-    };
     for (const char* text : {R"({})", R"({"id": "a"})", R"({"id": "a", "z": {}})", R"({"a": []})",
                              R"({"a": {"id": [1, {"b": null}, []]}, "id": "x", "q\"\n": "\u00e9\u65e5"})",
                              R"({"a": 0.1, "b": [1e300, -0.0, 12345678901234567890], "i": {}, "id": {"id": 1}})",
@@ -1128,7 +1199,7 @@ TEST_CASE("a document is hashed and measured as the text it is saved as, without
                                  {"embedded_brep": "QQ==", "params": {"embedded_brep": "a\"\n\u00e9"}}], "id": "d"})"}) {
         const json doc = json::parse(text);
         CAPTURE(text);
-        CHECK(stepplus_doc_hash(doc) == hash(doc));
+        CHECK(stepplus_doc_hash(doc) == dumped_hash(doc));
         CHECK(editable_document_json(doc) == doc.dump(2));
     }
 
