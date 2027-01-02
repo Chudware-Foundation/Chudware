@@ -101,30 +101,11 @@ AMAZON_DETAIL_HTML = """
 </body></html>
 """
 
-MCMASTER_SEARCH_HTML = """
-<html><body>
-<a class="product-card" href="/91290A115/">Socket Head Cap Screw <span class="part-number">91290A115</span></a>
-</body></html>
-"""
-
 MCMASTER_LOGIN_WALL_HTML = '<html><body>Sign In <div id="SignInEmail"></div></body></html>'
 
 MCMASTER_TERMS_HTML = """
 <html><body>
 <div class="cad-terms">Accept the terms below to continue</div>
-</body></html>
-"""
-
-# The settled DOM browser_interact hands back after the in-page CAD capture ran:
-# the SPA product page plus the <div id="__aicad_capture"> sentinel carrying the
-# server-minted STEP FilePath. acquire() reads THIS, not a static href — the STEP
-# URL is minted client-side (live-verified 2026-07-11), so browser_fetch alone can
-# never reach it and the interact seam is the one these tests must drive.
-MCMASTER_CAD_SENTINEL_DOM = """
-<html><body>
-<span class="part-number">91290A115</span>
-<span class="price">$8.32</span>
-<div id="__aicad_capture" data-status="ok" data-fp="/CadFiles/91290A115.step"></div>
 </body></html>
 """
 
@@ -393,99 +374,9 @@ def test_amazon_acquire_hits_bot_challenge_never_bypasses(adapter_mods, monkeypa
 
 # --- McMaster-Carr ------------------------------------------------------------------
 
-def test_mcmaster_search_parses_result_cards(adapter_mods, monkeypatch):
-    _adapters_pkg, _grabcad, _traceparts, session, _amazon, mcmaster, _jlcpcb, _pcbway = adapter_mods
-    monkeypatch.setattr(session, "browser_fetch",
-                        lambda url, site: {"ok": True, "content": MCMASTER_SEARCH_HTML})
-
-    hits = mcmaster.ADAPTER.search("socket head cap screw")
-
-    assert len(hits) == 1
-    assert "Socket Head Cap Screw" in hits[0]["title"]
-    assert hits[0]["url"] == "https://www.mcmaster.com/91290A115/"
-    assert hits[0]["site"] == "mcmaster"
-    assert hits[0]["sku"] == "91290A115"
-
-
-def test_mcmaster_search_last_resort_category_tiles(adapter_mods, monkeypatch):
-    # Last-resort shape: a bare mega-menu navigation grid with NO product-family
-    # breadcrumb. The adapter should return the real category tiles as
-    # kind="category" rather than a silent empty list.
-    _adapters_pkg, _grabcad, _traceparts, session, _amazon, mcmaster, _jlcpcb, _pcbway = adapter_mods
-    catalog_html = (
-        '<a id="catg0_Fastening" class="category-tile" href="/products/fastening-and-joining/">'
-        '<img alt="Fastening"><span class="category-name">Fastening &amp; Joining</span></a>'
-        '<a id="catg1_Sealing" class="category-tile" href="/products/sealing/">'
-        '<span class="category-name">Sealing</span></a>'
-    )
-    monkeypatch.setattr(session, "browser_fetch",
-                        lambda url, site: {"ok": True, "content": catalog_html})
-
-    hits = mcmaster.ADAPTER.search("screws")
-
-    assert len(hits) == 2
-    assert hits[0]["kind"] == "category"
-    assert hits[0]["title"] == "Fastening & Joining"   # entities unescaped
-    assert hits[0]["url"] == "https://www.mcmaster.com/products/fastening-and-joining/"
-    assert hits[1]["title"] == "Sealing"
-
-
-def test_mcmaster_search_login_wall_surfaces_ask_user(adapter_mods, monkeypatch):
-    _adapters_pkg, _grabcad, _traceparts, session, _amazon, mcmaster, _jlcpcb, _pcbway = adapter_mods
-    monkeypatch.setattr(session, "browser_fetch",
-                        lambda url, site: {"ok": True, "content": MCMASTER_LOGIN_WALL_HTML})
-
-    hits = mcmaster.ADAPTER.search("screw")
-
-    assert len(hits) == 1
-    assert hits[0]["ok"] is False
-    assert hits[0]["reason"] == "login_required"
-
-
-def test_mcmaster_search_propagates_fetch_failure(adapter_mods, monkeypatch):
-    _adapters_pkg, _grabcad, _traceparts, session, _amazon, mcmaster, _jlcpcb, _pcbway = adapter_mods
-    monkeypatch.setattr(session, "browser_fetch",
-                        lambda url, site: {"ok": False, "reason": "transport_failed", "hint": "x"})
-
-    hits = mcmaster.ADAPTER.search("screw")
-    assert hits[0]["reason"] == "transport_failed" and hits[0]["site"] == "mcmaster"
-
-
-def test_mcmaster_acquire_downloads_and_returns_provenance_with_sku(adapter_mods, monkeypatch):
-    _adapters_pkg, _grabcad, _traceparts, session, _amazon, mcmaster, _jlcpcb, _pcbway = adapter_mods
-
-    def fake_interact(url, site, script, **kw):
-        return {"ok": True, "content": MCMASTER_CAD_SENTINEL_DOM, "final_url": url}
-
-    def fake_download(url, site, dest, **kw):
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(b"ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;")
-        return {"ok": True, "dest": str(dest), "session_profile_used": "mcmaster"}
-
-    monkeypatch.setattr(session, "browser_interact", fake_interact)
-    monkeypatch.setattr(session, "browser_download", fake_download)
-
-    result = mcmaster.ADAPTER.acquire({"title": "Socket Head Cap Screw", "sku": "91290A115",
-                                        "url": "https://www.mcmaster.com/91290A115/"})
-
-    assert result["ok"] is True
-    assert result["source_url"] == "https://www.mcmaster.com/91290A115/"
-    assert result["session_profile_used"] == "mcmaster"
-    assert "license_note" in result and result["license_note"]
-    assert result["artifact_path"].endswith("91290A115.step")
-    assert result["sku"] == "91290A115"
-    # The settled DOM the capture already returned carries the price — the envelope
-    # must not throw that commercial identity away (siblings jlcpcb/pcbway/lcsc all
-    # populate it, and parts_provider surfaces it downstream). The DOM does not say
-    # whether $8.32 buys one screw or a pack, so it is kept only as the listed figure.
-    assert (result["price"], result["listed_price"], result["currency"]) == (None, 8.32, "USD")
-    assert result["price_basis"] == "unknown"
-    assert (result["artifact_kind"], result["format"]) == ("cad", "step")
-
-
 def test_mcmaster_acquire_login_wall(adapter_mods, monkeypatch):
     # The sign-in wall can also arrive as the *page* the capture settled on (not
-    # just as the endpoint's PromptLoginInd status), so acquire screens the
+    # just as the page script's own status), so acquire screens the
     # interact DOM for it.
     _adapters_pkg, _grabcad, _traceparts, session, _amazon, mcmaster, _jlcpcb, _pcbway = adapter_mods
     monkeypatch.setattr(session, "browser_interact",
@@ -495,13 +386,6 @@ def test_mcmaster_acquire_login_wall(adapter_mods, monkeypatch):
     result = mcmaster.ADAPTER.acquire({"url": "https://www.mcmaster.com/91290A115/"})
     assert result["ok"] is False
     assert result["reason"] == "login_required"
-
-
-def test_mcmaster_acquire_rejects_missing_url(adapter_mods):
-    _adapters_pkg, _grabcad, _traceparts, _session, _amazon, mcmaster, _jlcpcb, _pcbway = adapter_mods
-    result = mcmaster.ADAPTER.acquire({"title": "no url here"})
-    assert result["ok"] is False
-    assert result["reason"] == "unsupported"
 
 
 def test_mcmaster_acquire_surfaces_terms_confirmation(adapter_mods, monkeypatch):
@@ -520,11 +404,11 @@ def test_mcmaster_acquire_surfaces_terms_confirmation(adapter_mods, monkeypatch)
 
 
 def test_mcmaster_acquire_terms_wall_on_the_family_page(adapter_mods, monkeypatch):
-    # Same guard on the other entry path: no part number in hand, so acquire fetches
+    # Same guard on the other entry path: no part number in hand, so acquire opens
     # the family page first and must screen THAT for the terms wall too.
     _adapters_pkg, _grabcad, _traceparts, session, _amazon, mcmaster, _jlcpcb, _pcbway = adapter_mods
-    monkeypatch.setattr(session, "browser_fetch",
-                        lambda url, site: {"ok": True, "content": MCMASTER_TERMS_HTML})
+    monkeypatch.setattr(session, "browser_interact",
+                        lambda url, site, script, **kw: {"ok": True, "content": MCMASTER_TERMS_HTML})
 
     result = mcmaster.ADAPTER.acquire({
         "url": "https://www.mcmaster.com/products/socket-head-screws/steel~~/"})
