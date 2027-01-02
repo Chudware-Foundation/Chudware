@@ -5911,6 +5911,8 @@ flat faces alone and no sharp inner corners, both in quadratic elements: one ele
 A contact study with friction gives `summary.buckling_load_factor` too. Without bolts it also gives
 `summary.buckling_load_factor_without_friction`, for parts that slide freely where they touch (null at 100 and above).
 Where that is more than a tenth lower and below 10, a warning starts with `held_by_friction:`.
+Where a part lies loose and would slide off, these factors take the touching parts not to slide, and the warning
+`free_motion:` says so.
 
 ## Buckling in load cycles (append-only, 2027-01-02)
 
