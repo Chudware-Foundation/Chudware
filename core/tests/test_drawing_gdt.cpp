@@ -2648,7 +2648,8 @@ TEST_CASE("a reply without its lines keeps everything else and says how many the
     CHECK(bare.at("drawing") == want);
 }
 
-#if defined(__GLIBC__) && __GLIBC_PREREQ(2, 33)
+#ifdef __GLIBC_PREREQ  // on a line of its own: MSVC reads all of an #if
+#if __GLIBC_PREREQ(2, 33)
 // A drawing keeps every view it has projected, for the next time its sheet is read. As the JSON of
 // the reply, four views of an assembly of 600 parts took 400 MB.
 TEST_CASE("the projections a drawing keeps take less memory than their text") {
@@ -2679,4 +2680,5 @@ TEST_CASE("the projections a drawing keeps take less memory than their text") {
     for (const char* key : {"visible", "hidden", "visible_src", "hidden_src", "arcs", "bbox"})
         CHECK_MESSAGE(views.at(4).at(key) == fresh.at(key), key);
 }
+#endif
 #endif
