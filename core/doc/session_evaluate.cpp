@@ -764,7 +764,7 @@ static std::vector<IntegrityMeasure> measure_integrity_solids(const std::vector<
     pool::shared().parallel_for(static_cast<int>(distinct.size()), [&](int i) {
         IntegrityMeasure& own = out[distinct[i]];
         try {
-            own.valid = BRepCheck_Analyzer(solids[distinct[i]]).IsValid();
+            own.valid = ::geom::brep_valid(solids[distinct[i]]);
         } catch (...) {
             own.fault = std::current_exception();
         }
@@ -1474,7 +1474,7 @@ json doc_eval_solid_health(const std::string& doc_id, int body_id) {
 
         bool brep_valid = true;
         bool brep_checked = true;
-        try { brep_valid = BRepCheck_Analyzer(shape).IsValid() == Standard_True; }
+        try { brep_valid = ::geom::brep_valid(shape); }
         catch (const Standard_Failure&) { brep_checked = false; brep_valid = false; }
         b["brep_valid"] = brep_checked ? json(brep_valid) : json(nullptr);
         if (!brep_checked)

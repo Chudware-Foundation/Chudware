@@ -144,6 +144,10 @@ struct SteadyLoad;  // load_stiffness.h
 struct FeaStaticResult {
     // With `pressed`: the load factor at which the part buckles, infinity where that is far off. Empty when it was not found.
     std::optional<double> buckles_at;
+    bool buckles_without_sliding = false;  // a part lies loose, and `buckles_at` takes it not to slide
+    std::optional<double> buckles_reversed;  // the same for the load the other way round, with SteadyLoad::reverses
+    std::optional<double> buckles_without_friction;  // the same, should the parts slide freely where they touch. Only with friction and no bolts
+    bool buckles_before_touching = false;  // buckles_at is that of the parts as they stand before the first gap closes, and they get there first
     // With `pressed`: what the movement of the part does to how it carries the load. Empty when it was not found.
     std::optional<LargeMovement> large;
     std::vector<double> displacement;    // n*3, row-major (node i -> [3i,3i+1,3i+2]) mm
@@ -612,6 +616,8 @@ struct FeaContactOptions {
     // With stress_rate or plasticity: also look for the load factor at which the parts buckle, FeaStaticResult::buckles_at. With plasticity
     // it is that of metal that does not yield.
     const SteadyLoad* pressed = nullptr;
+    // n*3: how the bolts moved the parts before the load came, if there are any. The gaps they closed are none to the load.
+    std::vector<double> tightened_mm;
     FeaFrictionStart friction_start;
     // Which springs touched in an earlier solve of the same parts, one per spring: a guess to start from that only saves
     // rounds. Not with friction.

@@ -288,6 +288,7 @@ struct Session {
     json cache_warnings = json::array();
     json cached_assembly_response;
     std::map<std::string, std::string> extra_entries;  // unknown .step+ entries (verbatim)
+    LargeMembers large_entries;  // what persist_build_state leaves beside them, during a save
     // One decoded scan is retained per session for cheap paged mesh reads. The
     // compressed payloads remain in extra_entries, including those needed by undo.
     std::string mesh_ref_cached_sha;

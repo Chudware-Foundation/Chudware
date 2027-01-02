@@ -6697,7 +6697,8 @@ static nlohmann::json fea_run_static_impl(
     json bolt_report;
     chudware::sim::FeaPlasticReport plastic_report;
     // The stress is that of the part as it stands unloaded. One that is pressed hard gives way sideways first, and the stress does not show it.
-    const SteadyLoad pressed{solved_forces, pressure_report.facets, pressure_report.arms, Eigen::Vector3d::Zero(), element_materials.held_heat_mpa};
+    const SteadyLoad pressed{solved_forces,   pressure_report.facets,        pressure_report.arms, Eigen::Vector3d::Zero(),
+                             element_materials.held_heat_mpa, study.value("reverses", false)};
     contact_solver_opts.pressed = &pressed;
     // Three routes, ONE kernel: the plastic one subsumes contact (its active-set loop
     // runs inside each load increment), so an elastic-plastic contact study is a
@@ -7421,7 +7422,8 @@ static nlohmann::json fea_run_static_impl(
     // Up to a tenth of the buckling load the part bends about as if the load did not press on it sideways, or a fifteenth where the metal may
     // yield (EN 1993-1-1, 5.2.1).
     const double kFarFromBuckling = plastic_enabled ? 15.0 : 10.0;
-    const bool stretches = chudware::sim::counts(r.large, buckles_at);
+    const bool moves_far = chudware::sim::counts(r.large, buckles_at), yields = plastic_report.plastic_fraction > 0.0;
+    const bool stretches = moves_far && !yields;  // the figures are those of metal that does not yield
     constexpr const char* kBuckles = "Not valid: the part buckles under this load";
     const bool gives_factor = !movement.no_margin() && !buckled && loose_at.no_verdict.empty() && no_yield.empty() &&
                               nodes_per_elem != 4;
@@ -7727,12 +7729,13 @@ static nlohmann::json fea_run_static_impl(
         }
         const double shown = out["summary"].value("max_disp_mm", 0.0);
         if (contact_report.free_motion_mm > 0.05 * shown && contact_report.free_motion_mm > 1e-4) {
-            char text[400];
+            char text[500];
             std::snprintf(text, sizeof(text),
                 "free_motion: a part can still slide or turn where it touches, and nothing in this "
                 "study says how far. %.3g mm of such motion was left out of the movement shown. The "
-                "stresses don't depend on it. Fix or bolt the part if it must not move",
-                contact_report.free_motion_mm);
+                "stresses don't depend on it. Fix or bolt the part if it must not move%s",
+                contact_report.free_motion_mm,
+                r.buckles_without_sliding ? ". The buckling check takes it as not sliding" : "");
             if (!out.contains("warnings") || !out["warnings"].is_array())
                 out["warnings"] = json::array();
             out["warnings"].push_back(text);
@@ -8230,6 +8233,7 @@ static nlohmann::json fea_run_static_impl(
         withhold_safety_factor(out, "Not valid: the parts touch at too few points of the mesh");
     if (!loose_at.no_verdict.empty()) withhold_safety_factor(out, loose_at.no_verdict);
     if (buckles_at) out["summary"]["buckling_load_factor"] = *buckles_at < 100.0 ? json(round_nd(*buckles_at, 3)) : json();
+    if (r.buckles_reversed) out["summary"]["buckling_load_factor_reversed"] = *r.buckles_reversed < 100.0 ? json(round_nd(*r.buckles_reversed, 3)) : json();
     if (buckles_at && *buckles_at < kFarFromBuckling && !movement.no_margin()) {
         char text[640];
         if (plastic_enabled) {
@@ -8246,10 +8250,11 @@ static nlohmann::json fea_run_static_impl(
         } else if (buckled) {
             withhold_safety_factor(out, kBuckles);
             std::snprintf(text, sizeof text,
-                          "buckles_under_this_load: the part gives way sideways at %.3g times this load. The stress and movement are those of a "
+                          "buckles_under_this_load: the part gives way sideways at %.3g times this load%s. The stress and movement are those of a "
                           "part that stays straight, so no safety factor is given. Make it stiffer or shorter, or hold it in more places. A buckling "
                           "study%s shows how it gives way.",
-                          *buckles_at, contact_enabled ? " of the parts joined to one solid" : "");
+                          *buckles_at, r.buckles_before_touching ? ", before it gets help from what it touches later" : "",
+                          contact_enabled ? " of the parts joined to one solid" : "");
         } else {
             // A load beside the axis of a column bends it sec(pi/2 sqrt(x)) times as much, x = 1 / factor: at most (1 + 0.273 x) / (1 - x).
             const double percent = 127.3 / (*buckles_at - 1.0);
@@ -8266,6 +8271,19 @@ static nlohmann::json fea_run_static_impl(
         }
         if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
         out["warnings"].push_back(text);
+    }
+    if (const auto& alone = r.buckles_without_friction) {
+        out["summary"]["buckling_load_factor_without_friction"] = *alone < 100.0 ? json(round_nd(*alone, 3)) : json();
+        if (*alone < kFarFromBuckling && !(buckles_at && *alone > 0.9 * *buckles_at) && !movement.no_margin()) {
+            if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
+            char text[480];
+            std::snprintf(text, sizeof text,
+                          "held_by_friction: friction alone keeps the part from giving way sideways. Should it slide where it touches, it buckles at "
+                          "%.3g times this load%s. Friction stops that only while the part stands almost straight, and less friction allows less lean. "
+                          "Hold it against sliding, or judge it by this lower factor.",
+                          *alone, *alone <= 1.0 ? ", so this load brings it down" : "");
+            out["warnings"].push_back(text);
+        }
     }
     if (movement.no_margin()) {
         withhold_safety_factor(out, "Not valid: the part moves more than its own size");
@@ -8295,6 +8313,11 @@ static nlohmann::json fea_run_static_impl(
                                     "supports hold it from moving inwards they are pulled as well: reactions.supports gives that as stretch_force_n.",
                       bolts.empty() ? "" : " The friction that the bolted faces need counts that pull.");
         out["warnings"].push_back(text);
+    } else if (moves_far && !movement.no_margin()) {
+        if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
+        out["warnings"].push_back("large_movement: the part moves so far that it carries the load in another way than the solve assumes, and parts of it yield besides. "
+                                  "How far it really moves is not known. Where the supports hold it from moving inwards they are pulled as well, and the result "
+                                  "does not show that pull. Use a stiffer part, or check it with a large-movement calculation");
     } else if (movement.large() && !movement.no_margin()) {
         if (!out.contains("warnings") || !out["warnings"].is_array())
             out["warnings"] = json::array();
@@ -9136,6 +9159,16 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
     if (loaded) {
         out["steady_load"] = {{"force_n", steady_force}, {"max_disp_mm", movement.largest_mm}};
         if (turns) out["steady_load"]["rpm"] = body_loads.rpm;
+        if (std::abs(r.stretched_share - 1.0) > 0.02) {
+            const double real = r.stretched_share * movement.largest_mm;
+            out["steady_load"]["max_disp_large_movement_mm"] = real;
+            char text[500];
+            std::snprintf(text, sizeof text,
+                          "large_movement: the load changes the shape and the stress of the part so far that it gets stiffer or softer. It moves about %.3g mm, "
+                          "%.2g times the %.3g mm of the linear result. The frequencies count that. Where the supports hold it from moving inwards they are pulled as well: a static study gives "
+                          "that pull", real, r.stretched_share, movement.largest_mm);
+            warn(text);
+        }
         out["plausibility"] = movement.evidence();
         if (!body_load.is_null()) out["body_load"] = body_load;
         if (heated) out["temperature_load"] = heat.report;

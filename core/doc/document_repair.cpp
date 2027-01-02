@@ -736,7 +736,7 @@ void DocumentCompiler::build_refine(const json& feat, const std::string& id, Fea
         const int nsolids = count(body, TopAbs_SOLID);
         const int nfaces = count(body, TopAbs_FACE);
         const int nedges = count(body, TopAbs_EDGE);
-        const bool before_valid = !body.IsNull() && BRepCheck_Analyzer(body).IsValid();
+        const bool before_valid = !body.IsNull() && ::geom::brep_valid(body);
         st.data["before"] = {{"faces", nfaces}, {"edges", nedges},
                              {"solids", nsolids}, {"valid", before_valid}};
         if (!before_valid || nsolids == 0 || nfaces == 0)
@@ -781,7 +781,7 @@ void DocumentCompiler::build_refine(const json& feat, const std::string& id, Fea
         const int out_solids = count(out, TopAbs_SOLID);
         const int out_faces = count(out, TopAbs_FACE);
         const int out_edges = count(out, TopAbs_EDGE);
-        const bool after_valid = BRepCheck_Analyzer(out).IsValid();
+        const bool after_valid = ::geom::brep_valid(out);
         st.data["after"] = {{"faces", out_faces}, {"edges", out_edges},
                             {"solids", out_solids}, {"valid", after_valid}};
         if (!after_valid || out_solids != nsolids || out_faces == 0)

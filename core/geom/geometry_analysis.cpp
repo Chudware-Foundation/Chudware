@@ -1,4 +1,5 @@
 #include "geom/geometry_analysis.h"
+#include "geom/booleans.h"
 #include "util/thread_pool.h"
 
 #include <algorithm>
@@ -9,7 +10,6 @@
 #include <vector>
 
 #include <Bnd_Box.hxx>
-#include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
 #include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
@@ -94,7 +94,7 @@ json analyze_body(const TopoDS_Shape& shape, int body_id, Bnd_Box box, const jso
     TopExp::MapShapes(shape, TopAbs_EDGE, edges);
     TopTools_IndexedDataMapOfShapeListOfShape owners;
     if (discontinuities) TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, owners);
-    const bool valid = BRepCheck_Analyzer(shape).IsValid();
+    const bool valid = ::geom::brep_valid(shape);
     json findings = json::array();
     auto add = [&](const char* kind, int face, int edge, double value, double limit) {
         findings.push_back({{"kind", kind}, {"body_id", body_id}, {"face_id", face},

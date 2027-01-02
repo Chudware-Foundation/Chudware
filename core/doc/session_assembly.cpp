@@ -200,6 +200,7 @@ static bool assembly_geometry_changed(const AssemblyResult* prior, const Assembl
 // Also used during stack unwinding. Erase by iterator so cleanup never
 // allocates temporary string keys, even when a save ran out of memory.
 void drop_build_entries(Session& s) noexcept {
+    s.large_entries.clear();
     for (auto it = s.extra_entries.begin(); it != s.extra_entries.end();) {
         const auto last = std::end(kBuildStateCaches);
         if (it->first == "geometry.step" ||

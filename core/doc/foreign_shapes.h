@@ -6,6 +6,7 @@
 // (contracts/shape_build_worker.md v7). Data this computer signed is read directly.
 
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -23,7 +24,7 @@ using NamedBodies = std::vector<std::pair<std::string, TopoDS_Shape>>;
 std::vector<TopoDS_Shape> read_saved_bodies(const std::string& blob, bool verified);
 
 // The shape table of a cache.ckpt. Throws.
-std::vector<TopoDS_Shape> read_checkpoint_shapes(const std::string& table, std::size_t count,
+std::vector<TopoDS_Shape> read_checkpoint_shapes(std::string_view table, std::size_t count,
                                                  bool verified);
 
 // The bodies of a .step, .iges or .brep file. Throws OpError("import_failed").

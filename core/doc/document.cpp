@@ -38,6 +38,7 @@
 #include "geom/tessellate.h"
 #include "geom/transform.h"
 #include "materials/materials.h"
+#include "util/byte_pieces.h"
 #include "util/thread_pool.h"
 
 #include <BRepAdaptor_Curve.hxx>
@@ -274,6 +275,7 @@ public:
     std::size_t size() const { return size_; }
     const T& operator[](std::size_t i) const { return (*blocks_[i / kRows])[i % kRows]; }
     const T& back() const { return blocks_.back()->back(); }
+    const auto& blocks() const { return blocks_; }
     std::vector<T> restore() const {
         std::vector<T> out;
         out.reserve(size_);
@@ -3025,6 +3027,7 @@ constexpr int kCkptFormat = 1;
 // arrays at once costs much more than the encoded file. Write the same CBOR
 // map with "snaps" last, after the pools it references, so one row at a time
 // can be encoded and restored. Older readers accept either map order.
+// The rows of a block that checkpoints share are encoded once (CkptWriter::snap).
 void ckpt_head(std::string& out, unsigned char type, std::size_t count) {
     // CBOR uses the same encoding for unsigned indices and definite lengths
     // apart from the major type. Most pool slots fit in one or two payload bytes.
@@ -3080,57 +3083,37 @@ struct SnapshotRow {
     json fields = json::object();
     std::map<std::string, IndexColumn> indices;
 
+    static IndexColumn column(const json& table, int width) {
+        auto index = [](const json& id) {
+            if (!id.is_number_integer() || (id.is_number_unsigned()
+                    ? id.get<uint64_t>() > std::numeric_limits<int>::max()
+                    : id.get<int64_t>() < -1 || id.get<int64_t>() > std::numeric_limits<int>::max()))
+                throw std::runtime_error("cache.ckpt: invalid index");
+            return id.get<int>();
+        };
+        if (!table.is_array()) throw std::runtime_error("cache.ckpt: invalid index table");
+        IndexColumn column;
+        column.reserve(table.size());
+        for (const auto& entry : table) {
+            if (width == 1) column.push_back({index(entry), 0});
+            else if (entry.is_array() && entry.size() == 2)
+                column.push_back({index(entry.at(0)), index(entry.at(1))});
+            else throw std::runtime_error("cache.ckpt: invalid index pair");
+        }
+        return column;
+    }
+
     // Compatibility path for noncanonical container encodings.
     static SnapshotRow from_json(json fields) {
         SnapshotRow row;
         for (auto it = fields.begin(); it != fields.end(); ++it) {
             const int width = index_width(it.key());
             if (!width) continue;
-            auto& column = row.indices[it.key()];
-            auto index = [](const json& id) {
-                if (!id.is_number_integer() || (id.is_number_unsigned()
-                        ? id.get<uint64_t>() > std::numeric_limits<int>::max()
-                        : id.get<int64_t>() < -1 || id.get<int64_t>() > std::numeric_limits<int>::max()))
-                    throw std::runtime_error("cache.ckpt: invalid index");
-                return id.get<int>();
-            };
-            if (!it->is_array()) throw std::runtime_error("cache.ckpt: invalid index table");
-            column.reserve(it->size());
-            for (const auto& entry : *it) {
-                if (width == 1) column.push_back({index(entry), 0});
-                else if (entry.is_array() && entry.size() == 2)
-                    column.push_back({index(entry.at(0)), index(entry.at(1))});
-                else throw std::runtime_error("cache.ckpt: invalid index pair");
-            }
+            row.indices[it.key()] = column(*it, width);
             *it = nullptr;
         }
         row.fields = std::move(fields);
         return row;
-    }
-
-    void write(std::string& out) {
-        // Emit the same keys and integer encodings as json::to_cbor.
-        for (const auto& entry : indices) fields[entry.first] = nullptr;
-        ckpt_head(out, 0xa0, fields.size());
-        auto index = [&](int n) {
-            if (n < 0) json::to_cbor(n, out);
-            else ckpt_head(out, 0, static_cast<std::size_t>(n));
-        };
-        for (auto it = fields.begin(); it != fields.end(); ++it) {
-            json::to_cbor(it.key(), out);
-            const auto found = indices.find(it.key());
-            if (found == indices.end()) {
-                json::to_cbor(*it, out);
-                continue;
-            }
-            ckpt_head(out, 0x80, found->second.size());
-            const bool pairs = index_width(it.key()) == 2;
-            for (const auto& ids : found->second) {
-                if (pairs) out.push_back(static_cast<char>(0x82));
-                index(ids[0]);
-                if (pairs) index(ids[1]);
-            }
-        }
     }
 };
 
@@ -3196,16 +3179,7 @@ public:
             const auto key = json::from_cbor(input_, false).get<std::string>();
             if (root.contains(key)) throw std::runtime_error("cache.ckpt: duplicate key");
             if (key == "snaps" && sgetc() >= 0x80 && sgetc() <= 0x99) {
-                const int length = sbumpc() - 0x80;
-                remaining_ = length;
-                if (length >= 24) {
-                    remaining_ = 0;
-                    for (int i = 0; i < length - 23; ++i) {
-                        const int byte = sbumpc();
-                        if (byte < 0) throw std::runtime_error("cache.ckpt: truncated array");
-                        remaining_ = remaining_ * 256 + byte;
-                    }
-                }
+                remaining_ = length(0x80);
                 if (remaining_ > kCompileCacheMaxFeatures)
                     throw std::runtime_error("cache.ckpt: too many checkpoints");
                 if (pairs > 1) {
@@ -3217,11 +3191,42 @@ public:
                     rows_end_ = gptr();
                 }
                 root[key] = json::array();
+            } else if (key == "brep" && sgetc() >= 0x40 && sgetc() <= 0x5a) {
+                // Most of the file, and read from where it is.
+                const std::size_t size = length(0x40);
+                if (size > static_cast<std::size_t>(egptr() - gptr()))
+                    throw std::runtime_error("cache.ckpt: truncated shapes");
+                brep_ = {gptr(), size};
+                setg(eback(), gptr() + size, egptr());
+                root[key] = nullptr;
+            } else if (key == "owners" && sgetc() >= 0x80 && sgetc() <= 0x9a) {
+                for (std::size_t n = length(0x80); n > 0; --n) {
+                    IndexReader rows(owners_.emplace_back(), 2);
+                    if (!json::sax_parse(input_, &rows, json::input_format_t::cbor, false) ||
+                        rows.depth)
+                        throw std::runtime_error("cache.ckpt: invalid owner table");
+                }
+                root[key] = nullptr;
             } else {
                 root[key] = json::from_cbor(input_, false);
             }
         }
         return root;
+    }
+
+    // The shape table, and the owner tables. Other encodings than our writers' are in `root`.
+    std::string_view brep(const json& root) const {
+        const json& bytes = root.at("brep");
+        if (brep_.data()) return brep_;
+        const auto& binary = bytes.get_binary();
+        return {reinterpret_cast<const char*>(binary.data()), binary.size()};
+    }
+    std::vector<IndexColumn>& owners(const json& root) {
+        const json& tables = root.at("owners");
+        if (!tables.is_null())
+            for (const json& table : tables)
+                owners_.push_back(SnapshotRow::column(table, 2));
+        return owners_;
     }
 
     SnapshotRow read_row() {
@@ -3259,7 +3264,22 @@ public:
     }
 
 private:
+    // The length after a CBOR head of this major type.
+    std::size_t length(int type) {
+        const int head = sbumpc() - type;
+        if (head < 24) return static_cast<std::size_t>(head);
+        std::size_t n = 0;
+        for (int i = 0; i < 1 << (head - 24); ++i) {
+            const int byte = sbumpc();
+            if (byte < 0) throw std::runtime_error("cache.ckpt: truncated length");
+            n = n * 256 + static_cast<std::size_t>(byte);
+        }
+        return n;
+    }
+
     std::istream input_;
+    std::string_view brep_;
+    std::vector<IndexColumn> owners_;
     char* rows_begin_ = nullptr;
     char* rows_end_ = nullptr;
     std::size_t remaining_ = 0;
@@ -3365,12 +3385,22 @@ public:
         owner_slots_.emplace(&m, idx);
         owner_reps_.push_back(&m);
         bucket.push_back(idx);
-        // Encoded right away: as json, the tables of a plate with 900 holes took 150 MB.
-        ckpt_head(owner_pool_, 0x80, static_cast<uint64_t>(m.size()));
-        for (int i = 1; i <= m.size(); ++i) {
-            ckpt_head(owner_pool_, 0x80, 2);
-            ckpt_head(owner_pool_, 0x00, static_cast<uint64_t>(i));
-            ckpt_head(owner_pool_, 0x00, static_cast<uint64_t>(str(m[i])));
+        // Encoded right away: as json, the tables of a plate with 900 holes took 150 MB. Most
+        // stretches of a table are also in the one before the last edit.
+        constexpr int kStretch = 64;
+        std::string rows;
+        ckpt_head(rows, 0x80, static_cast<uint64_t>(m.size()));
+        owner_pool_.append(store_.keep(rows));
+        for (int i = 1; i <= m.size();) {
+            rows.clear();
+            for (const int end = std::min(m.size(), i + kStretch - 1); i <= end; ++i) {
+                ckpt_head(rows, 0x80, 2);
+                ckpt_head(rows, 0x00, static_cast<uint64_t>(i));
+                ckpt_head(rows, 0x00, static_cast<uint64_t>(str(m[i])));
+            }
+            auto known = owner_rows_.find(rows);
+            if (known == owner_rows_.end()) known = owner_rows_.insert(store_.keep(rows)).first;
+            owner_pool_.append(*known);
         }
         return idx;
     }
@@ -3418,15 +3448,47 @@ public:
         return rows;
     }
 
-    SnapshotRow snap(std::size_t index, const CompileCkpt& ck) {
-        SnapshotRow row;
+    // Append the row of one checkpoint.
+    void snap(std::size_t index, const CompileCkpt& ck) {
+        struct Column { std::size_t size = 0; std::vector<std::string_view> blocks; };
+        std::map<std::string, Column> columns;
+        auto index_to = [](std::string& out, int n) {
+            if (n < 0) json::to_cbor(n, out);
+            else ckpt_head(out, 0, static_cast<std::size_t>(n));
+        };
+        // Consecutive checkpoints share most of their blocks. What a block refers to keeps its
+        // slot, so its rows have the same bytes in every checkpoint.
+        auto column = [&](const char* key, const auto& blocks, auto write_row) {
+            Column& out = columns[key];
+            out.blocks.reserve(blocks.size());
+            for (const auto& block : blocks) {
+                out.size += block->size();
+                auto [known, fresh] = block_rows_.try_emplace(block.get());
+                if (fresh) {
+                    std::string rows;
+                    for (const auto& row : *block) write_row(rows, row);
+                    known->second = store_.keep(rows);
+                }
+                out.blocks.push_back(known->second);
+            }
+        };
         auto table = [&](const char* key, const auto& source, auto value) {
-            auto& dst = row.indices[key];
-            dst.reserve(source.blocks.size() * source.kRows);
-            source.for_each([&](const auto& k, const auto& v) {
-                dst.push_back({str(k), value(v)});
+            column(key, source.blocks, [&](std::string& out, const auto& row) {
+                out.push_back(static_cast<char>(0x82));
+                index_to(out, str(row->first));
+                index_to(out, value(row->second));
             });
         };
+        auto names = [&](const char* key, const CheckpointSet& source) {
+            column(key, source.blocks,
+                   [&](std::string& out, const auto& row) { index_to(out, str(row->first)); });
+        };
+        auto list = [&](const char* key, const auto& source, auto slot) {
+            column(key, source.blocks(),
+                   [&](std::string& out, const auto& item) { index_to(out, slot(item)); });
+        };
+        auto string_id = [&](const std::string& value) { return str(value); };
+        auto owner_id = [&](const auto& value) { return owners(*value); };
         table("r", ck.results, [&](const auto& v) { return v ? result(v) : -1; });
         table("tb", ck.tool_body_of, [&](const auto& v) { return shape(v); });
         json sheets = json::array();
@@ -3438,38 +3500,42 @@ public:
             for (const TopoDS_Shape& s : shapes) idx.push_back(shape(s));
             imports.push_back(json::array({h, std::move(idx)}));
         }
-        auto& statuses = row.indices["st"];
-        statuses.reserve(ck.statuses.size());
-        for (const auto& st : ck.statuses.restore()) statuses.push_back({status(st), 0});
-        auto& solids = row.indices["so"];
-        solids.reserve(ck.solid_order.size());
-        for (const auto& id : ck.solid_order.restore()) solids.push_back({str(id), 0});
-        auto& tools = row.indices["tr"];
-        tools.reserve(ck.tool_recs.size());
-        for (const auto& tr : ck.tool_recs.restore()) {
-            auto [it, fresh] = tool_slots_.try_emplace(tr.get(), 0);
-            if (fresh) it->second = tool_rec(*tr);
-            tools.push_back({it->second, 0});
-        }
-        auto string_id = [&](const auto& value) { return str(value); };
-        auto no_value = [](const auto&) { return 0; };
-        auto owner_id = [&](const auto& value) { return owners(*value); };
-        table("c", ck.consumed, no_value);
+        list("st", ck.statuses, [&](const auto& st) { return status(st); });
+        list("so", ck.solid_order, string_id);
+        list("tr", ck.tool_recs, [&](const auto& tr) { return tool_rec(*tr); });
+        names("c", ck.consumed);
         table("sb", ck.superseded_by, string_id);
         table("bk", ck.body_kinds, string_id);
         table("src", ck.source_of, string_id);
         table("op", ck.feature_op_of, string_id);
-        table("sn", ck.seen_names, no_value);
-        row.fields = {{"i", index},
-                      {"sh", std::move(sheets)},
-                      {"br", bends(ck.bend_records)},
-                      {"ic", std::move(imports)},
-                      {"wm", blob(ck.weld_members)},
-                      {"sm", blob(ck.sheet_metal_flat)}};
+        names("sn", ck.seen_names);
+        json fields = {{"i", index},
+                       {"sh", std::move(sheets)},
+                       {"br", bends(ck.bend_records)},
+                       {"ic", std::move(imports)},
+                       {"wm", blob(ck.weld_members)},
+                       {"sm", blob(ck.sheet_metal_flat)}};
         table("fo", ck.face_owners, owner_id);
         table("eo", ck.edge_owners, owner_id);
-        return row;
+        // The same keys and integers as json::to_cbor of the whole row.
+        for (const auto& entry : columns) fields[entry.first] = nullptr;
+        std::string text;
+        ckpt_head(text, 0xa0, fields.size());
+        for (auto it = fields.begin(); it != fields.end(); ++it) {
+            json::to_cbor(it.key(), text);
+            const auto found = columns.find(it.key());
+            if (found == columns.end()) {
+                json::to_cbor(*it, text);
+                continue;
+            }
+            ckpt_head(text, 0x80, found->second.size);
+            snaps_.append(store_.keep(text));
+            text.clear();
+            for (const std::string_view rows : found->second.blocks) snaps_.append(rows);
+        }
+        snaps_.append(store_.keep(text));
     }
+    std::size_t snaps_size() const { return snaps_.size; }
 
     json full(const CompileResult& r, uint64_t full_key) {
         json sts = json::array();
@@ -3501,22 +3567,22 @@ public:
                 {"aicm_hash", ckpt_bytes_hash(r.aicm.data(), r.aicm.size())}};
     }
 
-    std::string finish(json root, std::string snapshots, std::size_t budget) {
+    // Empty when it does not fit in `budget` bytes.
+    util::BytePieces finish(json root, std::size_t snaps, std::size_t budget) {
         // One set, then one reference per table entry (BinTools::Write's own layout,
         // repeated): never wraps the live shapes in a compound, which would freeze them.
-        std::string brep;
+        util::PieceList brep;
         {
             BinTools_ShapeSet set;
             set.SetWithTriangles(Standard_False);
             set.SetWithNormals(Standard_False);
             set.SetFormatNb(BinTools_FormatVersion_VERSION_3);
             for (const TopoDS_Shape& s : shapes_) set.Add(s);
-            std::ostringstream os(std::ios::binary);
+            util::PieceWriter buffer(store_, brep);
+            std::ostream os(&buffer);
             set.Write(os);
             for (const TopoDS_Shape& s : shapes_) set.Write(s, os);
-            if (!os) throw std::runtime_error("cache.ckpt: shape serialization failed");
-            if (static_cast<std::size_t>(os.tellp()) > budget - snapshots.size()) return {};
-            brep = os.str();
+            if (!os.flush()) throw std::runtime_error("cache.ckpt: shape serialization failed");
         }
         root["nshapes"] = shapes_.size();
         root["brep"] = nullptr;  // Emit the byte string directly in key order.
@@ -3526,31 +3592,32 @@ public:
         root["tool_recs"] = std::move(tool_recs_);
         root["owners"] = nullptr;  // as above
         root["results"] = std::move(results_);
-        std::string header(kCkptMagic, kCkptMagicLen);
-        header.reserve(kCkptMagicLen + brep.size());
-        ckpt_head(header, 0xa0, root.size() + 1);
+        root["snaps"] = nullptr;  // as above, and last
+        std::string text(kCkptMagic, kCkptMagicLen);
+        ckpt_head(text, 0xa0, root.size());
+        const auto add = [&](const util::PieceList& kept) {
+            store_.append(store_.keep(text));
+            store_.append(kept);
+            text.clear();
+        };
         for (auto it = root.begin(); it != root.end(); ++it) {
-            json::to_cbor(it.key(), header);
+            if (it.key() == "snaps") continue;
+            json::to_cbor(it.key(), text);
             if (it.key() == "brep") {
-                ckpt_head(header, 0x40, brep.size());
-                header.append(brep);
+                ckpt_head(text, 0x40, brep.size);
+                add(brep);
             } else if (it.key() == "owners") {
-                ckpt_head(header, 0x80, owner_reps_.size());
-                header.append(owner_pool_);
+                ckpt_head(text, 0x80, owner_reps_.size());
+                add(owner_pool_);
             } else {
-                json::to_cbor(it.value(), header);
+                json::to_cbor(it.value(), text);
             }
         }
-        json::to_cbor("snaps", header);
-        if (header.size() > budget - snapshots.size()) return {};
-        // Reuse the larger allocation. Reserving an approximate final size
-        // before appending can transiently allocate two extra histories.
-        if (header.size() > snapshots.size()) {
-            header.append(snapshots);
-            return header;
-        }
-        snapshots.insert(0, header);
-        return snapshots;
+        json::to_cbor("snaps", text);
+        ckpt_head(text, 0x80, snaps);
+        add(snaps_);
+        if (store_.size() > budget) return {};
+        return std::move(store_);
     }
 
 private:
@@ -3563,12 +3630,15 @@ private:
     std::unordered_map<const FeatureStatus*, int> status_index_;
     json statuses_ = json::array();
     std::map<std::tuple<int, int, int>, int> tool_index_;
-    std::unordered_map<const ToolRec*, int> tool_slots_;
     json tool_recs_ = json::array();
     std::unordered_map<uint64_t, std::vector<int>> owner_index_;
     std::unordered_map<const TopologyOwners*, int> owner_slots_;
     std::vector<const TopologyOwners*> owner_reps_;
-    std::string owner_pool_;  // CBOR
+    std::unordered_set<std::string_view> owner_rows_;
+    util::PieceList owner_pool_;  // CBOR, as the next two
+    std::unordered_map<const void*, std::string_view> block_rows_;
+    util::PieceList snaps_;
+    util::BytePieces store_;
     std::unordered_map<const FeatureResult*, int> result_index_;
     json results_ = json::array();
 };
@@ -3577,10 +3647,9 @@ private:
 // entry point turns every throw into a `decode_error` cache miss.
 class CkptReader {
 public:
-    CkptReader(const json& root, bool verified) : root_(root) {
-        const auto& bin = root.at("brep").get_binary();
-        shapes_ = read_checkpoint_shapes(std::string(bin.begin(), bin.end()),
-                                         root.at("nshapes").get<std::size_t>(), verified);
+    CkptReader(const json& root, CkptInput& input, bool verified) : root_(root) {
+        shapes_ = read_checkpoint_shapes(input.brep(root), root.at("nshapes").get<std::size_t>(),
+                                         verified);
         strings_ = root.at("strings").get<std::vector<std::string>>();
         for (const json& j : root.at("blobs")) blobs_.push_back(j);
         for (const json& j : root.at("statuses"))
@@ -3600,15 +3669,16 @@ public:
                 tr.role = "legacy_pattern_" + tr.role;
             tool_recs_.push_back(std::make_shared<const ToolRec>(std::move(tr)));
         }
-        for (const json& j : root.at("owners")) {
+        for (IndexColumn& rows : input.owners(root)) {
             std::vector<std::string> ids;
-            ids.reserve(j.size());
-            for (const json& kv : j) {
-                ids.push_back(str(kv.at(1)));
-                if (kv.at(0).get<std::size_t>() != ids.size())
+            ids.reserve(rows.size());
+            for (const IndexEntry& row : rows) {
+                ids.push_back(strings_.at(row[1]));
+                if (row[0] < 0 || static_cast<std::size_t>(row[0]) != ids.size())
                     throw std::runtime_error("cache.ckpt: owner table is not in order");
             }
             owners_.push_back(std::make_shared<const TopologyOwners>(ids));
+            rows = {};
         }
         results_.resize(root.at("results").size());
     }
@@ -3745,7 +3815,7 @@ public:
         return ck;
     }
 
-    std::shared_ptr<const CompileResult> full(const json& e, std::vector<uint8_t> aicm) const {
+    std::shared_ptr<const CompileResult> full(const json& e, ::aicm::CowVec<uint8_t> aicm) const {
         auto r = std::make_shared<CompileResult>();
         for (const json& s : e.at("statuses")) r->statuses.push_back(ckpt_status_from(s));
         r->aicm = std::move(aicm);
@@ -3907,10 +3977,10 @@ FeatureInput compile_feature_input(const json& doc, const json& env, const Compi
     return out;
 }
 
-std::string compile_cache_encode(const CompileCache& cache, const json& doc, const json& env,
-                                 ::geom::DisplayQuality quality, const std::string& engine_key,
-                                 const std::string& doc_hash, std::size_t budget_bytes,
-                                 json& report) {
+util::BytePieces compile_cache_encode(const CompileCache& cache, const json& doc, const json& env,
+                                      ::geom::DisplayQuality quality, const std::string& engine_key,
+                                      const std::string& doc_hash, std::size_t budget_bytes,
+                                      json& report) {
     report = {{"written", false}, {"bytes", 0}, {"checkpoints_total", 0},
               {"checkpoints_written", 0}, {"checkpoints_dropped", 0}, {"full_result", false}};
     const CkptInputs in = ckpt_inputs(doc);
@@ -3976,18 +4046,16 @@ std::string compile_cache_encode(const CompileCache& cache, const json& doc, con
                      {"quality", ::geom::display_quality_name(quality)},
                      {"chain", std::vector<uint64_t>(cache.chain.begin(),
                                                      cache.chain.begin() + static_cast<std::ptrdiff_t>(m + 1))}};
-        std::string snaps;
-        ckpt_head(snaps, 0x80, keep.size());
         for (std::size_t i : keep) {
-            w.snap(i, *cache.snaps[i]).write(snaps);
-            if (snaps.size() > budget_bytes) break;
+            w.snap(i, *cache.snaps[i]);
+            if (w.snaps_size() > budget_bytes) break;
         }
-        std::string out;
-        if (snaps.size() <= budget_bytes) {
+        util::BytePieces out;
+        if (w.snaps_size() <= budget_bytes) {
             root["full"] = full ? w.full(*cache.last_result, cache.full_key) : json(nullptr);
-            out = w.finish(std::move(root), std::move(snaps), budget_bytes);
+            out = w.finish(std::move(root), keep.size(), budget_bytes);
         }
-        if (!out.empty() && out.size() <= budget_bytes) {
+        if (!out.empty()) {
             report["written"] = true;
             report["bytes"] = out.size();
             report["checkpoints_written"] = keep.size();
@@ -4016,7 +4084,8 @@ std::string compile_cache_encode(const CompileCache& cache, const json& doc, con
 std::shared_ptr<CompileCache> compile_cache_decode(const std::string& blob, const json& doc,
                                                    const json& env, ::geom::DisplayQuality quality,
                                                    const std::string& engine_key,
-                                                   const std::string* aicm, json& report,
+                                                   const ::aicm::CowVec<uint8_t>* aicm,
+                                                   json& report,
                                                    bool verified) {
     report = {{"restored", false}, {"checkpoints", 0}, {"matched_features", 0},
               {"full_result", false}};
@@ -4067,7 +4136,7 @@ std::shared_ptr<CompileCache> compile_cache_decode(const std::string& blob, cons
             : cc_chain(doc, in.features, env, in.active_configuration, quality, true, false);
         chain.resize(m + 1);
 
-        CkptReader rd(root, verified);
+        CkptReader rd(root, input, verified);
         auto cache = std::make_shared<CompileCache>();
         cache->snaps.resize(m + 1);
         std::size_t restored = 0;
@@ -4092,11 +4161,10 @@ std::shared_ptr<CompileCache> compile_cache_decode(const std::string& blob, cons
         else if (full.at("full_key").get<uint64_t>() != cc_full_key(doc, cache->chain.back()))
             why_not_full = "appearance_changed";
         else if (!aicm || aicm->size() != full.at("aicm_size").get<uint64_t>() ||
-                 ckpt_bytes_hash(reinterpret_cast<const unsigned char*>(aicm->data()),
-                                 aicm->size()) != full.at("aicm_hash").get<uint64_t>())
+                 ckpt_bytes_hash(aicm->data(), aicm->size()) != full.at("aicm_hash").get<uint64_t>())
             why_not_full = "mesh_mismatch";
         if (why_not_full.empty()) {
-            cache->last_result = rd.full(full, std::vector<uint8_t>(aicm->begin(), aicm->end()));
+            cache->last_result = rd.full(full, *aicm);
             cache->full_key = full.at("full_key").get<uint64_t>();
             // Body indexing is an optional acceleration; an unusable packet must
             // not discard otherwise valid geometry and feature checkpoints.

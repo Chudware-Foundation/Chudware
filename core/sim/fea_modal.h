@@ -58,6 +58,9 @@ struct FeaModalResult {
     Eigen::VectorXd held_load;
     // n*3, mm: how the part moves under the steady load it vibrates with.
     std::vector<double> load_displacement;
+    // The largest movement under the load over the largest of `load_displacement`, where that matters. The modes are then those of the part as it
+    // really stands and is stressed (large_movement.h). 1 elsewhere.
+    double stretched_share = 1.0;
     // With pressure in that load: about each frequency when the pressure keeps its direction, as that of a
     // solid may, instead of turning with the surface like a fluid's. 0 when the part would then buckle.
     std::vector<double> fixed_direction_hz;

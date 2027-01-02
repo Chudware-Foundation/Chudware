@@ -836,7 +836,10 @@ with that factor. Where it used the iterative solver, by improving four shapes a
 `−φᵀGφ / φᵀKφ` of the shapes they have seen, which is never above `−μ₁`. So the reported factor is never below `λ₁` of the mesh: stopping early can hide a
 lower factor, not invent one. At `λ₁ ≤ 1` no safety factor is given. Below 10, where EN 1993-1-1 asks for the bending that grows with the load, a warning
 says by how much it can grow. A force beside the axis of a column bends it `sec(π/2 √x)` times as much with `x = 1/λ₁`, which is at most
-`(1 + 0.273 x)/(1 − x)`. Studies with friction that is solved for do not look for it.
+`(1 + 0.273 x)/(1 − x)`.
+
+The search ends once its factor changes by less than 1e-4 in a step. Above 30 no verdict depends on the factor, so there a change of 1 % is enough, after 13 steps at the least. Such
+a factor can be some 3 % high. On a sheet of 150,000 elements whose first shape lies at 100 times the load this takes a static study from 45 s to 33 s.
 
 **With contact and bolts** the stress does not grow with the load: tight bolts press before there is any, and a gap that closes changes the way the load goes. A small
 movement sideways leaves the faces that press on each other in touch, so the stiffness at the solved load is `K` with the springs of those faces and of the bolts. Let
@@ -859,6 +862,40 @@ have buckled already, and `m` is reported. Checked by loading the same parts wit
 | The same, where only an edge touches so far | 0.3 kN | 23.5 | 1.158: more faces touch by then |
 
 On the four-bolt post with a million unknowns it takes 23 s of 220.
+
+**Parts that can slide.** The solve holds sliding faces with a spring of 1e-5 of the contact stiffness, so that nothing drifts off. That spring is stiffer than a slender post
+that sways, and it propped one up. The check therefore lets its forces go and puts a spring of a hundredth of the load over the size of the parts in its place, which changes the
+factor by 1 % at most. **With friction** that is solved for, points that stick hold on, and those that slide give way along their path. Across their path friction turns to where
+they go, a spring of its force over the slip. Without that term the friction forces twisted a standing post off its base at 0.995 times the load. The result also has the factor for
+parts that slide freely, `buckling_load_factor_without_friction`. Where it is much lower, the warning `held_by_friction` says so: friction stops a post only while it stands almost
+straight. A post of 10 x 10 x 200 mm between a base and a block that can only move down, both loose, under 30 kN:
+
+| Ends | Said | Reference |
+|---|---|---|
+| Held by friction, 0.001 to 0.3 | 4.75 to 4.76 | 4.81 in one piece, by `run_fea_buckling`; 5.48 between rigid ends |
+| Free to slide | 1.215; 1.214 on a finer mesh | 1.37 between rigid ends; 1.274 said with end blocks of 40 mm instead of 10 |
+
+A version between two releases said 2.46 for the last row. A post of 20 x 20 x 300 mm between such blocks gives 2.48 free to slide and 9.58 with friction on
+33,000 unknowns, and 2.48 and 9.57 on 711,000. There the check takes 18 s of 37, and 52 s of 147 with friction. The loose post of 300 mm from the table above gives 3.49 to 3.50 with friction from 0.02 to 0.3, and 3.49 without. Checked by
+`services/mcp/test_buckling_and_sheets_live.py::test_friction_decides_how_a_loose_post_buckles`.
+
+**A part that lies loose** on a face slides off as soon as that face tilts. With nothing but that small spring to hold it, the check finds this as a shape of its own, whose factor
+grows with the root of the spring. Ten times the spring then gives 3.2 times the factor, where buckling grows by less than 0.1. Such a slide is a motion that the study leaves out
+and names in the warning `free_motion`, so the check goes on with the parts not sliding, and the warning says that. A strip of 20 x 2 mm with a loose block on its end read 0.011
+for a load that it carries with a safety factor of 3.3. A block that lies loose on a post of 10 x 10 x 200 mm buckles with it at the load of a post of 210 mm, within 2 %. A post that
+slides between its end blocks keeps the 1.215 of the table. Checked by
+`services/mcp/test_buckling_and_sheets_live.py::test_a_loose_block_that_can_slide_off_is_not_taken_for_buckling`.
+
+**In a load cycle** each end counts. A load that pulls a post and then reverses pushes it as hard, and `K x = −λ G x` has the factor for that with the same matrix. The warning names the
+end that comes closest, and where it reaches 1 no life is given. A post of 10 x 10 x 300 mm under 7 kN, pulled first and then pushed, says 0.653 (Euler 0.653), and with a push of 0.4 times
+the pull 1.63. Until January 2, 2027 it got a life and no warning. Checked by
+`services/mcp/test_buckling_and_sheets_live.py::test_a_load_cycle_says_when_either_end_buckles_the_part`.
+
+**Before a gap closes** a part stands without the help of what it touches later. The same solve gives the movement of the parts as they stand then, and with it the load at which
+the first gap closes. Where they buckle at a lower load than that, this factor counts. A post of 8 x 8 x 200 mm with a cap of 10 mm, which comes to rest on a sleeve around the post
+after 0.1 mm, under 10 kN: it gives way at 0.383 times the load, by theory for a load 10 mm above the end of the post at 0.382 times, and the gap would close at 0.64 times. Until
+January 1, 2027 that study gave a safety factor of 8.3 and no warning. With a gap of 0.03 mm the sleeve helps in time. Not looked at: what happens between a first and a second
+gap, and gaps beside tight bolts.
 
 **With yielding metal** the factor is that of metal that does not yield, found with the matrix of the first, elastic step. Metal that yields is softer, so the part buckles sooner.
 Where the [collapse load](#yielding) is known, the warning gives Rankine's rule for both together, `1/λ = 1/λ_buckling + 1/λ_collapse`, and no safety
@@ -1569,11 +1606,74 @@ linear one to what each pressed face has to grip. The pull and the side force of
 grip they change little.
 
 A static result says `large_movement` when this changes the movement by more than 2 %, or when the part moves more than a tenth of its own size. It gives
-no safety factor when it moves more than its size. Not covered: contact without bolts, a gap between bolted parts that closes, yielding, friction that is solved for, and
-heat. A part that moves further than in the linear result has to be ten times below its buckling load, and one that moves less three times; nearer to it
+no safety factor when it moves more than its size. A study with yielding gives the same figures while
+nothing yields, and the warning alone once something does. Gaps that the bolts close while they are tightened change little: with
+0.03 and 0.1 mm below the lid and a friction of 0.1 each foot has to hold 772 and 777 N, where the lid that lies flat has 798 N. Without this check the lid with 0.03 mm read
+18 N and a slip safety factor of 34. Without `friction` the grip of points that close late counts from before they touched, so there a gap makes the force too
+high: 929 and 1455 N with 0.1 mm. Not covered: a gap between bolted parts that only the load closes, where it takes up more than 5 % of the movement. A part that moves further than in the linear result has to be ten times below its buckling load, and one that moves less three times; nearer to it
 `near_buckling` speaks alone. The pressure is taken to keep its direction.
 
-To run it again: `test_fea_buckling`; `test_end_to_end_theory_live.py -k "really_moves or thin_lid"`.
+**With heat** the load finds a part that is pressed or pulled already. The heat alone moves it by `T` and leaves the stress `σ₀ = C(ε(T) − αΔT)`, which takes one more solve. The steps
+above then work on the movement by the load alone, and `σ₀` adds a term to the balance: `a (1 + c₁) + c₂ a² + c₃ a³ = 1` with `c₁ = 2∫σ₀:η / u·K u`. The strip of the
+table between its walls at 0.1 MPa, against the exact strip with the push of the heat in it. The linear sag is 1.42 mm in every row:
+
+| Warmer by | Sag: exact | Said | Pull on a wall: linear | Exact | Said |
+|---|---|---|---|---|---|
+| −50 °C | 0.417 mm | 0.423 | 3437 N | 3617 | 3629 |
+| −20 °C | 0.640 mm | 0.649 | 1375 N | 1813 | 1826 |
+| 0 | 0.897 mm | 0.904 | 0 | 863 | 877 |
+| 5 °C | 0.975 mm | 0.980 | −344 N | 676 | 688 |
+
+So the walls are pulled where the linear result has them pushed. A part that the heat alone bends until it stretches gets no figures. Nearer to buckling than three times
+the load `near_buckling` speaks alone, as without heat: the strip 8 °C warmer is at 2.6. Checked by
+`services/mcp/test_buckling_and_sheets_live.py::test_heat_changes_how_far_a_thin_part_moves`.
+
+**With contact and no bolts** a sheet can still be held by its supports while another part presses on it. Parts that only touch slide on each other as the sheet stretches, so the check
+lets them, and says nothing where that alone changes the movement by more than 5 %. The strip of the table, pressed in its middle by a loose block 10 mm long, against the exact
+strip with half the load at each edge of the block:
+
+| Load | Sag: linear | Exact | Said | Pull on a wall: linear | Exact | Said |
+|---|---|---|---|---|---|---|
+| 100 N | 1.372 mm | 0.885 | 0.879 | 0 | 824 N | 823 |
+| 200 N | 2.745 mm | 1.280 | 1.267 | 0 | 1710 N | 1710 |
+| 400 N | 5.489 mm | 1.757 | 1.730 | 1 N | 3185 N | 3187 |
+
+A small gap that closes does not matter: with 0.05 mm below the block the 400 N give 1.730 mm and 3190 N. Where the strip comes to rest on a stop, the stop takes a part of the load
+that depends on the way there, and the 5 % rule leaves the figures out.
+
+A cover that lies on its supports without bolts can pull on them with no more than the friction there. That pull is not given. Checked by
+`services/mcp/test_buckling_and_sheets_live.py::test_a_strip_that_a_block_presses_on_stretches_too`.
+
+**Frequencies under such a load.** A sheet that stretches is stiffer, and a frequency study with a steady load did not know that. It now finds `w = a u + a² v` in the same way and takes
+the modes about the part as it really stands: `K = ∫ B(w)ᵀ C B(w) + ∇Nᵀ S ∇N`, with `B(w)` the strain of a small movement on top of `w` and `S = C(ε(w) + η(w) − αΔT)`. The strip between its
+walls, against small vibrations about the exact sagged strip. First frequency:
+
+| Pressure | Warmer by | Exact | Said | Before |
+|---|---|---|---|---|
+| none | 0 | 545.6 Hz | 546.4 | 546.4 |
+| 0.02 MPa | 0 | 586.8 Hz | 587.6 | 546.4 |
+| 0.05 MPa | 0 | 711.1 Hz | 713.4 | 546.4 |
+| 0.1 MPa | 0 | 893.6 Hz | 898.1 | 546.5 |
+| 0.3 MPa | 0 | 1325.8 Hz | 1321.7 | 546.7 |
+| 0.1 MPa | −20 °C | 904.6 Hz | 909.0 | |
+| 0.05 MPa | 15 °C, 1.4 times from buckling | 745.7 Hz | 743.7 | 296.6 |
+| 0.02 MPa | 15 °C | 535.7 Hz | 525.9 | 296.6 |
+
+The second and third are within 2 % too. Not for a part that turns. The stress that a vibration study adds from the steady load, and what its supports carry of it, stay those of the
+linear solve. Checked by `services/mcp/test_buckling_and_sheets_live.py::test_a_sheet_that_a_load_stretches_vibrates_faster`.
+
+**With friction that is solved for** the feet slide outwards a little in the linear solve, and the pull of the lid goes against that, so they grip again. The pull is therefore solved with
+everything gripping that touches, and each clamped face has to hold all of it. The lid of the table at 0.1 MPa on one M5 bolt at each end pulls with 799 N (CalculiX):
+
+| Friction | Needed: before | Now | Safety against sliding: before | Now |
+|---|---|---|---|---|
+| Not solved for, 0.15 assumed | 791 N | 791 N | 1.20 | 1.20 |
+| 0.2 | 16 N | 784 N | 78 | 1.61 |
+| 0.1 | 21 N | 797 N | 29 | 0.79: it slides |
+
+Checked by `services/mcp/test_buckling_and_sheets_live.py::test_the_bolts_of_a_thin_lid_have_to_hold_its_pull`. The stress and the sliding shown are still those of the linear solve.
+
+To run it again: `test_fea_buckling`; `test_buckling_and_sheets_live.py`.
 
 **Nearly incompressible material.** Displacement error with the same number of nodes:
 
@@ -1778,6 +1878,23 @@ own. A line carries no load, so nothing passes between them until you declare a 
 element fits in the last of it. The mesh stops there at a fiftieth of the element size, and its note says
 where. A part whose faces close in on each other over a large area still uses the grid, with the warning.
 
+**One element through a thin wall.** A linear element cannot bend there, a quadratic one can. Cantilevers 120 mm long and 30 mm wide, loaded at the end, against beam
+theory, and a strip with a hole of 8 mm pulled lengthwise:
+
+| Part | Elements | Movement, share of theory | Highest stress, share of theory |
+|---|---|---|---|
+| Plate of 2 mm | 2 mm | 1.000 | 1.00 |
+| Plate of 2 mm | 15 mm | 0.996 | 1.02 |
+| Plate of 1 mm | 8 mm | 0.998 | 1.02 |
+| 1 mm with a hole | 0.7 to 8 mm | the same within 0.2 % | the same within 0.8 % |
+
+Until January 2, 2027 the results of such plates said that a single element across a wall cannot bend, and below half an element across that they do not establish safety in
+bending. Flat plates no longer get either, with bores or without. Parts with curved thin walls or sharp inner corners that no special mesh fits keep the second one. They bend almost as they
+should: half a shell of radius 30 and 1 mm moves 6 % too little with elements of 8 mm, a bent bracket of 1 mm moves 2 % too little. But the stress at their sharp inner corners
+comes out at about half of that with elements of 0.9 mm, and the note on the mesh now says that.
+
+**Checked by.** `services/mcp/test_end_to_end_theory_live.py::test_one_element_through_a_thin_plate_bends_as_it_should`.
+
 **Small holes in a plate** keep a round wall. Until December 2026 the clean-up of thin elements could pull
 nodes of the wall into the plate, by 0.24 mm for a 2 mm hole and 0.12 mm for a 1 mm hole. The `mesh_shape`
 warning looks for such dents. A 100 × 50 × 5 mm steel plate with one hole, pulled with 10 MPa, at the
@@ -1890,6 +2007,8 @@ The rest is the metal just outside the bolt, and its stress still rises with a f
 the clamp. With the clamp 2.5 mm from the nut the same joint read 180, 137 and 173 MPa with elements of 2.4, 1.6 and 1.3 mm, and with 1 mm between them 275 and 175.
 No stated error covers that. So where the reading starts in the cone of metal that the bolt presses together, the result gives none and
 says with `clamp_beside_bolt` to hold the part farther away. With 8 mm between clamp and nut, a little less than the plates are thick, it gives one again.
+A vibration study takes the squeeze of the bolt off before it reads the clamp. Shaken with 5 g, the joint with 1 mm between clamp and nut reads 259, 247 and 258 MPa with elements of 4,
+3 and 2.3 mm, inside the error it states, so it needs no such warning.
 
 To run it again: `test_fatigue`, "an arm bent over a sharp edge is judged by the stress beside it", and
 `services/mcp/test_fea_contact_live.py::test_the_edge_that_a_bolted_plate_bends_over_is_set_aside` and `::test_a_clamp_right_beside_a_bolt_gives_no_mesh_error`.
