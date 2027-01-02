@@ -1570,20 +1570,29 @@ on its supports. So a static study measures what its own movement `u` does, afte
 3. The energy is then a polynomial in `a`, and the load is in balance where `a + c₂ a² + c₃ a³ = 1`, with `c₂ = 3/2 · u·G u / u·K u` from the stress of the load and
    `c₃ = 4 (½∫η:C η − ½ v·K v) / u·K u` from the stretch that is left.
 
-Step 2 can only lower the energy of the stretch, so where that is next to nothing without `v`, as in any stiff part, there is no second solve. Against exact solutions:
+Step 2 can only lower the energy of the stretch, so where that is next to nothing without `v`, as in any stiff part, there is no second solve. This estimate read the sag of
+a sheet up to 4 % too high and its stress up to 22 % too low. So where it changes the movement by more than 2 %, the whole balance is solved from there on, with every
+shape the mesh can take: `K (u − u₀) + g(u) = 0`, with `u₀` the linear result and `g` what the full strain adds to the forces of the elements. It uses the matrix of
+the study as it is (L-BFGS, 5 to 20 steps) and has settled when the forces left over are below 0.2 % of the load. The stress is that of the full strain,
+`C (ε(u) + η(u))`, averaged at the nodes and read at a clamp like the linear one. Against exact solutions, with the highest von Mises stress:
 
-| Part, steel | Linear | Exact | Said | Pull on a support: exact, said |
-|---|---|---|---|---|
-| Strip between walls, 100 mm long, 1 mm thick, 0.02 MPa | 0.284 mm | 0.270 | 0.270 | 78.1, 78.2 N |
-| The same, 0.1 MPa | 1.42 mm | 0.897 | 0.904 | 863, 877 N |
-| The same, 0.5 MPa | 7.09 mm | 1.927 | 1.946 | 4042, 4069 N |
-| Round plate held around its edge, radius 50, 1 mm thick, 0.1 MPa | 0.533 mm | 0.475 | 0.481 | |
-| The same, 0.3 MPa | 1.60 mm | 1.014 | 1.051 | |
-| Cantilever 100 × 4 × 1 mm, 5 N | 24.9 mm | 23.6 | 23.8 | |
-| The same, 10 N | 49.8 mm | 41.1 | 43.5 | |
+| Part, steel | Sag: linear | Exact | Said | Pull on a support: exact, said | Stress: linear | Exact | Said |
+|---|---|---|---|---|---|---|---|
+| Strip between walls, 100 mm long, 1 mm thick, 0.02 MPa | 0.284 mm | 0.270 | 0.269 | 78.1, 77.8 N | 89.5 MPa | 89.3 | 89.9 |
+| The same, 0.05 MPa | 0.709 mm | 0.573 | 0.572 | 352, 351 N | 224 MPa | 208.8 | 210.3 |
+| The same, 0.1 MPa | 1.42 mm | 0.897 | 0.896 | 863, 862 N | 447 MPa | 370.0 | 372.8 |
+| The same, 0.5 MPa | 7.09 mm | 1.927 | 1.926 | 4042, 4039 N | 2236 MPa | 1207 | 1219 |
+| Round plate held around its edge, radius 50, 1 mm thick, 0.1 MPa | 0.533 mm | 0.475 | 0.474 | | 168 MPa | 164.4 | 165.3 |
+| The same, 0.3 MPa | 1.60 mm | 1.014 | 1.014 | | 503 MPa | 432.1 | 433.2 |
+| Cantilever 100 × 4 × 1 mm, 5 N | 24.9 mm | 23.6 | 23.8 | | | | |
+| The same, 10 N | 49.8 mm | 41.1 | 43.5 | | | | |
 
-The linear result of the strip has no pull at all. Screws that hold a thin cover are sized by it. The stress is not given: computed from the same movement it read up to
-22 % too low where the sheet stretches much. The linear stress is mostly too high there, but 2 % too low on a strip that has just begun to stretch.
+The linear result of the strip has no pull at all. Screws that hold a thin cover are sized by it. An arm that bends far without a support to pull on turns too much for
+these steps. It keeps the estimate, without a stress.
+
+The real stress can also be the higher one. A bar of 200 × 10 × 6 mm, clamped at one end and pushed sideways at the other, pressed lengthwise with 9 % of its buckling load: the
+bending at the clamp grows by `tan x / x` with `x² = P L² / EI`, so the stress by 7.7 %, and the study says 7.8 %. So the safety factor is that of the higher stress.
+Checked by `services/mcp/test_buckling_and_sheets_live.py::test_a_thin_part_says_how_far_it_really_moves` and `::test_a_bar_that_is_pressed_while_it_bends_has_more_stress`.
 
 **Thin lids on blocks or bolts.** The feet of a lid lie below its middle. In the linear result they turn outwards, push the blocks apart and press the lid lengthwise,
 so it even seems near buckling. The real lid pulls. CalculiX 2.23 with large movement (CPE8, 4 elements through the lid) against a static study of the
@@ -1591,24 +1600,27 @@ same lid, 100 mm between its feet, 20 mm wide and 1 mm thick, on two blocks in o
 
 | Pressure | Sag: linear | CalculiX | Said | Pull on a block: linear | CalculiX | Said | Buckling factor |
 |---|---|---|---|---|---|---|---|
-| 0.02 MPa | 0.297 mm | 0.287 | 0.286 | −12 N | 62.8 | 62.5 | over 100 |
-| 0.05 MPa | 0.743 mm | 0.615 | 0.616 | −31 N | 316 | 316 | 44.6 |
-| 0.1 MPa | 1.485 mm | 0.966 | 0.968 | −62 N | 799 | 798 | 22.3 |
-| 0.3 MPa | 4.456 mm | 1.677 | 1.677 | −187 N | 2457 | 2401 | 7.4 |
-| 0.5 MPa | 7.427 mm | 2.083 | 2.079 | −312 N | 3819 | 3670 | 4.5 |
+| 0.02 MPa | 0.297 mm | 0.287 | 0.286 | −12 N | 62.8 | 62.3 | over 100 |
+| 0.05 MPa | 0.743 mm | 0.615 | 0.613 | −31 N | 316 | 315 | 44.6 |
+| 0.1 MPa | 1.485 mm | 0.966 | 0.964 | −62 N | 799 | 798 | 22.3 |
+| 0.3 MPa | 4.456 mm | 1.677 | 1.675 | −187 N | 2457 | 2459 | 7.4 |
+| 0.5 MPa | 7.427 mm | 2.083 | 2.082 | −312 N | 3819 | 3828 | 4.5 |
 
 The floor of a can, radius 50 mm and 0.5 mm thick, with a wall as thin and 60 mm high, aluminium, against CalculiX 2.23 (CAX8): at 0.01 MPa 0.866 mm for 0.834, where
 the linear result has 1.37, and at 0.05 MPa, where that one has 6.86 mm or 14 times the thickness, 1.95 for 1.84.
 
 With a bolt through each foot the faces under it have to hold that pull by friction. At 0.1 MPa the linear result asks for 127 N and a slip safety factor of 7.5. With
-the pull it is 792 N and 1.2. So a bolted study makes the same check, with the stiffness of the joint as it touches under the load, and adds the movement beside the
-linear one to what each pressed face has to grip. The pull and the side force of each bolt itself stay those of the linear result: while the faces
-grip they change little.
+the pull it is 763 N and 1.2. So a bolted study makes the same check, with the joint as it touches under the load, and adds the movement beside the
+linear one to what each pressed face has to grip. The shanks of the bolts carry 11 to 15 N of it because the faces give a little, and the faces have to hold that as
+well. The pull and the side force of each bolt itself stay those of the linear result: while the faces grip they change little.
+A bolt presses only a ring around its hole, and there the lid gives more than in one piece with the block. CalculiX 2.23 in 3D (C3D20R, a quarter of the lid, joined to
+the block in a ring of 5.5 mm radius and where it bends over the block's edge) has a sag of 1.020 mm and a pull of 785 N, and 826 N where the lid slides on that edge. The study
+has 1.019 mm and 795 N on a support, and with a friction of 0.1 1.021 mm and 774 N.
 
 A static result says `large_movement` when this changes the movement by more than 2 %, or when the part moves more than a tenth of its own size. It gives
 no safety factor when it moves more than its size. A study with yielding gives the same figures while
 nothing yields, and the warning alone once something does. Gaps that the bolts close while they are tightened change little: with
-0.03 and 0.1 mm below the lid and a friction of 0.1 each foot has to hold 772 and 777 N, where the lid that lies flat has 798 N. Without this check the lid with 0.03 mm read
+0.1 mm below the lid and a friction of 0.1 each foot has to hold 769 N, where the lid that lies flat has 774 N. Without this check the lid with 0.03 mm read
 18 N and a slip safety factor of 34. Without `friction` the grip of points that close late counts from before they touched, so there a gap makes the force too
 high: 929 and 1455 N with 0.1 mm. Gaps that only the load closes are solved for as described under **On a stop**. A part that moves further than in the linear result has to be ten times below its buckling load, and one that moves less three times; nearer to it
 `near_buckling` speaks alone. The pressure is taken to keep its direction.
@@ -1634,28 +1646,30 @@ strip with half the load at each edge of the block:
 
 | Load | Sag: linear | Exact | Said | Pull on a wall: linear | Exact | Said |
 |---|---|---|---|---|---|---|
-| 100 N | 1.372 mm | 0.885 | 0.879 | 0 | 824 N | 823 |
-| 200 N | 2.745 mm | 1.280 | 1.267 | 0 | 1710 N | 1710 |
-| 400 N | 5.489 mm | 1.757 | 1.730 | 1 N | 3185 N | 3187 |
+| 100 N | 1.372 mm | 0.885 | 0.882 | 0 | 824 N | 821 |
+| 200 N | 2.745 mm | 1.280 | 1.276 | 0 | 1710 N | 1704 |
+| 400 N | 5.489 mm | 1.757 | 1.752 | 1 N | 3185 N | 3178 |
 
-A small gap that closes does not matter: with 0.05 mm below the block the 400 N give 1.730 mm and 3190 N.
+A small gap that closes does not matter: with 0.05 mm below the block the 400 N give 1.758 mm and 3179 N.
 
 **On a stop.** Where the load brings a sheet to rest on another part, no single shape describes the way there. Then the whole balance is solved: with `u` the movement,
 `K (u − u₀) + c(u) − c(u₀) + g(u) = 0`, where `u₀` is the linear result, `c` the forces where parts touch, which can open and close, and `g` what the full strain
-`ε + ½ ∇uᵀ∇u` adds to the forces of the elements. It starts from `u₀` and uses the matrix of the study as it is (L-BFGS, 10 to 20 steps). Where other
-points touch in the end the matrix is made anew. It has settled when the forces left over are below 0.2 % of the load. The strip with a stop of 10 mm 0.6 mm
+`ε + ½ ∇uᵀ∇u` adds to the forces of the elements. It starts from `u₀`, and where other
+points touch in the end the matrix is made anew. The strip with a stop of 10 mm 0.6 mm
 below its middle, against the exact strip (clamped beam with the tension of its own stretch, finite differences, the stop as a limit):
 
-| Pressure | Sag: linear | Exact | Said | Pull on a wall: exact | Said |
-|---|---|---|---|---|---|
-| 0.05 MPa | 0.600 mm | 0.573 | 0.570 | 352 N | 349 |
-| 0.1 MPa | 0.600 mm | 0.600 | 0.600 | 413 N | 408 |
-| 0.3 MPa | 0.625 mm | 0.616 | 0.615 | 571 N | 570 |
-| 1 MPa | 1.077 mm | 0.909 | 0.907 | 1883 N | 1873 |
+| Pressure | Sag: linear | Exact | Said | Pull on a wall: exact | Said | Stress: linear | Exact | Said |
+|---|---|---|---|---|---|---|---|---|
+| 0.05 MPa | 0.600 mm | 0.573 | 0.570 | 352 N | 349 | 204 MPa | 208.8 | 212.9 |
+| 0.1 MPa | 0.600 mm | 0.600 | 0.600 | 413 N | 408 | 264 MPa | 276.0 | 282.3 |
+| 0.3 MPa | 0.625 mm | 0.616 | 0.615 | 571 N | 570 | | 473.3 | |
+| 1 MPa | 1.077 mm | 0.909 | 0.907 | 1883 N | 1873 | 1254 MPa | 1122.9 | 1194 |
+
+The stress is that on elements of 3 mm. On elements of 1.5 mm it is 274.9 MPa at 0.1 MPa and 1159 MPa at 1 MPa. At the lower loads the linear stress is the lower one.
 
 The linear strip has no such pull, and at 0.05 MPa it touches a stop that the real one does not reach. As the sag can stay the same while the pull is twice the load, the
 warning also comes when the supports carry more than a tenth of the load besides. A lid on one M5 bolt at each end with that stop, 0.1 MPa and a friction of 0.1: CalculiX with
-large movement has a pull of 313.6 N on a block, the study 314.6 N, and each foot has to hold 317 N. The linear result has 12 N, a slip safety factor of 52. Only
+large movement has a pull of 313.6 N on a block, the study 314.6 N, and each foot has to hold about that. The linear result has 12 N, a slip safety factor of 52. Only
 faces that the bolts clamp count as gripping; the lid slides on the stop. Without `friction` it sticks there too, and the feet read 375 and 217 N. Checked by
 `services/mcp/test_buckling_and_sheets_live.py::test_a_strip_that_comes_to_rest_on_a_stop_pulls` and `::test_a_bolted_lid_that_comes_to_rest_on_a_stop_pulls_at_its_bolts`.
 Not with heat.

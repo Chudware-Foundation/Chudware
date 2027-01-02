@@ -195,12 +195,13 @@ std::optional<LargeMovement> large_movement(const std::vector<double>& points, c
     return out;
 }
 
-std::optional<LargeMovement> large_movement_on_stops(const std::vector<double>& points, const std::vector<int>& tets, const std::vector<int>& reduced, int n_free,
-                                                     const std::function<Eigen::Matrix<double, 6, 6>(int)>& stiffness_of_element, const Eigen::VectorXd& linear,
-                                                     const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& rest,
-                                                     const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& solve,
-                                                     const std::function<bool(const Eigen::VectorXd&)>& renew, double load_n, int threads) {
-    const int elements = static_cast<int>(tets.size() / 10);
+std::optional<LargeMovement> solved_large_movement(const std::vector<double>& points, const std::vector<int>& tets, const std::vector<int>& reduced, int n_free,
+                                                   const std::function<Eigen::Matrix<double, 6, 6>(int)>& stiffness_of_element, const Eigen::VectorXd& linear,
+                                                   const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& rest, bool elements,
+                                                   const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& solve,
+                                                   const std::function<bool(const Eigen::VectorXd&)>& renew, double load_n, int threads,
+                                                   const Eigen::VectorXd& start) {
+    const int count_all = static_cast<int>(tets.size() / 10);
     using Forces = Eigen::Matrix<double, 30, 1>;
     const auto row_of = [&](int e, int i) { return reduced[3 * static_cast<std::size_t>(tets[10 * static_cast<std::size_t>(e) + i / 3]) + i % 3]; };
     // What an element pushes back at a movement u, over what the linear theory says for u - less. NaN for a broken one.
@@ -230,15 +231,15 @@ std::optional<LargeMovement> large_movement_on_stops(const std::vector<double>& 
         }
         return out;
     };
-    std::vector<Forces> block(static_cast<std::size_t>(std::min(elements, 8192)));
+    std::vector<Forces> block(static_cast<std::size_t>(std::min(count_all, 8192)));
     const auto left_at = [&](const Eigen::VectorXd& u) {
         Eigen::VectorXd out = rest(u);
-        for (int first = 0; first < elements; first += static_cast<int>(block.size())) {
-            const int count = std::min(static_cast<int>(block.size()), elements - first);
+        for (int first = 0; first < count_all; first += static_cast<int>(block.size())) {
+            const int count = std::min(static_cast<int>(block.size()), count_all - first);
 #ifdef CHUDWARE_HAVE_OPENMP
 #pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1)
 #endif
-            for (int i = 0; i < count; ++i) block[static_cast<std::size_t>(i)] = push_of(first + i, u, nullptr);
+            for (int i = 0; i < count; ++i) block[static_cast<std::size_t>(i)] = push_of(first + i, u, elements ? &linear : nullptr);
             for (int i = 0; i < count; ++i)
                 for (int k = 0; k < 30; ++k)
                     if (const int row = row_of(first + i, k); row >= 0) out(row) += block[static_cast<std::size_t>(i)](k);
@@ -246,15 +247,15 @@ std::optional<LargeMovement> large_movement_on_stops(const std::vector<double>& 
         return out;
     };
     // Steps of the linear model, corrected by what the last ones showed (L-BFGS).
-    constexpr int kMostSteps = 150, kKept = 8, kMostRenewed = 20;
+    constexpr int kMostSteps = 150, kMostAlone = 50, kKept = 8, kMostRenewed = 20;
     constexpr double kSettled = 1e-3;   // of the largest movement
     constexpr double kBalanced = 2e-3;  // of the load
     std::vector<std::pair<Eigen::VectorXd, Eigen::VectorXd>> seen;  // a step and how it changed what is left
-    Eigen::VectorXd u = linear, left = left_at(u);
+    Eigen::VectorXd u = start, left = left_at(u);
     const double size = linear.lpNorm<Eigen::Infinity>();
     bool settled = false;
     int calm = 0, renewed = 0;
-    for (int round = 0; round < kMostSteps && left.allFinite(); ++round) {
+    for (int round = 0; round < (renew ? kMostSteps : kMostAlone) && left.allFinite(); ++round) {
         Eigen::VectorXd q = left;
         std::vector<double> share(seen.size());
         for (std::size_t i = seen.size(); i-- > 0;) {
@@ -296,6 +297,7 @@ std::optional<LargeMovement> large_movement_on_stops(const std::vector<double>& 
         if (calm < 2) continue;
         settled = left.norm() < kBalanced * load_n;
         if (settled) break;
+        if (!renew) continue;
         // A part that lifted off still holds on in the steps of `solve`, which makes them too short.
         if (++renewed > kMostRenewed) break;
         if (renew(u)) seen.clear(), calm = 0;
@@ -311,9 +313,9 @@ std::optional<LargeMovement> large_movement_on_stops(const std::vector<double>& 
             if (const int row = reduced[n + k]; row >= 0) was(static_cast<int>(k)) = linear(row), is(static_cast<int>(k)) = u(row), out.more_mm[n + k] = u(row) - linear(row);
         before = std::max(before, was.norm()), after = std::max(after, is.norm());
     }
-    out.share = after / before;
+    out.share = after / before, out.solved = true;
     out.held_force_n.assign(reduced.size(), 0.0);
-    for (int e = 0; e < elements; ++e) {
+    for (int e = 0; e < count_all; ++e) {
         bool held = false;
         for (int i = 0; i < 30; ++i) held = held || row_of(e, i) < 0;
         if (!held) continue;

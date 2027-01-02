@@ -3295,7 +3295,7 @@ json validate_mechanical_load_list(const json& loads, const std::string& ctx) {
     return nullptr;
 }
 
-constexpr const char* kSafetyFactorKeys[] = {"min_fos", "min_fos_masked", "min_fos_raw",
+constexpr const char* kSafetyFactorKeys[] = {"min_fos", "min_fos_masked", "min_fos_raw", "min_fos_large_movement",
                                              "min_fos_tresca", "min_fos_rankine"};
 
 // The stress says nothing about strength, for the given reason.
@@ -6746,6 +6746,10 @@ static nlohmann::json fea_run_static_impl(
     for (auto* stress : {&r.stress_rate, &r.stress_rate_start, &r.bolt_squeeze})
         for (std::vector<double>& values : *stress) ground.take_off(values, 1);
     ground.take_off(r.summary_node, 1);
+    if (r.large_stress) {
+        ground.take_off(r.large_stress->von_mises, 1), ground.take_off(r.large_stress->factor_of_safety, 1);
+        for (std::vector<double>& values : r.large_stress->stress) ground.take_off(values, 1);
+    }
     if (r.ok) r.n_nodes = static_cast<int>(points.size() / 3), r.n_dof = 3 * r.n_nodes;
     if (tightened) {
         if (!r.ok || !contact_report.converged)
@@ -7336,15 +7340,17 @@ static nlohmann::json fea_run_static_impl(
     std::vector<double> held_force(points.size(), 0.0);
     for (std::size_t i = 0; i < r.held_dofs.size(); ++i)
         if (const auto dof = static_cast<std::size_t>(r.held_dofs[i]); dof < held_force.size()) held_force[dof] += r.held_force[i];
-    if (nodes_per_elem == 10 && !plastic_enabled && r.summary_excluded_nodes > 0)
-        at_fixture = fixed_face_stress(
-            points, tets, clamped,
-            {&r.stress_xx, &r.stress_yy, &r.stress_zz, &r.stress_xy, &r.stress_yz, &r.stress_xz}, [&](int node) {
+    const auto read_at_fixture = [&](const std::array<const std::vector<double>*, 6>& stress, const std::vector<double>& held) {
+        return fixed_face_stress(
+            points, tets, clamped, stress, [&](int node) {
                 return per_body_material ? element_materials.materials[node_material_id(node)].yield_mpa : yield_mpa;
-            }, held_force,
+            }, held,
             has_heat_load(study) ? std::function<double(int)>() : [&](int node) {
                 return per_body_material ? element_materials.materials[node_material_id(node)].nu : nu;
             });
+    };
+    if (nodes_per_elem == 10 && !plastic_enabled && r.summary_excluded_nodes > 0)
+        at_fixture = read_at_fixture({&r.stress_xx, &r.stress_yy, &r.stress_zz, &r.stress_xy, &r.stress_yz, &r.stress_xz}, held_force);
     // The highest stress of the whole part lies in those rows, but not on the face: then it is no error of the clamp
     // but a hole, a notch or a dip of the part, and it counts.
     int beside_clamp = stressed_beside_clamp(tets, r.von_mises, clamped, r.summary_node, at_fixture);
@@ -7365,23 +7371,49 @@ static nlohmann::json fea_run_static_impl(
     }
     const bool highest_at_clamp = r.max_von_mises_raw_node >= 0 && !r.summary_node.empty() &&
                                   !r.summary_node[static_cast<std::size_t>(r.max_von_mises_raw_node)];
-    // Yielding levels the stress out, and no curve leads above the yield strength.
-    const double curve = plastic_enabled ? 1.0 : at_fixture.curve, straight = at_fixture.von_mises_mpa;
-    at_fixture.von_mises_mpa = believed_at_face(straight, r.max_von_mises_raw_mpa, highest_at_clamp, at_fixture.too_coarse, curve);
-    if (r.min_fos_raw > 0.0)
-        at_fixture.min_fos = 1.0 / believed_at_face(1.0 / at_fixture.min_fos, 1.0 / r.min_fos_raw, highest_at_clamp, at_fixture.too_coarse,
-                                                    at_fixture.min_fos < 15.0 ? curve : 1.0);
-    at_fixture.curve = straight > 0.0 ? std::max(1.0, at_fixture.von_mises_mpa / straight) : 1.0;  // as far as it counts
-    if (at_fixture.forces_mpa > at_fixture.von_mises_mpa) {
-        at_fixture.von_mises_mpa = at_fixture.forces_mpa;
-        at_fixture.node = at_fixture.forces_node;
-        at_fixture.curve = 1.0;
-        at_fixture.from.clear();
-    }
-    at_fixture.min_fos = std::min(at_fixture.min_fos, at_fixture.forces_min_fos);
+    const auto settle_at_fixture = [&](FixedFaceStress& face, double highest, double lowest_fos, bool at_clamp) {
+        // Yielding levels the stress out, and no curve leads above the yield strength.
+        const double curve = plastic_enabled ? 1.0 : face.curve, straight = face.von_mises_mpa;
+        face.von_mises_mpa = believed_at_face(straight, highest, at_clamp, face.too_coarse, curve);
+        if (lowest_fos > 0.0)
+            face.min_fos = 1.0 / believed_at_face(1.0 / face.min_fos, 1.0 / lowest_fos, at_clamp, face.too_coarse, face.min_fos < 15.0 ? curve : 1.0);
+        face.curve = straight > 0.0 ? std::max(1.0, face.von_mises_mpa / straight) : 1.0;  // as far as it counts
+        if (face.forces_mpa > face.von_mises_mpa) {
+            face.von_mises_mpa = face.forces_mpa;
+            face.node = face.forces_node;
+            face.curve = 1.0;
+            face.from.clear();
+        }
+        face.min_fos = std::min(face.min_fos, face.forces_min_fos);
+    };
+    settle_at_fixture(at_fixture, r.max_von_mises_raw_mpa, r.min_fos_raw, highest_at_clamp);
     const bool peak_at_fixture = at_fixture.von_mises_mpa > masked_peak;
     r.max_von_mises_mpa = std::max(masked_peak, at_fixture.von_mises_mpa);
     r.min_fos = std::min(masked_fos, at_fixture.min_fos);
+    // The same of the part that moves far, as it then really is.
+    double large_peak = 0.0, large_fos = 15.0;
+    if (r.large_stress) {
+        const auto& real = *r.large_stress;
+        double highest = 0.0, lowest = 15.0;
+        std::size_t highest_node = 0;
+        for (std::size_t i = 0; i < real.von_mises.size(); ++i) {
+            if (unjudged(i)) continue;
+            if (real.von_mises[i] > highest) highest = real.von_mises[i], highest_node = i;
+            lowest = std::min(lowest, real.factor_of_safety[i]);
+            if (r.summary_node[i]) large_peak = std::max(large_peak, real.von_mises[i]), large_fos = std::min(large_fos, real.factor_of_safety[i]);
+        }
+        if (nodes_per_elem == 10 && r.summary_excluded_nodes > 0) {
+            std::vector<double> held = held_force;
+            for (std::size_t d = 0; d < held.size(); ++d) held[d] += r.large->held_force_n[d];
+            const auto& s = real.stress;
+            FixedFaceStress face = read_at_fixture({&s[0], &s[1], &s[2], &s[3], &s[4], &s[5]}, held);
+            const int beside = stressed_beside_clamp(tets, real.von_mises, clamped, r.summary_node, face);
+            if (beside >= 0 && static_cast<std::size_t>(beside) == highest_node && counts_beside_clamp(highest, face.astray ? highest : face.von_mises_mpa, large_peak))
+                large_peak = highest, large_fos = std::min(large_fos, real.factor_of_safety[highest_node]);
+            settle_at_fixture(face, highest, lowest, !r.summary_node[highest_node]);
+            large_peak = std::max(large_peak, face.von_mises_mpa), large_fos = std::min(large_fos, face.min_fos);
+        }
+    }
     const std::array<double, 3> fixture_at =
         at_fixture.node < 0 ? std::array<double, 3>{}
                             : std::array<double, 3>{points[3 * static_cast<std::size_t>(at_fixture.node)],
@@ -8303,19 +8335,32 @@ static nlohmann::json fea_run_static_impl(
         const double share = r.large->share;
         out["summary"]["max_disp_large_movement_mm"] = round_nd(share * r.max_disp_mm, 6);
         if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
-        char text[720];
+        char text[960], stress[320] = "";
+        if (r.large_stress) {
+            json& summary = out["summary"];
+            summary["max_von_mises_large_movement_mpa"] = round_nd(large_peak, 4);
+            bool lowers = false;
+            if (const json shown = summary.value("min_fos", json()); shown.is_number()) {
+                summary["min_fos_large_movement"] = round_nd(large_fos, 4);
+                lowers = large_fos < shown.get<double>();
+                if (lowers) summary["min_fos"] = summary["min_fos_large_movement"];
+            }
+            std::snprintf(stress, sizeof stress, " Its highest von Mises stress is then about %.3g MPa, where the other figures have %.3g MPa.%s", large_peak,
+                          r.max_von_mises_mpa, lowers ? " min_fos counts the higher one." : "");
+        }
         if (std::abs(share - 1.0) <= 0.02)
             std::snprintf(text, sizeof text,
                           "large_movement: the part stretches as it moves. That hardly changes how far it goes, but where the supports hold it from moving inwards "
-                          "they are pulled as well: reactions.supports gives that as stretch_force_n.%s",
-                          bolts.empty() ? "" : " The friction that the bolted faces need counts that pull.");
+                          "they are pulled as well: reactions.supports gives that as stretch_force_n.%s%s",
+                          stress, bolts.empty() ? "" : " The friction that the bolted faces need counts that pull.");
         else std::snprintf(text, sizeof text,
                       "large_movement: the part moves so far that it carries the load in another way than the solve assumes. With that counted it moves about "
-                      "%.3g mm, %.2g times the %.3g mm shown. %s%s",
+                      "%.3g mm, %.2g times the %.3g mm shown.%s%s%s",
                       share * r.max_disp_mm, share, r.max_disp_mm,
-                      share > 1.0 ? "Its stress is higher than shown too."
-                                  : "Its stress is lower than shown too, except that a part that only begins to stretch can have a few percent more. Where the "
-                                    "supports hold it from moving inwards they are pulled as well: reactions.supports gives that as stretch_force_n.",
+                      r.large_stress ? stress
+                      : share > 1.0  ? " Its stress is higher than shown too."
+                                     : " Its stress is lower than shown too, except that a part that only begins to stretch can have a few percent more.",
+                      share > 1.0 ? "" : " Where the supports hold it from moving inwards they are pulled as well: reactions.supports gives that as stretch_force_n.",
                       bolts.empty() ? "" : " The friction that the bolted faces need counts that pull.");
         out["warnings"].push_back(text);
     } else if (moves_far && !movement.no_margin()) {
