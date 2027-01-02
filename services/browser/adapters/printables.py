@@ -16,6 +16,8 @@ from . import (abs_url, download_path, download_public_cad, fail, login_required
                make_hit, model_selection_question, provenance_envelope, register, source_failure)
 
 SITE = "printables"
+# For the user's own browser: the adapter itself asks the API.
+SEARCH_URL_TMPL = "https://www.printables.com/search/models?q={query}"
 BASE_URL = "https://www.printables.com"
 _API = "https://api.printables.com/graphql/"
 _PAGE = BASE_URL + "/model/"

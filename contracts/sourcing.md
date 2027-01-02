@@ -115,6 +115,10 @@ the bar is deliberately high):
 | `strong` | brand/manufacturer match + product part-number is a substring of the candidate's (or vice-versa) | `false` — surfaced as a candidate for one-click user confirmation |
 | `weak`   | title-token / spec overlap only, no part-number agreement | `false` — tentative; shown but must never auto-attach |
 
+- Within one tier, candidates are ordered by how well their title names the product, then by
+  `part_id`. `artifact_plan.url` is the candidate's page, for `fetch_cad_model(url)` (additive).
+- Sites are asked a few at a time within 30 s (`CHUDWARE_MATCH_MODEL_BUDGET_S`), those holding the
+  most models first. Sites that did not answer are listed in `coverage.timed_out` (additive).
 - If NO `exact` match exists, `best` is the highest-confidence non-exact candidate (for
   the user to confirm) and `fallback` carries a `reverse_engineer` plan seeded with the
   product's scraped photos/datasheet. `reverse_engineer` is OFFERED, never auto-started.

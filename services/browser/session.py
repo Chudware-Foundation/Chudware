@@ -877,6 +877,10 @@ def _browser_login_locked(site: str, *, timeout: float, sync_playwright: Callabl
             finally:
                 context.close()
     except Exception as exc:  # noqa: BLE001 — never crash the caller on a browser-launch error
+        if "Executable doesn't exist" in str(exc):
+            return fail("browser_login_failed",
+                        "This computer has no Google Chrome for the sign-in window. The user can sign in inside "
+                        f"Chudware instead: Parts Library, Connect accounts, {site}.")
         return fail("browser_login_failed", str(exc))
 
     profiles.touch_created(site)

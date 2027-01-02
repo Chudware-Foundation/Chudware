@@ -625,6 +625,17 @@ void drawPartDetails(AppState& st) {
         ui::kit::progressBar(-1.0f, nullptr, ui::kit::Tone::Accent, 3.0f * ui::uiScale);
     if (op != S().itemOperations.end() && !op->second.jobId.empty()) {
         for (const auto& job : S().queue) {
+            if (job.id != op->second.jobId || !job.needsSignIn || job.status != "error") continue;
+            bool waiting = browserPanelActive();
+            for (const auto& vendor : S().vendors)
+                if (vendor.id == job.site) waiting = waiting || vendor.loginInProgress;
+            const std::string label = "Sign in to " + vendorLabelFor(job.site);
+            if (ui::kit::primaryButton(label.c_str(), !waiting, "Sign-in already in progress",
+                                       ImVec2(-1.0f, 0.0f)))
+                signInToVendor(st, job.site);
+            break;
+        }
+        for (const auto& job : S().queue) {
             if (job.id != op->second.jobId || job.candidates.empty()) continue;
             if (!job.askUser.empty()) ImGui::TextWrapped("%s", job.askUser.c_str());
             ImGui::BeginDisabled(job.importing);
