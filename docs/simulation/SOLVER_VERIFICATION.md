@@ -860,6 +860,12 @@ have buckled already, and `m` is reported. Checked by loading the same parts wit
 
 On the four-bolt post with a million unknowns it takes 23 s of 220.
 
+**Before a gap closes** a part stands without the help of what it touches later. The same solve gives the movement of the parts as they stand then, and with it the load at which
+the first gap closes. Where they buckle at a lower load than that, this factor counts. A post of 8 x 8 x 200 mm with a cap of 10 mm, which comes to rest on a sleeve around the post
+after 0.1 mm, under 10 kN: it gives way at 0.383 times the load, by theory for a load 10 mm above the end of the post at 0.382 times, and the gap would close at 0.64 times. Until
+January 1, 2027 that study gave a safety factor of 8.3 and no warning. With a gap of 0.03 mm the sleeve helps in time. Not looked at: what happens between a first and a second
+gap, and gaps beside tight bolts.
+
 **With yielding metal** the factor is that of metal that does not yield, found with the matrix of the first, elastic step. Metal that yields is softer, so the part buckles sooner.
 Where the [collapse load](#yielding) is known, the warning gives Rankine's rule for both together, `1/λ = 1/λ_buckling + 1/λ_collapse`, and no safety
 factor is given when that is 1 or less. The warning starts below a factor of 15, where EN 1993-1-1 (5.2.1) asks for it when metal may yield. Posts of 20 x 20 mm,

@@ -675,6 +675,29 @@ def test_parts_that_touch_or_are_bolted_say_when_they_buckle(tools, joint):
     assert any(text.startswith("buckles_under_this_load") for text in then["warnings"])
 
 
+@pytest.mark.parametrize("gap, helped", [(0.1, False), (0.03, True)])
+def test_a_post_buckles_before_its_sleeve_takes_the_load(tools, gap, helped):
+    """The cap of a post comes to rest on a sleeve. Under a load a mm above its end a post of length L buckles where k a tan(k L) = 1, P = k^2 E I."""
+    load, side, length, cap = 1e4, 8, 200, 10
+    sleeve = [_box("Sleeve", (30, 30, length - gap), (-15, -15, 0)),
+              {"op": "add_feature", "feature": {"type": "box", "name": "Bore", "mode": "cut", "centered": True, "at": [0, 0, 100], "params": {"length": 16, "width": 16, "height": 300}}}]
+    doc = _part(tools, f"post in a sleeve {gap}", *sleeve, _box("Post", (side, side, length), (-side / 2, -side / 2, 0)), _box("Cap", (30, 30, cap), (-15, -15, length), "add"))
+    out = _contact_result(tools, _run(tools, "run_fea_contact", doc_id=doc, material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 2000}, max_gap_mm=0.2, mesh_size_mm=4,
+                                      fixtures=[{"near": [0, 0, 0]}, {"near": [12, 0, 0]}], load=[{"face": "+z", "force": [0, 0, -load]}]))
+    low, high = 0.0, math.pi / 2 / length
+    for _ in range(60):
+        k = (low + high) / 2
+        low, high = (k, high) if k * cap * math.tan(k * length) < 1 else (low, k)
+    alone = low**2 * 2e5 * side**4 / 12 / load
+    assert (alone < gap * 2e5 * side**2 / length / load) == (not helped)  # the load that closes the gap
+    if helped:
+        assert out["summary"]["buckling_load_factor"] > 10 and out["summary"]["min_fos"] > 1
+        return
+    assert out["summary"]["buckling_load_factor"] == pytest.approx(alone, rel=0.02)
+    assert out["summary"]["min_fos"] is None
+    assert any(text.startswith("buckles_under_this_load") and "before it gets help" in text for text in out["warnings"])
+
+
 @pytest.mark.parametrize("length", [200, 300, 500])
 def test_a_post_that_yields_says_when_it_buckles(tools, length):
     """Rankine's rule for yielding and buckling together against column curve c of EN 1993-1-1."""

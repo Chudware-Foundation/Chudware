@@ -61,5 +61,6 @@ and on which side.
 | Bolted contact | The pull of a thin cover that stretches as it sags was missing from the friction that its bolted faces need | Unsafe: a lid of 1 mm had a slip safety factor of 7.5 that is 1.2 | 0.4.2 and older | after 0.4.2 |
 | Static with yielding metal | A slender part that buckles got a safety factor and the words "the part carries this load" | Unsafe: 1.9 for a post of 300 mm that EN 1993-1-1 lets carry 0.9 times the load | 0.4.2 and older | after 0.4.2 |
 | Static with bolts | The peak stress could be that of a sharp edge that the load bends a part over. It has no limit and follows the mesh | Mostly too low a safety factor, and a stated mesh error of 37 to 120 % | 0.4.2 and older | after 0.4.2 |
+| Static with contact | A part that buckles before a gap closes and another part helps it got a safety factor without a warning | Unsafe: 8.3 for a post that gives way at 0.38 times the load | 0.4.2 and older | after 0.4.2 |
 
 A solver version stands in every saved result (`result_version`); `core/sim/result_version.h` says when it is raised.

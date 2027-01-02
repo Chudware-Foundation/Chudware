@@ -167,7 +167,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /136: studies with yielding metal also find the load at which the part buckles.
 // /137: in bolted studies an edge that the load bends a part over is found beside the push of the bolts, and the mesh error of a stress at a
 // fixed face comes from the nodes it was read from.
-constexpr const char* kCacheSchema = "chudware-simcache/137";
+// /138: parts that touch only once a gap closes are also checked for buckling as they stand before that.
+constexpr const char* kCacheSchema = "chudware-simcache/138";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

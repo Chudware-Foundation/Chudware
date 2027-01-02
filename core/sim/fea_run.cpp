@@ -8246,10 +8246,11 @@ static nlohmann::json fea_run_static_impl(
         } else if (buckled) {
             withhold_safety_factor(out, kBuckles);
             std::snprintf(text, sizeof text,
-                          "buckles_under_this_load: the part gives way sideways at %.3g times this load. The stress and movement are those of a "
+                          "buckles_under_this_load: the part gives way sideways at %.3g times this load%s. The stress and movement are those of a "
                           "part that stays straight, so no safety factor is given. Make it stiffer or shorter, or hold it in more places. A buckling "
                           "study%s shows how it gives way.",
-                          *buckles_at, contact_enabled ? " of the parts joined to one solid" : "");
+                          *buckles_at, r.buckles_before_touching ? ", before it gets help from what it touches later" : "",
+                          contact_enabled ? " of the parts joined to one solid" : "");
         } else {
             // A load beside the axis of a column bends it sec(pi/2 sqrt(x)) times as much, x = 1 / factor: at most (1 + 0.273 x) / (1 - x).
             const double percent = 127.3 / (*buckles_at - 1.0);

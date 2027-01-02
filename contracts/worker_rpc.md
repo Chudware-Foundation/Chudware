@@ -5894,3 +5894,9 @@ highest stress is read at a fixed face from metal that a tight bolt presses toge
 `contact_edge_peak:`, `contact_edge_stress:` and `summary.contact_edges` also name an edge with a small share of
 the whole contact force: one that takes more than three quarters of the force near it, with a stress within a
 tenth of the peak.
+
+## Buckling before a gap closes (append-only, 2027-01-01)
+
+In a contact study without bolts `summary.buckling_load_factor` is that of the parts as they stand before the first
+gap closes, where they buckle at a lower load than the one that closes it. The warning `buckles_under_this_load:`
+then says "before it gets help from what it touches later".

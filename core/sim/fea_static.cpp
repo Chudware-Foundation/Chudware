@@ -5164,22 +5164,22 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 // The matrix is still that of the parts as they touch under the load. Stress from tight bolts and from before a gap closed does
                 // not grow with the load. With m the factor for all stress and l that for the stress of more load alone, K + G + s G' has no
                 // buckled shape below s = l (1 - 1/m), and exactly there when both stresses are the same.
+                const int nthreads = fea_solver_threads(n_free);
+                std::vector<int> free = reduced;
+                for (int d : roller_dofs) free[static_cast<std::size_t>(d)] = -1;
+                const auto stiffness = [&](int e) { return element_material(e).C; };
+                const auto factor_for = [&](const std::vector<double>& moved) -> std::optional<double> {
+                    const PressedPart part(points, tets, free, n_free, *contact_options.pressed, stiffness, moved, nthreads);
+                    if (iterative) {
+                        if (!iccg->coarser()) return std::nullopt;
+                        return part.buckles_at(Kff, [&](const Eigen::MatrixXd& r, Eigen::MatrixXd& z) { iccg->coarser()->apply(Kff, r, z); },
+                                               cancelled);
+                    }
+                    if (solver_label != solver->label()) return std::nullopt;
+                    // Each bolt holds a sample of the nodes under its head here, as stiff as it is. `uf` has the whole of them.
+                    return part.buckles_at([&](const Eigen::VectorXd& r) { return Eigen::VectorXd(solver->solve(r)); }, cancelled);
+                };
                 if (contact_options.pressed && tet10 && most > 0.0) {
-                    const int nthreads = fea_solver_threads(n_free);
-                    std::vector<int> free = reduced;
-                    for (int d : roller_dofs) free[static_cast<std::size_t>(d)] = -1;
-                    const auto stiffness = [&](int e) { return element_material(e).C; };
-                    const auto factor_for = [&](const std::vector<double>& moved) -> std::optional<double> {
-                        const PressedPart part(points, tets, free, n_free, *contact_options.pressed, stiffness, moved, nthreads);
-                        if (iterative) {
-                            if (!iccg->coarser()) return std::nullopt;
-                            return part.buckles_at(Kff, [&](const Eigen::MatrixXd& r, Eigen::MatrixXd& z) { iccg->coarser()->apply(Kff, r, z); },
-                                                   cancelled);
-                        }
-                        if (solver_label != solver->label()) return std::nullopt;
-                        // Each bolt holds a sample of the nodes under its head here, as stiff as it is. `uf` has the whole of them.
-                        return part.buckles_at([&](const Eigen::VectorXd& r) { return Eigen::VectorXd(solver->solve(r)); }, cancelled);
-                    };
                     std::vector<double> moved(static_cast<std::size_t>(n_dof), 0.0);
                     for (int d = 0; d < n_dof; ++d)
                         if (free[d] >= 0) moved[d] = uf(free[d]);
@@ -5203,6 +5203,22 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 }
                 if (!closes) movement_rate_start = movement_rate;
                 else if (!(moves(tol_g, movement_rate_start) < 1e3 * most)) movement_rate_start.clear();
+                // Until the first gap closes, the parts stand without the help of what they touch then. The matrix is now that of this state.
+                if (closes && contact_options.pressed && tet10 && bolts.empty() && !movement_rate_start.empty()) {
+                    double first = std::numeric_limits<double>::infinity();  // the load at which it closes
+                    for (const ContactPair& cp : pairs) {
+                        double closing = 0.0;  // per load
+                        for (const auto& [node, weight] : cp.opening)
+                            for (int k = 0; k < 3; ++k) closing -= weight * cp.n[k] * movement_rate_start[static_cast<std::size_t>(3 * node + k)];
+                        if (cp.gap0 > tol_g && closing > 0.0) first = std::min(first, cp.gap0 / closing);
+                    }
+                    if (const auto alone = factor_for(movement_rate_start); alone && *alone < first) {
+                        res.buckles_at = alone;
+                        res.buckles_before_touching = true;
+                        res.large.reset();
+                    }
+                    prof.mark("buckling check before touching");
+                }
                 prof.mark("contact-stress-rate");
             }
             res.solver = solver_label;
