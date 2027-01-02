@@ -18,6 +18,9 @@
 #include <map>
 #include <fstream>
 #include <iterator>
+#include <initializer_list>
+#include <random>
+#include <functional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -790,6 +793,91 @@ TEST_CASE("a document passes the entry limit by the geometry text of its imports
     const auto ordinary_room = chudware::doc::stepplus_optional_cache_budget(ordinary, extra);
     extra.erase("geometry.step");
     CHECK(chudware::doc::stepplus_optional_cache_budget(ordinary, extra) == ordinary_room + 1000);
+    std::error_code ec;
+    fs::remove(path, ec);
+}
+
+namespace {
+// The JSON of a random document around the key of the geometry text, as any writer may put it.
+std::string random_document(std::mt19937& random) {
+    const auto below = [&](unsigned n) { return static_cast<unsigned>(random() % n); };
+    const auto pick = [&](std::initializer_list<const char*> options) {
+        return std::string(options.begin()[below(static_cast<unsigned>(options.size()))]);
+    };
+    const auto space = [&] { return pick({"", "", " ", "\n  ", "\t", " \r\n "}); };
+    // Strings as they stand in the file, with their escapes.
+    const auto text = [&] {
+        return pick({R"("QUJD+/==")", R"("QUJD+/==")", R"("")", R"("0")", R"("1")", R"("2")", R"("17")", R"("00")",
+                     R"("1QUJD")", R"("0 ")", R"("0\n")", R"("1\"2")", R"("\u0030")", R"("\u0031\u0032")", R"("\\u0031")",
+                     R"("\\")", R"("QQ\\")", R"("\"embedded_brep\": \"QQ==")", R"("\\\"embedded_brep\"")",
+                     R"("embedded_brep")", "\"\xc3\xa9\xe6\x97\xa5\"", R"("\u00e9")", R"("1\u00e9")", R"("{}[],:")"});
+    };
+    const auto key = [&] {
+        return pick({R"("embedded_brep")", R"("embedded_brep")", R"("embedded_brep")", R"("embedded_brep")",
+                     R"("abc\"embedded_brep")", R"("\"embedded_brep\"")", R"("\\\"embedded_brep")", R"("\\")",
+                     R"("embedded\u005fbrep")", R"("\u0065mbedded_brep")", R"("embedded_brep\\")", R"("embedded_brep ")",
+                     R"("note")", R"("xembedded_brep")"});
+    };
+    std::function<std::string(int)> value, object;
+    object = [&](int depth) {
+        std::string out = "{";
+        for (unsigned i = 0, n = below(5); i < n; ++i)
+            out += (i ? "," : "") + space() + key() + space() + ":" + space() + value(depth) + space();
+        return out + "}";
+    };
+    value = [&](int depth) {
+        const unsigned kind = below(10);
+        if (kind < 6 || depth == 0) return text();
+        if (kind == 6) return pick({"0", "1", "-2.5e3", "null", "true"});
+        if (kind < 9) return object(depth - 1);
+        std::string out = "[";
+        for (unsigned i = 0, n = below(4); i < n; ++i) out += (i ? "," : "") + space() + value(depth - 1);
+        return out + space() + "]";
+    };
+    std::string out = R"({"schema": "aicad.part/1", "extra": )" + object(3) + R"(, "features": [)";
+    for (unsigned i = 0, n = 1 + below(4); i < n; ++i)
+        out += std::string(i ? "," : "") + R"({"id": "f)" + std::to_string(i) + R"(", "params":)" + object(2) + "," +
+               key() + space() + ":" + space() + value(1) + "}";
+    return out + "]}";
+}
+
+void erase_geometry(json& value) {
+    if (value.is_object()) value.erase("embedded_brep");
+    if (value.is_structured()) for (auto& item : value) erase_geometry(item);
+}
+}  // namespace
+
+TEST_CASE("taking the geometry text out of a document changes nothing else in it") {
+    const fs::path path = tmp_path("random_document.step+");
+    std::mt19937 random(50);
+    for (int i = 0; i < 20000; ++i) {
+        const std::string text = random_document(random);
+        CAPTURE(i);
+        CAPTURE(text);
+        const json want = json::parse(text);
+        std::string copy = text;
+        REQUIRE(chudware::doc::parse_document(copy) == want);
+        // The app leaves it out.
+        copy = text;
+        json shown = chudware::doc::parse_document(copy, false), rest = want;
+        erase_geometry(shown);
+        erase_geometry(rest);
+        REQUIRE(shown == rest);
+        if (i % 50) continue;
+        write_zip(path, {{"meta.json", R"({"container":"aicad.step+/1"})"}, {"document.json", text}});
+        REQUIRE(chudware::doc::stepplus_open(path.string()).doc == want);
+    }
+    // By hand, the cases that were or could be wrong.
+    for (const char* text : {
+             R"({"features": [{"params": {"abc\"embedded_brep": "xyz", "embedded_brep": "QUJD"}}]})",
+             R"({"features": [{"params": {"embedded_brep": "QUJD"}}, {"params": {"embedded_brep": "0\n"}}]})",
+             R"({"features": [{"params": {"embedded_brep": "QUJD"}}, {"params": {"embedded_brep": "\u0030"}}]})",
+             R"({"features": [{"params": {"embedded_brep": "QUJD"}}, {"params": {"embedded\u005fbrep": "0"}}]})",
+             R"({"embedded_brep": "QUJD", "embedded_brep": "QQ==", "embedded_brep": 0})"}) {
+        CAPTURE(text);
+        std::string copy = text;
+        CHECK(chudware::doc::parse_document(copy) == json::parse(text));
+    }
     std::error_code ec;
     fs::remove(path, ec);
 }

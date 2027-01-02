@@ -784,4 +784,8 @@ be worked on and could never be saved (§48).
   builds them again. Before, the save was refused.
 - Beside a document above 64 MiB `geometry.step` does not count in the budget of the caches: no reader counts it, as an
   open never inflates it. In every other file the writer still reserves its size.
-- Python readers use the same limits through `services/native_document.py`.
+- Only a whole key counts, not one that ends in `"embedded_brep"` with its quotes, and only text that stands in the file
+  without escapes, as base64 does.
+- The app reads the parts of an assembly for the feature tree under the same limits and leaves the geometry text out
+  (`core/doc/geometry_text.h`, which it shares with the engine). Python readers use them through
+  `services/native_document.py`.

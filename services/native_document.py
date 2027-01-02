@@ -2,7 +2,7 @@
 
 Such a member has the 64 MiB of every other member, and beside them the geometry text of imports
 (``embedded_brep``), which the engine writes for bodies read from other formats and for meshes.
-The limits are those of core/doc/stepplus.cpp.
+The limits are those of core/doc/geometry_text.h.
 """
 from __future__ import annotations
 
@@ -14,8 +14,9 @@ MAX_ENTRY_BYTES = 64 << 20
 MAX_GEOMETRY_TEXT_BYTES = 960 << 20
 MAX_LARGE_RATIO = 20  # above MAX_ENTRY_BYTES; geometry text deflates to about a third
 
-# No other string can contain the key with its quotes, which would be escaped there.
-_GEOMETRY_TEXT = re.compile(rb'"embedded_brep"\s*:\s*"([^"\\]*)"')
+# A string can contain the key with its quotes, or end in it: the first quote is escaped there, and before
+# one that begins a string JSON has no backslash. Text with an escape does not count, as in the engine.
+_GEOMETRY_TEXT = re.compile(rb'(?<!\\)"embedded_brep"[ \t\r\n]*:[ \t\r\n]*"([ !#-\[\]-~]*)"')
 
 
 def admitted(info: zipfile.ZipInfo) -> bool:

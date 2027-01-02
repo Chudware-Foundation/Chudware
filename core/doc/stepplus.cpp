@@ -21,7 +21,6 @@
 #include <array>
 #include <atomic>
 #include <cctype>
-#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -111,8 +110,6 @@ constexpr mz_uint kMaxArchiveEntries = 4096;
 constexpr mz_uint64 kMaxEntryExpandedBytes = kMaxEditableEntryBytes;
 constexpr mz_uint64 kMaxArchiveExpandedBytes = 256ull * 1024ull * 1024ull;
 constexpr mz_uint64 kMaxCompressionRatio = 200;
-// For a document above the limit of other entries. Geometry text deflates to about a third.
-constexpr mz_uint64 kMaxLargeDocumentRatio = 20;
 // A 3MF holds its meshes as XML, several times the size of the same mesh in a cache.
 constexpr mz_uint64 kMaxExchangeExpandedBytes = 1024ull * 1024ull * 1024ull;
 
@@ -141,72 +138,16 @@ mz_uint64 budgeted_bytes(const std::string& name, mz_uint64 size) {
 }
 
 mz_uint64 compression_limit(const std::string& name, mz_uint64 size) {
-    return holds_document(name) && size > kMaxEntryExpandedBytes ? kMaxLargeDocumentRatio
-                                                                 : kMaxCompressionRatio;
-}
-
-// Whether a file can hold a document of `bytes`, of which `geometry` are geometry text.
-bool document_fits(mz_uint64 bytes, mz_uint64 geometry) {
-    return bytes <= kMaxEntryExpandedBytes || (bytes - geometry <= kMaxEntryExpandedBytes &&
-                                               bytes - kMaxEntryExpandedBytes <= kMaxGeometryTextBytes);
-}
-
-// Calls found(begin, size) for each geometry text in the JSON of a document.
-template <class Found>
-void each_geometry_text(std::string_view text, Found found) {
-    // No other string can contain the key with its quotes, which would be escaped there.
-    static constexpr std::string_view kKey = "\"embedded_brep\"";
-    for (std::size_t at = 0; (at = text.find(kKey, at)) != std::string_view::npos;) {
-        at = text.find_first_not_of(" \t\r\n:", at + kKey.size());
-        if (at == std::string_view::npos) return;
-        if (text[at] != '"') continue;
-        const std::size_t end = text.find('"', ++at);
-        if (end == std::string_view::npos) return;
-        if (is_plain_text(text.substr(at, end - at))) found(at, end - at);
-        at = end;
-    }
+    return holds_document(name) ? document_compression_limit(size) : kMaxCompressionRatio;
 }
 
 // A document may pass the limit of an entry by its geometry text alone: parsed, that takes the memory
 // of its size, where a list of small values takes many times that.
 void check_document_text(const std::string& name, std::string_view text,
                          const std::string& format_name) {
-    if (!holds_document(name) || text.size() <= kMaxEntryExpandedBytes) return;
-    std::size_t other = text.size();
-    each_geometry_text(text, [&other](std::size_t, std::size_t size) { other -= size; });
-    if (other > kMaxEntryExpandedBytes)
+    if (holds_document(name) && text.size() > kMaxEntryExpandedBytes &&
+        text.size() - geometry_text_bytes_in(text) > kMaxEntryExpandedBytes)
         archive_limit_error("per-entry expanded byte limit", format_name);
-}
-
-// json::parse(text), which it frees. The parser would hold the geometry text three times over, so
-// that is taken out before and put back after: a number stands for it meanwhile.
-json parse_document(std::string& text) {
-    std::vector<std::string> texts;
-    std::string rest;
-    std::size_t from = 0;
-    each_geometry_text(text, [&](std::size_t at, std::size_t size) {
-        rest.append(text, from, at - from).append(std::to_string(texts.size()));
-        texts.emplace_back(text, at, size);
-        from = at + size;
-    });
-    if (texts.empty()) return json::parse(text);
-    rest.append(text, from, std::string::npos);
-    std::string().swap(text);
-    json doc = json::parse(rest);
-    // Not by recursion: a damaged file can nest deeper than the stack.
-    for (std::vector<json*> open{&doc}; !open.empty();) {
-        json& value = *open.back();
-        open.pop_back();
-        for (auto it = value.begin(); value.is_structured() && it != value.end(); ++it) {
-            if (it->is_structured()) open.push_back(&*it);
-            if (!value.is_object() || !it->is_string() || it.key() != kGeometryText) continue;
-            auto& number = it->get_ref<std::string&>();
-            std::size_t i = texts.size();
-            std::from_chars(number.data(), number.data() + number.size(), i);
-            if (i < texts.size()) number = std::move(texts[i]);
-        }
-    }
-    return doc;
 }
 
 bool is_geometry_cache(const std::string& name) {

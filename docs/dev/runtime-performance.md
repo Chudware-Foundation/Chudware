@@ -1744,8 +1744,10 @@ After a crash nothing was left of it.
 
 * A document may now be larger by the geometry text it holds, up to 960 MiB of it (`contracts/stepplus.md` §50).
   Everything else in a file has the limits it had, and a document up to 64 MiB is written as before, to the byte.
-* The reader takes the text out of the document before it parses the rest (`parse_document`, `core/doc/stepplus.cpp`),
-  because `json::parse` holds a long string three times over.
+* The reader takes the text out of the document before it parses the rest (`parse_document`,
+  `core/doc/geometry_text.h`), because `json::parse` holds a long string three times over.
+* The feature tree of an assembly reads the document of each part in the app. It now leaves the text out: for a part of
+  48,840 triangles that takes 87 MB and 0.35 s in place of 335 MB and 0.96 s, and the rows no longer keep the text.
 * An import that would exceed the new limit is refused when it is opened, as a mesh reference for STL, OBJ and PLY.
 
 Service with tcmalloc, 24 MB when it starts, parts from a curved closed STL: peak in MB and seconds. Left of the

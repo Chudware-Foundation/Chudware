@@ -66,6 +66,10 @@ def test_only_geometry_text_passes_the_limit(tmp_path):
     _refused(_write(tmp_path / "notes.step+", _part("AAAA", note=_text(2 * _LIMIT))))
     quoted = '"embedded_brep": "' + _text(2 * _LIMIT) + '"'
     _refused(_write(tmp_path / "quoted.step+", _part("AAAA", note=quoted)))
+    # Keys that end in the key with its quotes, and text that needs an escape.
+    _refused(_write(tmp_path / "key.step+", _part("AAAA", **{'abc"embedded_brep': _text(2 * _LIMIT)})))
+    _refused(_write(tmp_path / "backslash.step+", _part("AAAA", **{'a\\"embedded_brep': _text(2 * _LIMIT)})))
+    _refused(_write(tmp_path / "escaped.step+", _part('"' + _text(2 * _LIMIT))))
     _refused(_write(tmp_path / "both.step+", _part(_text(_LIMIT), note=_text(2 * _LIMIT))))
 
 
@@ -106,9 +110,7 @@ def test_the_limits_are_those_of_the_engine(monkeypatch):
     monkeypatch.undo()
     from pathlib import Path
 
-    core = Path(__file__).resolve().parents[1] / "core" / "doc"
-    header = (core / "stepplus.h").read_text(encoding="utf-8")
-    source = (core / "stepplus.cpp").read_text(encoding="utf-8")
+    header = (Path(__file__).resolve().parents[1] / "core/doc/geometry_text.h").read_text(encoding="utf-8")
     assert f"kMaxGeometryTextBytes = {native_document.MAX_GEOMETRY_TEXT_BYTES >> 20}u * 1024u * 1024u" in header
-    assert f"kMaxEditableEntryBytes = {native_document.MAX_ENTRY_BYTES >> 20}" in header
-    assert f"kMaxLargeDocumentRatio = {native_document.MAX_LARGE_RATIO};" in source
+    assert f"kMaxEditableEntryBytes = {native_document.MAX_ENTRY_BYTES >> 20}u * 1024u * 1024u" in header
+    assert f"return bytes > kMaxEditableEntryBytes ? {native_document.MAX_LARGE_RATIO} : 200;" in header

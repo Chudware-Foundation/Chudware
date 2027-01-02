@@ -3,12 +3,14 @@
 // and compared without copying it. Header only: the engine, chudware-hostd and the app share it.
 #pragma once
 
+#include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -53,6 +55,96 @@ inline bool is_plain_text(std::string_view text) {
         odd |= static_cast<unsigned>((byte < 0x20) | (byte > 0x7e) | (byte == '"') | (byte == '\\'));
     }
     return !odd;
+}
+
+// What the members of a native file may hold that hold documents (contracts/stepplus.md §50): the most
+// of any entry but a stored geometry cache, and beside it the geometry text of all of them together.
+inline constexpr std::size_t kMaxEditableEntryBytes = 64u * 1024u * 1024u;
+inline constexpr std::size_t kMaxGeometryTextBytes = 960u * 1024u * 1024u;
+
+// Whether a document of `bytes` fits, of which `geometry` are geometry text.
+inline bool document_fits(std::uint64_t bytes, std::uint64_t geometry) {
+    return bytes <= kMaxEditableEntryBytes || (bytes - geometry <= kMaxEditableEntryBytes &&
+                                               bytes - kMaxEditableEntryBytes <= kMaxGeometryTextBytes);
+}
+
+// How many times its compressed size a document may be. Geometry text deflates to about a third.
+inline constexpr std::uint64_t document_compression_limit(std::uint64_t bytes) {
+    return bytes > kMaxEditableEntryBytes ? 20 : 200;
+}
+
+// Calls found(begin, size) for each geometry text in the JSON of a document that stands there without
+// escapes.
+template <class Found>
+void each_geometry_text(std::string_view text, Found found) {
+    // A string can contain the key with its quotes, or end in it. The first quote is escaped there,
+    // and before one that begins a string JSON has no backslash.
+    static constexpr std::string_view kKey = "\"embedded_brep\"";
+    for (std::size_t at = 0; (at = text.find(kKey, at)) != std::string_view::npos;) {
+        const bool inside = at > 0 && text[at - 1] == '\\';
+        at += kKey.size();
+        if (inside) continue;
+        at = text.find_first_not_of(" \t\r\n:", at);
+        if (at == std::string_view::npos) return;
+        if (text[at] != '"') continue;
+        const std::size_t end = text.find('"', ++at);
+        if (end == std::string_view::npos) return;
+        if (is_plain_text(text.substr(at, end - at))) found(at, end - at);
+        at = end;
+    }
+}
+
+inline std::size_t geometry_text_bytes_in(std::string_view text) {
+    std::size_t bytes = 0;
+    each_geometry_text(text, [&bytes](std::size_t, std::size_t size) { bytes += size; });
+    return bytes;
+}
+
+// json::parse(text), which it frees. The parser would hold the geometry text three times over, so that
+// is taken out before. It is put back after, or with `keep_geometry` false left empty.
+inline nlohmann::json parse_document(std::string& text, bool keep_geometry = true) {
+    std::vector<std::pair<std::size_t, std::size_t>> found;
+    std::string rest;  // the document with a number for each text
+    std::size_t from = 0;
+    each_geometry_text(text, [&](std::size_t at, std::size_t size) {
+        rest.append(text, from, at - from);
+        if (keep_geometry) rest += std::to_string(found.size());
+        found.emplace_back(at, size);
+        from = at + size;
+    });
+    if (found.empty()) return nlohmann::json::parse(text);
+    rest.append(text, from, std::string::npos);
+    if (!keep_geometry) {
+        std::string().swap(text);
+        return nlohmann::json::parse(rest);
+    }
+    // Below, a string of digits under the key has to be one of these numbers. JSON can also spell a digit
+    // or a letter of the key as an escape (u0030 to u007a), which the search does not see. No writer of
+    // ours does, so such a document is parsed as it is.
+    for (std::size_t at = 0; (at = rest.find("\\u00", at)) != std::string::npos; at += 4)
+        if (at + 4 < rest.size() && rest[at + 4] >= '3' && rest[at + 4] <= '7')
+            return nlohmann::json::parse(text);
+    std::vector<std::string> texts;
+    texts.reserve(found.size());
+    for (const auto& [at, size] : found) texts.emplace_back(text, at, size);
+    std::string().swap(text);
+    nlohmann::json doc = nlohmann::json::parse(rest);
+    // Not by recursion: a damaged file can nest deeper than the stack.
+    for (std::vector<nlohmann::json*> open{&doc}; !open.empty();) {
+        nlohmann::json& value = *open.back();
+        open.pop_back();
+        for (auto it = value.begin(); value.is_structured() && it != value.end(); ++it) {
+            if (it->is_structured()) open.push_back(&*it);
+            if (!value.is_object() || !it->is_string() || it.key() != kGeometryText) continue;
+            auto& number = it->get_ref<std::string&>();
+            const char* const last = number.data() + number.size();
+            std::size_t i = texts.size();
+            // All of it: a text with an escape is still in its place and may begin with digits.
+            if (std::from_chars(number.data(), last, i).ptr == last && i < texts.size())
+                number = std::move(texts[i]);
+        }
+    }
+    return doc;
 }
 
 // Bytes of all geometry text in a document; 0 for most.
