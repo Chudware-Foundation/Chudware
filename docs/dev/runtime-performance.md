@@ -1540,6 +1540,27 @@ mesh of 22, in some over most of the face, and this method in none. `face_points
 `eval_fit_cylinder` stay with the kernel: they work on the document's own faces, where it keeps a finer
 mesh that is there and this method would replace it.
 
+#### Holes that touch a pocket or each other
+
+Where a pocket's side is tangent to a hole, the two outlines of the plate's top share a corner. The sweep gave up
+on those, ear clipping then took quadratic time and came out two triangles short for every shared corner, and the
+kernel meshed the face a third time. The sweep now pairs the edges around such a corner so that each piece of the
+plate between two of them is a corner of its own, and both outlines have one node there, as in the kernel's mesh.
+A plate with 1,600 holes and a 20 mm pocket that touches eight of them, the engine in its own process on Linux,
+medians of three alternating runs (CPU seconds and MB):
+
+| | CPU | Peak | After |
+| --- | ---: | ---: | ---: |
+| Cut the pocket, with display | 11.6 → 4.8 | 549 → 397 | 395 → 269 |
+| One more cut | 8.4 → 1.2 | 660 → 416 | 532 → 288 |
+| `cam_extract` mesh | 12.6 → 1.2 | 1,829 → 465 | 636 → 401 |
+
+141 random plates with holes that touch pockets, each other or the rim gave the same nodes, triangle counts,
+volumes, regions and toolpaths as before; some diagonals between the same nodes differ.
+
+Rings that touch where one of them has no corner are still left to the kernel. The sweep could read freed memory on
+them, which it no longer does.
+
 ### Importing meshes of plates with many holes
 
 An STL, 3MF, OBJ, GLB or 3DM import turns a closed mesh into a solid, in which each flat side of a
