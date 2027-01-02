@@ -79,6 +79,10 @@ def test_parts_that_touch_or_are_bolted_say_when_they_buckle(tools, joint):
     first = study(1)
     factor = first["summary"]["buckling_load_factor"]
     assert any(text.startswith("near_buckling") for text in first["warnings"])
+    if joint.startswith("bolted"):  # pushed sideways it bends more, almost as if it were clamped below
+        pushed = _contact_result(tools, _run(tools, "run_fea_contact", doc_id=doc, material=steel, load=[{"face": {"near": top}, "force": [0, 30, -load]}], **setup))["summary"]
+        x = math.pi / 2 / math.sqrt(factor)
+        assert pushed["max_disp_large_movement_mm"] / pushed["max_disp_mm"] == pytest.approx(3 * (math.tan(x) - x) / x**3, rel=0.02)
     if joint.startswith("standing"):
         assert 0.93 * math.pi**2 * 2e5 * 20**4 / 12 / 4 / 300**2 < factor * load < math.pi**2 * 2e5 * 20**4 / 12 / 4 / 300**2
     then = study(1.01 * factor)
@@ -213,37 +217,44 @@ def test_a_thin_part_says_how_far_it_really_moves(tools, part, load, exact_mm, w
         assert ends == pytest.approx([-pull_n, pull_n], rel=0.01)
 
 
-@pytest.mark.parametrize("share", [0.04, 0.09])
-def test_a_bar_that_is_pressed_while_it_bends_has_more_stress(tools, share):
-    """A bar of 200 x 10 x 6 mm, clamped at one end, pushed sideways with 20 N at the other and pressed with a share of its buckling load. Exact: the sag
-    grows by 3 (tan x - x) / x^3 and the bending at the clamp by tan x / x, with x^2 = P L^2 / EI. The safety factor counts that."""
+@pytest.mark.parametrize("share, side", [(0.04, 20), (0.09, 20), (0.5, 5), (0.9, 1)])
+def test_a_bar_that_is_pressed_while_it_bends_has_more_stress(tools, share, side):
+    """A bar of 200 x 10 x 6 mm, clamped at one end, pushed sideways at the other and pressed with a share of its buckling load. Exact: the sag grows by
+    3 (tan x - x) / x^3 and the bending at the clamp by tan x / x, with x^2 = P L^2 / EI. The safety factor counts that. Near buckling x comes from the
+    buckling load of the same mesh, which is 0.2 % higher."""
     force = share * math.pi**2 * 2e5 * 180 / 4 / 200**2
-    x = 200 * math.sqrt(force / 2e5 / 180)
-    bends, presses = 20 * 200 * 3 / 180, force / 60
     summary = _run(tools, "run_fea_static", doc_id=_part(tools, f"pressed bar {share}", _box("Bar", (200, 10, 6), (0, 0, 0))), fixtures=["-x"],
-                   material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 355}, loads=[{"face": "+x", "force": [-force, 0, -20]}])["summary"]
-    assert summary["max_disp_large_movement_mm"] / summary["max_disp_mm"] == pytest.approx(3 * (math.tan(x) - x) / x**3, rel=0.002)
+                   material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 355}, loads=[{"face": "+x", "force": [-force, 0, -side]}])["summary"]
+    assert summary["buckling_load_factor"] == pytest.approx(1 / share, rel=0.005)
+    x = math.pi / 2 / math.sqrt(summary["buckling_load_factor"])
+    bends, presses = side * 200 * 3 / 180, force / 60
+    sag, shorter = side * 200**3 / 3 / 2e5 / 180, force * 200 / 2e5 / 60
+    further = math.hypot(sag * 3 * (math.tan(x) - x) / x**3, shorter) / math.hypot(sag, shorter)
+    assert summary["max_disp_large_movement_mm"] / summary["max_disp_mm"] == pytest.approx(further, rel=0.02 if share == 0.9 else 0.003)
     more = summary["max_von_mises_large_movement_mpa"] / summary["max_von_mises_mpa"]
-    assert more == pytest.approx((bends * math.tan(x) / x + presses) / (bends + presses), rel=0.003)
+    assert more == pytest.approx((bends * math.tan(x) / x + presses) / (bends + presses), rel=0.005)
     assert summary["min_fos"] == summary["min_fos_large_movement"] == pytest.approx(355 / summary["max_von_mises_large_movement_mpa"], rel=1e-3)
 
 
 # The same strip after a change of temperature, from von Karman's equations. The heat pushes with P = E' h (1.3 alpha dT - stretch of the sag), E' = E / 0.91,
-# and a strip under a push P and a pressure q has a closed form. Linear theory gives 1.422 mm for all of them and the pull of the heat alone. The arm is free
-# to grow, so heat changes nothing.
-@pytest.mark.parametrize("warmer, exact_mm, pull_n", [(5, 0.9745, 676.1), (-20, 0.6401, 1812.9), (-50, 0.4168, 3617.2), (50, 23.56, None)])
-def test_heat_changes_how_far_a_thin_part_moves(tools, warmer, exact_mm, pull_n):
+# and a strip under a push P and a pressure q has a closed form. Linear theory gives 14.22 mm per MPa and the pull of the heat alone. 15 degrees are 1.4 times
+# from buckling. The stress is allowed to read high, by that of the corner where the clamp meets the side. The arm is free to grow, so heat changes nothing.
+@pytest.mark.parametrize("pressure, warmer, exact_mm, pull_n, exact_mpa", [
+    (0.1, 5, 0.9745, 676.1, 381.8), (0.1, -20, 0.6401, 1812.9, 344.9), (0.1, -50, 0.4168, 3617.2, 367.2), (0.05, 15, 0.8546, -245.8, 257.0), (0.02, 15, 0.5501, -703.6, 169.3),
+    (0, 50, 23.56, None, None)])
+def test_heat_changes_how_far_a_thin_part_moves(tools, pressure, warmer, exact_mm, pull_n, exact_mpa):
     strip = pull_n is not None
-    doc = _part(tools, f"heated part {warmer}", _box("Part", (100, 20 if strip else 4, 1), (0, 0, 0)))
+    doc = _part(tools, f"heated part {pressure} {warmer}", _box("Part", (100, 20 if strip else 4, 1), (0, 0, 0)))
     out = _run(tools, "run_fea_static", doc_id=doc, material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 15000},
                temperature={"uniform_c": 20 + warmer, "reference_c": 20, "alpha_per_k": 1.2e-5},
                fixtures=["-x", "+x", {"face": "-y", "dofs": [1]}, {"face": "+y", "dofs": [1]}] if strip else ["-x"],
-               loads=[{"face": "+z", "pressure": 0.1} if strip else {"face": "+x", "force": [0, 0, -5]}])
+               loads=[{"face": "+z", "pressure": pressure} if strip else {"face": "+x", "force": [0, 0, -5]}])
     assert any(text.startswith("large_movement") for text in out["warnings"])
-    assert out["summary"]["max_disp_large_movement_mm"] == pytest.approx(exact_mm, rel=0.02)
+    assert out["summary"]["max_disp_large_movement_mm"] == pytest.approx(exact_mm, rel=0.005 if strip else 0.02)
     if strip:
         pull = [support["force_n"][0] + support["stretch_force_n"][0] for support in out["reactions"]["supports"][:2]]
-        assert pull == pytest.approx([-pull_n, pull_n], rel=0.03)
+        assert pull == pytest.approx([-pull_n, pull_n], rel=0.015)
+        assert 0.98 < out["summary"]["max_von_mises_large_movement_mpa"] / exact_mpa < 1.15
 
 
 @pytest.mark.parametrize("load, friction, gap, exact_mm, exact_pull_n", [

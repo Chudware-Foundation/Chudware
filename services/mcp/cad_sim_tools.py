@@ -5862,7 +5862,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         reactions.supports[].stretch_force_n, which force_n does not contain. Size screws and welds there for both.
         summary.max_von_mises_large_movement_mpa is its real peak stress then, lower than max_von_mises_mpa in a sheet
         that stretches and higher in a bar that is pressed while it bends. min_fos counts the higher of the two;
-        min_fos_large_movement is that of the real stress alone. Missing with a temperature and for an arm that bends far.
+        min_fos_large_movement is that of the real stress alone. Near buckling it can be
+        several times higher. Missing for an arm that bends far.
 
         summary.loose_elements appears when a scalar lies on or beside mesh elements that
         hang on the part by their corners only, where stress and movement can be false.

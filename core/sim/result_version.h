@@ -45,7 +45,7 @@
 //    A load or support covers all of a large curved face with a hole in it, and stays on its own side of a thin wall; before,
 //    a fifth of the face could be left out, and a pressure could act on both sides and all but cancel.
 //    The safety factor of a part that moves far counts its real stress; before, it could read 8 % too high for a bar that is pressed
-//    while it bends.
+//    while it bends, and near buckling much more.
 #pragma once
 
 namespace chudware::sim {

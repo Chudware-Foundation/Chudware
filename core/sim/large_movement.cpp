@@ -1,5 +1,7 @@
 #include "sim/large_movement.h"
 
+#include <Eigen/Geometry>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -199,7 +201,7 @@ std::optional<LargeMovement> solved_large_movement(const std::vector<double>& po
                                                    const std::function<Eigen::Matrix<double, 6, 6>(int)>& stiffness_of_element, const Eigen::VectorXd& linear,
                                                    const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& rest, bool elements,
                                                    const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& solve,
-                                                   const std::function<bool(const Eigen::VectorXd&)>& renew, double load_n, int threads,
+                                                   const std::function<bool(const Eigen::VectorXd&)>& renew, const std::vector<double>& held_heat, double load_n, int threads,
                                                    const Eigen::VectorXd& start) {
     const int count_all = static_cast<int>(tets.size() / 10);
     using Forces = Eigen::Matrix<double, 30, 1>;
@@ -226,7 +228,9 @@ std::optional<LargeMovement> solved_large_movement(const std::vector<double>& po
             Strain eta;
             eta << square(0, 0), square(1, 1), square(2, 2), 2 * square(0, 1), 2 * square(1, 2), 2 * square(0, 2);
             out.noalias() += weight * (B.transpose() * (C * (less ? Strain(eta + B * off) : eta)));
-            const Eigen::Matrix3d along = slope * as_matrix(C * (B * moved + eta));
+            Strain stress = C * (B * moved + eta);
+            if (!held_heat.empty()) stress.head<3>().array() -= fea_held_heat_at(&held_heat[4 * static_cast<std::size_t>(e)], 10, g);
+            const Eigen::Matrix3d along = slope * as_matrix(stress);
             for (int i = 0; i < 10; ++i) out.segment<3>(3 * i) += weight * (along * gradient(i));
         }
         return out;
@@ -323,8 +327,14 @@ std::optional<LargeMovement> solved_large_movement(const std::vector<double>& po
         for (int i = 0; i < 30; ++i)
             if (row_of(e, i) < 0) out.held_force_n[3 * static_cast<std::size_t>(tets[10 * static_cast<std::size_t>(e) + i / 3]) + i % 3] += force(i);
     }
-    for (std::size_t n = 0; n + 2 < reduced.size(); n += 3) pull += Eigen::Map<const Eigen::Vector3d>(&out.held_force_n[n]).norm();
-    out.pulls = 0.5 * pull > 0.1 * load_n;  // two supports that pull against each other
+    // How hard the supports pull against each other: that force at both ends of the distance between them. A clamp alone only changes how it
+    // holds the moment of the part, and pulls on nothing.
+    Eigen::AlignedBox3d held;
+    for (std::size_t d = 0; d < reduced.size(); ++d)
+        if (reduced[d] < 0) held.extend(Eigen::Map<const Eigen::Vector3d>(&points[d - d % 3]));
+    for (std::size_t n = 0; n + 2 < reduced.size() && !held.isEmpty(); n += 3)
+        pull += Eigen::Map<const Eigen::Vector3d>(&out.held_force_n[n]).dot(Eigen::Map<const Eigen::Vector3d>(&points[n]) - held.center());
+    out.pulls = std::abs(pull) > 0.1 * load_n * held.diagonal().norm();
     return out;
 }
 
