@@ -144,6 +144,7 @@ struct SteadyLoad;  // load_stiffness.h
 struct FeaStaticResult {
     // With `pressed`: the load factor at which the part buckles, infinity where that is far off. Empty when it was not found.
     std::optional<double> buckles_at;
+    bool buckles_without_sliding = false;  // a part lies loose, and `buckles_at` takes it not to slide
     std::optional<double> buckles_without_friction;  // the same, should the parts slide freely where they touch. Only with friction and no bolts
     bool buckles_before_touching = false;  // buckles_at is that of the parts as they stand before the first gap closes, and they get there first
     // With `pressed`: what the movement of the part does to how it carries the load. Empty when it was not found.

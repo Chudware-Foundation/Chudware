@@ -697,6 +697,18 @@ def test_friction_decides_how_a_loose_post_buckles(tools):
         assert any(text.startswith("held_by_friction") for text in out["warnings"])
 
 
+@pytest.mark.parametrize("load", [1000, 12000])
+def test_a_loose_block_that_can_slide_off_is_not_taken_for_buckling(tools, load):
+    """A block lies loose on a post and carries the load. It can slide, which the study says apart. The post buckles as one with the block on it, at 0.25 pi^2 E I / L^2."""
+    side, length = 10, 200
+    doc = _part(tools, f"loose block on a post {load}", _box("Post", (side, side, length), (0, 0, 0)), _box("Block", (side, side, side), (0, 0, length)))
+    out = _contact_result(tools, _run(tools, "run_fea_contact", doc_id=doc, max_gap_mm=0.1, mesh_size_mm=4, fixtures=["-z"], load=[{"face": "+z", "force": [0, 0, -load]}],
+                                      material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 2000}))
+    exact = math.pi**2 * 2e5 * side**4 / 12 / (4 * (length + side)**2) / load
+    assert out["summary"]["buckling_load_factor"] == pytest.approx(exact, rel=0.02)
+    assert (out["summary"]["min_fos"] is None) == (exact < 1)
+
+
 @pytest.mark.parametrize("gap, helped", [(0.1, False), (0.03, True)])
 def test_a_post_buckles_before_its_sleeve_takes_the_load(tools, gap, helped):
     """The cap of a post comes to rest on a sleeve. Under a load a mm above its end a post of length L buckles where k a tan(k L) = 1, P = k^2 E I."""

@@ -876,6 +876,13 @@ A version between two releases said 2.46 for the last row. A post of 20 x 20 x 3
 33,000 unknowns, and 2.48 and 9.57 on 711,000. There the check takes 18 s of 37, and 52 s of 147 with friction. The loose post of 300 mm from the table above gives 3.49 to 3.50 with friction from 0.02 to 0.3, and 3.49 without. Checked by
 `services/mcp/test_end_to_end_theory_live.py::test_friction_decides_how_a_loose_post_buckles`.
 
+**A part that lies loose** on a face slides off as soon as that face tilts. With nothing but that small spring to hold it, the check finds this as a shape of its own, whose factor
+grows with the root of the spring. Ten times the spring then gives 3.2 times the factor, where buckling grows by less than 0.1. Such a slide is a motion that the study leaves out
+and names in the warning `free_motion`, so the check goes on with the parts not sliding, and the warning says that. A strip of 20 x 2 mm with a loose block on its end read 0.011
+for a load that it carries with a safety factor of 3.3. A block that lies loose on a post of 10 x 10 x 200 mm buckles with it at the load of a post of 210 mm, within 2 %. A post that
+slides between its end blocks keeps the 1.215 of the table. Checked by
+`services/mcp/test_end_to_end_theory_live.py::test_a_loose_block_that_can_slide_off_is_not_taken_for_buckling`.
+
 **Before a gap closes** a part stands without the help of what it touches later. The same solve gives the movement of the parts as they stand then, and with it the load at which
 the first gap closes. Where they buckle at a lower load than that, this factor counts. A post of 8 x 8 x 200 mm with a cap of 10 mm, which comes to rest on a sleeve around the post
 after 0.1 mm, under 10 kN: it gives way at 0.383 times the load, by theory for a load 10 mm above the end of the post at 0.382 times, and the gap would close at 0.64 times. Until
