@@ -739,8 +739,11 @@ def test_a_hole_in_a_very_thin_tube_hardly_changes_where_its_rim_buckles(tools):
     drill = {"op": "add_feature", "feature": {"type": "cylinder", "name": "Hole", "mode": "cut", "at": [radius, 0, height / 3],
                                               "params": {"radius": 1.0, "height": 20.0, "axis": "x"}}}
     doc = _part(tools, "very thin drilled tube", _rod("Body", radius + wall / 2, height), _rod("Bore", radius - wall / 2, height + 20.0, -10.0, "cut"), drill)
-    out = _run(tools, "run_fea_buckling", doc_id=doc, fixtures=["-z"], n_modes=1, load=[{"face": "+z", "force": [0, 0, -2 * math.pi * radius * wall]}],
-               material=ALUMINIUM)
+    out = json.loads(tools["run_fea_buckling"](doc_id=doc, fixtures=["-z"], n_modes=1, material=ALUMINIUM,
+                                               load=[{"face": "+z", "force": [0, 0, -2 * math.pi * radius * wall]}]))
+    if "buckling FEA solve needs an estimated" in str(out.get("error")):
+        pytest.skip("the solve needs about 5 GB, which this machine does not have free")
+    assert out.get("ok"), out
     theory = _free_end_share(radius, wall, height) * 7e4 * wall / (radius * math.sqrt(3 * (1 - 0.3**2)))
     off = out["critical_load_factor"] / theory - 1
     assert -0.02 < off < 0.03, (off, out["mesh_error_percent"])
