@@ -65,5 +65,6 @@ and on which side.
 | Static with contact and friction | A slender part that buckles got a safety factor and no warning | Unsafe: 6.8 for a post that gives way at 1.2 times the load once its ends slide | 0.4.2 and older | after 0.4.2 |
 | Fatigue | A part that the load pulls and then pushes got a life although the push buckles it | Unsafe: a life for a post that gives way at 0.65 times the push | 0.4.2 and older | after 0.4.2 |
 | Static with bolts and friction | The pull of a thin cover that sags did not count for the friction that its bolted faces need | Unsafe: a safety against sliding of 29 for a lid that slides at 0.8 times the load | 0.4.2 and older | after 0.4.2 |
+| Static with yielding metal | A thin sheet that stretches got no warning and no pull on its supports | Unsafe for what holds the sheet: 863 N of pull for a strip of 20 x 1 mm were not shown | 0.4.2 and older | after 0.4.2 |
 
 A solver version stands in every saved result (`result_version`); `core/sim/result_version.h` says when it is raised.

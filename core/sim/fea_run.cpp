@@ -7422,7 +7422,8 @@ static nlohmann::json fea_run_static_impl(
     // Up to a tenth of the buckling load the part bends about as if the load did not press on it sideways, or a fifteenth where the metal may
     // yield (EN 1993-1-1, 5.2.1).
     const double kFarFromBuckling = plastic_enabled ? 15.0 : 10.0;
-    const bool stretches = chudware::sim::counts(r.large, buckles_at);
+    const bool moves_far = chudware::sim::counts(r.large, buckles_at), yields = plastic_report.plastic_fraction > 0.0;
+    const bool stretches = moves_far && !yields;  // the figures are those of metal that does not yield
     constexpr const char* kBuckles = "Not valid: the part buckles under this load";
     const bool gives_factor = !movement.no_margin() && !buckled && loose_at.no_verdict.empty() && no_yield.empty() &&
                               nodes_per_elem != 4;
@@ -8311,6 +8312,11 @@ static nlohmann::json fea_run_static_impl(
                                     "supports hold it from moving inwards they are pulled as well: reactions.supports gives that as stretch_force_n.",
                       bolts.empty() ? "" : " The friction that the bolted faces need counts that pull.");
         out["warnings"].push_back(text);
+    } else if (moves_far && !movement.no_margin()) {
+        if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
+        out["warnings"].push_back("large_movement: the part moves so far that it carries the load in another way than the solve assumes, and parts of it yield besides. "
+                                  "How far it really moves is not known. Where the supports hold it from moving inwards they are pulled as well, and the result "
+                                  "does not show that pull. Use a stiffer part, or check it with a large-movement calculation");
     } else if (movement.large() && !movement.no_margin()) {
         if (!out.contains("warnings") || !out["warnings"].is_array())
             out["warnings"] = json::array();

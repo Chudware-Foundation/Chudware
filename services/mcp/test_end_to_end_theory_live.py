@@ -786,6 +786,21 @@ def test_a_thin_part_says_how_far_it_really_moves(tools, part, load, exact_mm, w
         assert ends == pytest.approx([-pull_n, pull_n], rel=0.03)
 
 
+@pytest.mark.parametrize("yield_mpa", [15000, 250])
+def test_a_strip_that_may_yield_says_that_it_stretches(tools, yield_mpa):
+    """The strip above, told to follow yielding. While it does not yield the answer is the same. Once it does nobody knows the pull, but it says so."""
+    out = _run(tools, "run_fea_static", doc_id=_part(tools, f"strip that may yield {yield_mpa}", _box("Strip", (100, 20, 1), (0, 0, 0))), plasticity=True,
+               material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": yield_mpa}, loads=[{"face": "+z", "pressure": 0.1}],
+               fixtures=["-x", "+x", {"face": "-y", "dofs": [1]}, {"face": "+y", "dofs": [1]}])
+    warning, = [text for text in out["warnings"] if text.startswith("large_movement")]
+    assert ("yield besides" in warning) == (yield_mpa == 250)
+    if yield_mpa == 250:
+        assert "max_disp_large_movement_mm" not in out["summary"]
+        return
+    assert out["summary"]["max_disp_large_movement_mm"] == pytest.approx(0.8969, rel=0.02)
+    assert [support["stretch_force_n"][0] for support in out["reactions"]["supports"][:2]] == pytest.approx([-863.4, 863.4], rel=0.03)
+
+
 # A lid 100 mm wide and 1 mm thick on two blocks, in plane strain with large movement, by CalculiX 2.23 (CPE8, NLGEOM). Its feet lie below the
 # middle of the lid, so the linear result pushes the blocks apart and seems near buckling, where the real lid pulls them together.
 @pytest.mark.parametrize("load, exact_mm, exact_pull_n", [(0.05, 0.6146, 315.9), (0.1, 0.9656, 799.4), (0.5, 2.0828, 3819.3)])

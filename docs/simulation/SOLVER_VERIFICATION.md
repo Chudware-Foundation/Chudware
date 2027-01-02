@@ -1596,7 +1596,8 @@ linear one to what each pressed face has to grip. The pull and the side force of
 grip they change little.
 
 A static result says `large_movement` when this changes the movement by more than 2 %, or when the part moves more than a tenth of its own size. It gives
-no safety factor when it moves more than its size. Not covered: contact without bolts, a gap between bolted parts that closes, yielding, and
+no safety factor when it moves more than its size. A study with yielding gives the same figures while
+nothing yields, and the warning alone once something does. Not covered: contact without bolts, a gap between bolted parts that closes, and
 heat. A part that moves further than in the linear result has to be ten times below its buckling load, and one that moves less three times; nearer to it
 `near_buckling` speaks alone. The pressure is taken to keep its direction.
 

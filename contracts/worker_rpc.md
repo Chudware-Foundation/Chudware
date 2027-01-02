@@ -5923,3 +5923,5 @@ other way round. A fatigue study asks for it when its cycle changes sign. Its `n
 Bolted studies with friction give `summary.max_disp_large_movement_mm`, `stretch_force_n` and the warning `large_movement:`
 too. `friction_needed_n` and `slip_safety_factor` of the clamped faces under `bolts` then count the pull of a cover that
 stretches. `contact.pairs[].friction` stays that of the linear solve.
+A study with `plasticity` and without contact gives the same fields while nothing yields. Once something does, it gives the
+warning `large_movement:` without them.

@@ -171,7 +171,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /139: a flat wall with one quadratic element through it is no longer called underresolved.
 // /140: buckling is checked with solved friction too, and no small spring of the solve props up parts that can slide.
 // /141: a life is withheld where the other end of the load cycle buckles the part.
-// /142: with solved friction too, the faces of a bolted cover have to hold the pull of its sag.
+// /142: with solved friction too, the faces of a bolted cover have to hold the pull of its sag, and studies with yielding
+// look for that pull.
 constexpr const char* kCacheSchema = "chudware-simcache/142";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
