@@ -34,7 +34,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from services import file_lock
+from services import file_lock, native_document
 from services.plm.canonical import canonical_dump
 
 # Container entries we explode to first-class shadow-tree paths.
@@ -135,7 +135,7 @@ def explode_container(
         members = zf.infolist()
         if len(members) > _MAX_ZIP_ENTRIES:
             raise ValueError("container ZIP entry count limit exceeded")
-        declared_total = 0
+        declared_total = geometry_text = 0
         names: set[str] = set()
         for info in members:
             if info.filename in names:
@@ -143,11 +143,18 @@ def explode_container(
             names.add(info.filename)
             if is_derived_entry(info.filename):
                 continue
-            if info.file_size > _MAX_MEMBER_BYTES:
+            # A document may pass the limit by the geometry text of its imports.
+            document = info.filename in native_document.MEMBERS
+            if (not native_document.admitted(info) if document
+                    else info.file_size > _MAX_MEMBER_BYTES):
                 raise ValueError("container ZIP member byte limit exceeded")
             if info.file_size > max(1, info.compress_size) * _MAX_COMPRESSION_RATIO:
                 raise ValueError("container ZIP compression ratio limit exceeded")
-            declared_total += info.file_size
+            text = max(0, info.file_size - _MAX_MEMBER_BYTES) if document else 0
+            geometry_text += text
+            declared_total += info.file_size - text
+            if geometry_text > native_document.MAX_GEOMETRY_TEXT_BYTES:
+                raise ValueError("container ZIP geometry text limit exceeded")
             if declared_total > _MAX_INFLATED_BYTES:
                 raise ValueError("container ZIP aggregate byte limit exceeded")
 
@@ -156,22 +163,26 @@ def explode_container(
             name = info.filename
             if is_derived_entry(name):
                 continue  # solved state — never opened or committed to history
-            limit = min(_MAX_MEMBER_BYTES, _MAX_INFLATED_BYTES - inflated_total)
-            chunks: list[bytes] = []
-            member_size = 0
-            with zf.open(info, "r") as member:
-                while True:
-                    chunk = member.read(min(_READ_CHUNK_BYTES, limit - member_size + 1))
-                    if not chunk:
-                        break
-                    member_size += len(chunk)
-                    if member_size > limit:
-                        raise ValueError("container ZIP inflation byte limit exceeded")
-                    chunks.append(chunk)
-            if member_size != info.file_size:
-                raise ValueError("container ZIP member size mismatch")
-            inflated_total += member_size
-            data = b"".join(chunks)
+            if name in native_document.MEMBERS:
+                data = native_document.read(zf, info, _READ_CHUNK_BYTES)
+                inflated_total += min(len(data), _MAX_MEMBER_BYTES)
+            else:
+                limit = min(_MAX_MEMBER_BYTES, _MAX_INFLATED_BYTES - inflated_total)
+                chunks: list[bytes] = []
+                member_size = 0
+                with zf.open(info, "r") as member:
+                    while True:
+                        chunk = member.read(min(_READ_CHUNK_BYTES, limit - member_size + 1))
+                        if not chunk:
+                            break
+                        member_size += len(chunk)
+                        if member_size > limit:
+                            raise ValueError("container ZIP inflation byte limit exceeded")
+                        chunks.append(chunk)
+                if member_size != info.file_size:
+                    raise ValueError("container ZIP member size mismatch")
+                inflated_total += member_size
+                data = b"".join(chunks)
             if name == _DOCUMENT:
                 doc_bytes = data
             elif name == _THUMBNAIL:

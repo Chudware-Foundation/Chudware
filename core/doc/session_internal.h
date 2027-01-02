@@ -562,6 +562,8 @@ const json& exact_geometry_stats(const CompileResult& r,
 json ops_response(Session& s, const CompileResult& r, const json& id_map, bool with_tess,
                   const CompileResult* display_result = nullptr, bool with_exact = true,
                   bool with_tree = true);
+// Refuses a part with `bytes` of geometry text when no file could hold it, before anyone works on it.
+void require_savable_geometry(std::size_t bytes);
 // The document as the caller of this thread's request wants it in the reply (doc_reply_geometry_text).
 json reply_tree(const json& doc);
 void push_undo_document(Session& s, const json& pre_edit_doc);

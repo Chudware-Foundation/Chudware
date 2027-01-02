@@ -732,8 +732,116 @@ TEST_CASE("stepplus mesh-cache exception does not admit oversized source or unkn
     std::string entry;
     SUBCASE("source document") { entry = "document.json"; }
     SUBCASE("unknown user entry") { entry = "future.bin"; }
-    write_zip(path, {{"meta.json", R"({"container":"aicad.step+/1"})"}, {entry, large}});
+    write_zip(path, {{"meta.json", R"({"container":"aicad.step+/1"})"}, {entry, large}}, MZ_NO_COMPRESSION);
     check_stepplus_limit(path, "per-entry expanded byte limit");
+}
+
+namespace {
+constexpr std::size_t kEntryLimit = 64u * 1024u * 1024u;
+
+// Like the base64 of a B-rep: characters that do not deflate to nothing.
+std::string geometry_text(std::size_t bytes) {
+    static constexpr char kDigits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string text(bytes, 'A');
+    std::uint64_t state = 1;
+    for (char& c : text) {
+        state = state * 6364136223846793005u + 1442695040888963407u;
+        c = kDigits[state >> 58];
+    }
+    return text;
+}
+
+json imported_part(std::string text) {
+    json params = {{"embedded_bodies", 1}};
+    params["embedded_brep"] = std::move(text);
+    return {{"schema", "aicad.part/1"}, {"name", "Large import"},
+            {"features", json::array({{{"id", "f1"}, {"type", "import"}, {"params", std::move(params)}}})}};
+}
+
+// Makes the archive say that an entry of `name` holds `bytes`, which nothing has to be inflated for.
+void declare_size(const fs::path& path, const std::string& name, std::uint32_t bytes) {
+    std::string raw;
+    { std::ifstream in(path, std::ios::binary); raw.assign(std::istreambuf_iterator<char>(in), {}); }
+    const std::size_t at = raw.rfind(name);  // the central directory is at the end
+    REQUIRE(at != std::string::npos);
+    REQUIRE(raw.compare(at - 46, 4, "PK\x01\x02") == 0);
+    for (int i = 0; i < 4; ++i) raw[at - 46 + 24 + i] = static_cast<char>(bytes >> (8 * i) & 0xff);
+    std::ofstream(path, std::ios::binary) << raw;
+}
+}  // namespace
+
+// A part from a closed mesh of 40,000 triangles could not be saved: its geometry is text in the document.
+TEST_CASE("a document passes the entry limit by the geometry text of its imports") {
+    const fs::path path = tmp_path("large_import.step+");
+    const json doc = imported_part(geometry_text(kEntryLimit + 1000));
+    std::map<std::string, std::string> extra{{"future/user.bin", "kept"}};
+    chudware::doc::stepplus_save(doc, path.string(), extra);
+    const auto loaded = chudware::doc::stepplus_open(path.string());
+    CHECK((loaded.doc == doc));  // in brackets: a failure must not print it
+    CHECK(loaded.extra.at("future/user.bin") == "kept");
+    // It takes no more of the limit for the whole file than any entry may.
+    CHECK(chudware::doc::stepplus_optional_cache_budget(doc, extra) > 190u * 1024u * 1024u);
+    std::error_code ec;
+    fs::remove(path, ec);
+}
+
+TEST_CASE("a document above the entry limit is refused for anything but plausible geometry text") {
+    const fs::path path = tmp_path("hostile_import.step+");
+    const std::string meta = R"({"container":"aicad.step+/1"})";
+    SUBCASE("text that deflates to almost nothing") {
+        write_zip(path, {{"meta.json", meta},
+                         {"document.json", imported_part(std::string(kEntryLimit + 1000, 'A')).dump()}});
+        check_stepplus_limit(path, "compression ratio limit");
+    }
+    SUBCASE("geometry text beside an oversized structure") {
+        std::string text = imported_part("AAAA").dump();
+        text.insert(1, "\"list\":[0" + [] {
+            std::string zeros;
+            while (zeros.size() <= kEntryLimit) zeros += ",0,0,0,0,0,0,0,0";
+            return zeros;
+        }() + "],");
+        write_zip(path, {{"meta.json", meta}, {"document.json", text}}, MZ_NO_COMPRESSION);
+        check_stepplus_limit(path, "per-entry expanded byte limit");
+    }
+    SUBCASE("a key that only looks like the one of the geometry") {
+        json doc = imported_part("AAAA");
+        doc["note"] = "\"embedded_brep\":\"" + std::string(kEntryLimit, 'A') + "\"";
+        write_zip(path, {{"meta.json", meta}, {"document.json", doc.dump()}}, MZ_NO_COMPRESSION);
+        check_stepplus_limit(path, "per-entry expanded byte limit");
+    }
+    SUBCASE("more text than a file may hold") {
+        write_zip(path, {{"meta.json", meta}, {"document.json", imported_part("AAAA").dump()}});
+        declare_size(path, "document.json",
+                     static_cast<std::uint32_t>(kEntryLimit + chudware::doc::kMaxGeometryTextBytes + 1));
+        check_stepplus_limit(path, "geometry text limit");
+    }
+    SUBCASE("more text than a file may hold, in two members") {
+        const std::string doc = imported_part("AAAA").dump();
+        write_zip(path, {{"meta.json", meta}, {"document.json", doc}, {"recovery/assembly_sources.json", doc}});
+        const auto half = static_cast<std::uint32_t>(kEntryLimit + chudware::doc::kMaxGeometryTextBytes / 2 + 1);
+        declare_size(path, "document.json", half);
+        declare_size(path, "recovery/assembly_sources.json", half);
+        // The ratio of the first member is checked before the second member is added.
+        check_stepplus_limit(path, "compression ratio limit");
+    }
+}
+
+TEST_CASE("a save refuses an oversized document without geometry and keeps the file") {
+    const fs::path path = tmp_path("oversized_notes.step+");
+    const json small = {{"schema", "aicad.part/1"}, {"name", "Before"}};
+    chudware::doc::stepplus_save(small, path.string(), {});
+    json doc = imported_part("AAAA");
+    doc["note"] = geometry_text(kEntryLimit);
+    try {
+        chudware::doc::stepplus_save(doc, path.string(), {});
+        FAIL("a file that does not open was saved");
+    } catch (const chudware::doc::OpError& e) {
+        CHECK(e.code == "io_error");
+        CHECK(std::string(e.what()).find("exceed archive limits") != std::string::npos);
+    }
+    CHECK(chudware::doc::stepplus_open(path.string()).doc == small);
+    std::error_code ec;
+    fs::remove(path, ec);
 }
 
 TEST_CASE("stepplus opens its own save whose geometry.step snapshot exceeds the entry cap") {

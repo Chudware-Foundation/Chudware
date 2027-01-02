@@ -76,6 +76,9 @@ nlohmann::json stepplus_read_document(const std::string& path);
 StepPlusDoc stepplus_open_component(const std::string& path);
 // The most an entry of these containers may hold, apart from stored geometry caches.
 inline constexpr std::size_t kMaxEditableEntryBytes = 64u * 1024u * 1024u;
+// What the geometry text of imports (`embedded_brep`) may take beside that in the members that hold
+// documents, all of them in one file together (contracts/stepplus.md §50).
+inline constexpr std::size_t kMaxGeometryTextBytes = 960u * 1024u * 1024u;
 
 // Shared editable-container machinery used by .step+ and standalone .draw+.
 // `container` is the exact meta.json identity (for example "aicad.draw+/1");

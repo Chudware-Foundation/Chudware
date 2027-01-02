@@ -45,6 +45,16 @@ inline const nlohmann::json* geometry_text_holder(const nlohmann::json& feature)
     return holds(feature) ? &feature : nullptr;
 }
 
+// Whether a string stands in JSON as it is, without escapes. Base64 does.
+inline bool is_plain_text(std::string_view text) {
+    unsigned odd = 0;
+    for (const char c : text) {
+        const auto byte = static_cast<unsigned char>(c);
+        odd |= static_cast<unsigned>((byte < 0x20) | (byte > 0x7e) | (byte == '"') | (byte == '\\'));
+    }
+    return !odd;
+}
+
 // Bytes of all geometry text in a document; 0 for most.
 inline std::size_t geometry_text_bytes(const nlohmann::json& doc) {
     std::size_t bytes = 0;
@@ -122,12 +132,7 @@ private:
     void field(const std::string& key, const nlohmann::json& value, int level) {
         if (key != kGeometryText || !value.is_string()) return plain(value, level);
         const auto& text = value.get_ref<const std::string&>();
-        unsigned odd = 0;
-        for (const char c : text) {
-            const auto byte = static_cast<unsigned char>(c);
-            odd |= static_cast<unsigned>((byte < 0x20) | (byte > 0x7e) | (byte == '"') | (byte == '\\'));
-        }
-        if (odd) return plain(value, level);  // not base64
+        if (!is_plain_text(text)) return plain(value, level);  // not base64
         write_("\"", 1);
         put(text);
         write_("\"", 1);
@@ -156,6 +161,14 @@ private:
 template <class Write>
 void write_document_json(const nlohmann::json& doc, Write write, int indent = -1, const char* skip = nullptr) {
     DocumentJsonWriter<Write>(std::move(write), indent, skip).document(doc);
+}
+
+// Size of doc.dump(indent), without writing the geometry text anywhere.
+inline std::size_t document_json_bytes(const nlohmann::json& doc, int indent = -1) {
+    std::size_t bytes = 0;
+    if (!doc.is_object()) return doc.dump(indent).size();
+    write_document_json(doc, [&bytes](const char*, std::size_t size) { bytes += size; }, indent);
+    return bytes;
 }
 
 // doc.dump(indent) without the spare memory of a string that grows, when the document is large.

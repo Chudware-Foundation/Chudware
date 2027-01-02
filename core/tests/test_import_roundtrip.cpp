@@ -1321,6 +1321,48 @@ TEST_CASE("saved .step+ survives source deletion; open/import route by extension
     fs::remove(native);
 }
 
+// A closed mesh of 40,000 triangles makes a document this large. A box with text after it does too, without
+// the minutes and the memory of the mesh.
+TEST_CASE("a part whose imported geometry makes its document larger than 64 MiB is saved and opens again") {
+    using namespace chudware::doc;
+    std::string text;
+    double height = 30.0;
+    // Without the padding of base64 more can follow. The kernel reads to the end of the shape.
+    do text = shape_to_brep_b64(BRepPrimAPI_MakeBox(10.0, 20.0, height += 0.125).Shape());
+    while (text.back() == '=');
+    text.reserve(68'000'000);
+    std::uint64_t state = 1;
+    while (text.size() < 68'000'000 - 4) {
+        state = state * 6364136223846793005u + 1442695040888963407u;
+        for (int i = 0; i < 4; ++i)
+            text += "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[state >> (58 - 6 * i) & 63];
+    }
+    const std::string id = doc_new("part", "LargeImport").at("doc_id");
+    json params = {{"source_path", "gone.step"}, {"format", "step"}, {"embedded_bodies", 1}};
+    params["embedded_brep"] = text;
+    doc_apply_ops(id, -1, json::array({{{"op", "add_feature"},
+        {"feature", {{"type", "import"}, {"name", "Scan"}, {"params", std::move(params)}}}}}), false);
+    const fs::path path = tmp("large_document.step+"), snapshot = tmp("large_document_recovery.step+");
+    doc_save(id, snapshot.string(), /*preserve_path=*/true);  // what an autosave writes
+    doc_save(id, path.string());
+    doc_close(id);
+    for (const auto& file : {path, snapshot}) {
+        mz_zip_archive zip{};
+        REQUIRE(mz_zip_reader_init_file(&zip, file.string().c_str(), 0));
+        mz_zip_archive_file_stat stat{};
+        REQUIRE(mz_zip_reader_file_stat(&zip, mz_zip_reader_locate_file(&zip, "document.json", nullptr, 0), &stat));
+        CHECK(stat.m_uncomp_size > 64u * 1024u * 1024u);
+        mz_zip_reader_end(&zip);
+        const json opened = doc_open(file.string(), true);
+        const std::string again = opened.at("doc_id");
+        CHECK(body_count(opened) == 1);
+        CHECK(opened.at("exact").at("volume_mm3").get<double>() == doctest::Approx(200.0 * height));
+        CHECK((opened.at("tree").at("features").at(0).at("params").at("embedded_brep") == text));
+        doc_close(again);
+        fs::remove(file);
+    }
+}
+
 TEST_CASE("modern SolidWorks part becomes native geometry and meshes with Polyhedral-FEA") {
     using chudware::doc::doc_import_file;
     using chudware::doc::doc_open;

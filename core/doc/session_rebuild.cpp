@@ -2355,6 +2355,7 @@ json apply_ops_locked(Session& s, long base_revision, const json& input_ops, boo
         } catch (...) { /* keep last-good ground points */ }
     }
 
+    require_savable_geometry(geometry_text_bytes(working));
     std::vector<std::string> errs = validate_document(working, reject_unknown);
     if (!errs.empty()) {
         std::string joined;
@@ -2816,6 +2817,22 @@ json doc_eval_model_history(const std::string& doc_id, const json& params) {
 }
 
 void doc_reply_geometry_text(bool keep) { t_reply_geometry_text = keep; }
+
+static std::atomic<std::size_t> g_geometry_text_limit{kMaxGeometryTextBytes};
+
+std::size_t set_geometry_text_limit(std::size_t bytes) { return g_geometry_text_limit.exchange(bytes); }
+
+void session_detail::require_savable_geometry(std::size_t bytes) {
+    const std::size_t limit = g_geometry_text_limit;
+    if (bytes <= limit) return;
+    const auto mb = [](std::size_t size) { return std::to_string(size / 1000000) + " MB"; };
+    throw OpError("geometry_too_large",
+                  "The imported geometry of this part would take " + mb(bytes) +
+                      " in its file, which holds at most " + mb(limit) +
+                      ", so the part could not be saved. Import a simpler version or fewer bodies, or "
+                      "split the geometry over several parts of an assembly.",
+                  {{"reason", "file_size"}, {"bytes", bytes}, {"limit", limit}});
+}
 
 void doc_mark_history_published(const std::string& doc_id) {
     // Pin before taking the document lock, just as other registry readers do.

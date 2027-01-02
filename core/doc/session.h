@@ -989,6 +989,9 @@ void doc_mark_history_published(const std::string& doc_id);
 // Whether replies of this thread's current request carry the geometry text of imports in `tree`
 // (contracts/worker_rpc.md, omit_geometry_text). The dispatcher sets it for every request.
 void doc_reply_geometry_text(bool keep);
+// Test hook: the geometry text a part may hold, which is what a file can hold (kMaxGeometryTextBytes).
+// Returns the previous limit.
+std::size_t set_geometry_text_limit(std::size_t bytes);
 
 // Kinematic motion study: drive one angle/distance mate across [start, stop] in
 // `steps` samples, solve the assembly mate graph on an immutable document snapshot,

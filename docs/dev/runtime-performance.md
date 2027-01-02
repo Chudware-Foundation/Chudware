@@ -1694,7 +1694,7 @@ measured without the change under [Memory while saving and opening a part](#memo
 | small edit | 451 → 229, 0.9 → 0.25 s | 1,237 → 618, 2.0 → 0.7 s | 137 → 126 |
 | undo | 451 → 350, 1.1 → 0.6 s | 1,196 → 771, 2.5 → 1.4 s | 133 → 114 |
 | change of tab | 483 → 161, 0.7 → 0.1 s | 1,135 → 363, 1.5 → 0.3 s | 110 → 87 |
-| save | 703 → 576, 5.1 → 3.8 s | refused, see below | 149 → 138 |
+| save | 703 → 576, 5.1 → 3.8 s | refused, see [below](#saving-a-part-with-a-large-import) | 149 → 138 |
 | open again | 414 → 345, 1.3 → 0.8 s | | 113 → 106 |
 | at rest after the edits | 218 → 155 | 505 → 345 | 93 → 87 |
 
@@ -1712,8 +1712,40 @@ An ordinary part takes the same memory and time as before, and the 3D view and t
 paste, configurations, saving and opening in the old engine, the new one, and the new one with short replies.
 Replies and files were the same apart from the text, and each engine opened the files of the other.
 
-`document.json` of the larger mesh is 85 MB, above the 64 MB a file may have in one entry, so it cannot be saved,
-before and after this change. Tools of the agent still get the text in their replies.
+Tools of the agent still get the text in their replies.
+
+#### Saving a part with a large import
+
+The geometry text of an import took `document.json` past the 64 MiB a file may have in one entry from about 38,000
+curved triangles on. Such a part opened and could be edited, but saving failed after 9 s (`required document and
+build-state payloads exceed archive limits`), and so did every autosave, which only the log of the service said.
+After a crash nothing was left of it.
+
+* A document may now be larger by the geometry text it holds, up to 960 MiB of it (`contracts/stepplus.md` §50).
+  Everything else in a file has the limits it had, and a document up to 64 MiB is written as before, to the byte.
+* The reader takes the text out of the document before it parses the rest (`parse_document`, `core/doc/stepplus.cpp`),
+  because `json::parse` holds a long string three times over.
+* An import that would exceed the new limit is refused when it is opened, as a mesh reference for STL, OBJ and PLY.
+
+Service with tcmalloc, 24 MB when it starts, parts from a curved closed STL: peak in MB and seconds.
+
+| Step | 19,880 triangles | 40,000 | 49,950 | 99,856 |
+| --- | ---: | ---: | ---: | ---: |
+| autosave | 593, 3.8 → 593, 4.2 s | refused → 1,177, 8.7 s | refused → 1,463, 11.0 s | 2,868, 21.7 s |
+| save | 607, 3.9 → 593, 4.2 s | refused → 1,203, 8.0 s | refused → 1,463, 10.5 s | 2,871, 22.0 s |
+| save again | 469, 1.5 → 544, 1.5 s | 1,202, 3.1 s | 1,477, 3.7 s | 1,666, 7.2 s |
+| open again | 365, 0.8 → 221, 0.6 s | 393, 1.3 s | 514, 1.3 s | 2,246, 7.2 s |
+| `document.json`, in the file | 34.1, 10.2 MB | 69.4, 19.7 MB | 86.4, 28.4 MB | 173.1, 53.8 MB |
+| file | 40.4 MB | 80.1 MB | 109.7 MB | 123.2 MB |
+
+The peak of a save is the STEP model of `geometry.step`, not the document. The part of 99,856 triangles has no room
+left for its display mesh in the 256 MiB a file may hold beside the geometry text, and is meshed when it opens.
+
+Compressing the text in the document, or a member of its own for it, was ruled out. With the B-rep deflated before
+base64 the document of 49,950 triangles has 27 MB in place of 86, but earlier versions would open such a file
+without its geometry unless the container version changed, and a file they can read must not change. The file itself
+would shrink by no more than 8 MB, as the archive compresses the text already.
+
 ### Chamfers and fillets on plates with many holes
 
 OCCT's blend builder and its self-intersection check go through every edge of a flat face for each

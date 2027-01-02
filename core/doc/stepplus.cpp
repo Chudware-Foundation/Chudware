@@ -21,6 +21,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -101,6 +102,8 @@ constexpr mz_uint kMaxArchiveEntries = 4096;
 constexpr mz_uint64 kMaxEntryExpandedBytes = kMaxEditableEntryBytes;
 constexpr mz_uint64 kMaxArchiveExpandedBytes = 256ull * 1024ull * 1024ull;
 constexpr mz_uint64 kMaxCompressionRatio = 200;
+// For a document above the limit of other entries. Geometry text deflates to about a third.
+constexpr mz_uint64 kMaxLargeDocumentRatio = 20;
 // A 3MF holds its meshes as XML, several times the size of the same mesh in a cache.
 constexpr mz_uint64 kMaxExchangeExpandedBytes = 1024ull * 1024ull * 1024ull;
 
@@ -115,6 +118,86 @@ bool is_known_entry(const std::string& name, bool owns_geometry_step) {
     return name == "thumbnail.png" || name == "meta.json" ||
            name == "document.json" ||
            (owns_geometry_step && name == "geometry.step");
+}
+
+// Members that hold documents, and with them the geometry text of imports.
+bool holds_document(const std::string& name) {
+    return name == "document.json" || name == "source/document.json" ||
+           name == "recovery/assembly_sources.json";
+}
+
+// What a member takes of the limit for the whole archive. Geometry text has a limit of its own.
+mz_uint64 budgeted_bytes(const std::string& name, mz_uint64 size) {
+    return holds_document(name) ? std::min(size, kMaxEntryExpandedBytes) : size;
+}
+
+mz_uint64 compression_limit(const std::string& name, mz_uint64 size) {
+    return holds_document(name) && size > kMaxEntryExpandedBytes ? kMaxLargeDocumentRatio
+                                                                 : kMaxCompressionRatio;
+}
+
+// Whether a file can hold a document of `bytes`, of which `geometry` are geometry text.
+bool document_fits(mz_uint64 bytes, mz_uint64 geometry) {
+    return bytes <= kMaxEntryExpandedBytes || (bytes - geometry <= kMaxEntryExpandedBytes &&
+                                               bytes - kMaxEntryExpandedBytes <= kMaxGeometryTextBytes);
+}
+
+// Calls found(begin, size) for each geometry text in the JSON of a document.
+template <class Found>
+void each_geometry_text(std::string_view text, Found found) {
+    // No other string can contain the key with its quotes, which would be escaped there.
+    static constexpr std::string_view kKey = "\"embedded_brep\"";
+    for (std::size_t at = 0; (at = text.find(kKey, at)) != std::string_view::npos;) {
+        at = text.find_first_not_of(" \t\r\n:", at + kKey.size());
+        if (at == std::string_view::npos) return;
+        if (text[at] != '"') continue;
+        const std::size_t end = text.find('"', ++at);
+        if (end == std::string_view::npos) return;
+        if (is_plain_text(text.substr(at, end - at))) found(at, end - at);
+        at = end;
+    }
+}
+
+// A document may pass the limit of an entry by its geometry text alone: parsed, that takes the memory
+// of its size, where a list of small values takes many times that.
+void check_document_text(const std::string& name, std::string_view text,
+                         const std::string& format_name) {
+    if (!holds_document(name) || text.size() <= kMaxEntryExpandedBytes) return;
+    std::size_t other = text.size();
+    each_geometry_text(text, [&other](std::size_t, std::size_t size) { other -= size; });
+    if (other > kMaxEntryExpandedBytes)
+        archive_limit_error("per-entry expanded byte limit", format_name);
+}
+
+// json::parse(text), which it frees. The parser would hold the geometry text three times over, so
+// that is taken out before and put back after: a number stands for it meanwhile.
+json parse_document(std::string& text) {
+    std::vector<std::string> texts;
+    std::string rest;
+    std::size_t from = 0;
+    each_geometry_text(text, [&](std::size_t at, std::size_t size) {
+        rest.append(text, from, at - from).append(std::to_string(texts.size()));
+        texts.emplace_back(text, at, size);
+        from = at + size;
+    });
+    if (texts.empty()) return json::parse(text);
+    rest.append(text, from, std::string::npos);
+    std::string().swap(text);
+    json doc = json::parse(rest);
+    // Not by recursion: a damaged file can nest deeper than the stack.
+    for (std::vector<json*> open{&doc}; !open.empty();) {
+        json& value = *open.back();
+        open.pop_back();
+        for (auto it = value.begin(); value.is_structured() && it != value.end(); ++it) {
+            if (it->is_structured()) open.push_back(&*it);
+            if (!value.is_object() || !it->is_string() || it.key() != kGeometryText) continue;
+            auto& number = it->get_ref<std::string&>();
+            std::size_t i = texts.size();
+            std::from_chars(number.data(), number.data() + number.size(), i);
+            if (i < texts.size()) number = std::move(texts[i]);
+        }
+    }
+    return doc;
 }
 
 bool is_geometry_cache(const std::string& name) {
@@ -784,14 +867,14 @@ mz_uint64 optional_cache_budget(std::size_t document_bytes, std::size_t meta_byt
         budget = bytes > budget ? 0 : budget - bytes;
     };
     if (owns_geometry_step) reserve_payload(2048); // bounded provenance envelope
-    reserve_payload(document_bytes);
+    reserve_payload(budgeted_bytes("document.json", document_bytes));
     reserve_payload(meta_bytes);
     reserve_payload(thumb_bytes);
     for (const auto& [name, data] : members) {
         if ((owns_geometry_step && name == "geometry.step") ||
             (!is_known_entry(name, owns_geometry_step) &&
              !(owns_geometry_step && is_optional_cache(name))))
-            reserve_payload(data.size());
+            reserve_payload(budgeted_bytes(name, data.size()));
     }
     return budget;
 }
@@ -879,7 +962,7 @@ static bool add_deflated(mz_zip_archive& zip, const char* name, const std::strin
         deflated += piece;
         piece = {};
     }
-    if (data.size() / deflated.size() > kMaxCompressionRatio)
+    if (data.size() / deflated.size() > compression_limit(name, data.size()))
         return mz_zip_writer_add_mem(&zip, name, data.data(), data.size(), MZ_NO_COMPRESSION);
     const mz_ulong crc = mz_crc32(MZ_CRC32_INIT,
                                   reinterpret_cast<const unsigned char*>(data.data()), data.size());
@@ -936,7 +1019,7 @@ static mz_uint64 admit_archive(mz_zip_archive& zip, bool owns_geometry_step,
     const bool read_only = mode == NativeReadMode::Document || mode == NativeReadMode::Component;
     const mz_uint count = mz_zip_reader_get_num_files(&zip);
     if (count > kMaxArchiveEntries) archive_limit_error("entry count limit", format_name);
-    mz_uint64 aggregate_expanded = 0;
+    mz_uint64 aggregate_expanded = 0, geometry_text = 0;
     std::set<std::string> entry_names;
     for (mz_uint i = 0; i < count; ++i) {
         mz_zip_archive_file_stat st;
@@ -970,14 +1053,18 @@ static mz_uint64 admit_archive(mz_zip_archive& zip, bool owns_geometry_step,
             continue;
         const bool recovery_brep = owns_geometry_step && is_recovery_brep(st.m_filename) &&
                                    st.m_method == 0 && st.m_comp_size == st.m_uncomp_size;
-        if (st.m_uncomp_size > (recovery_brep ? kMaxArchiveExpandedBytes : kMaxEntryExpandedBytes))
+        const mz_uint64 size = budgeted_bytes(st.m_filename, st.m_uncomp_size);
+        if (size > (recovery_brep ? kMaxArchiveExpandedBytes : kMaxEntryExpandedBytes))
             archive_limit_error("per-entry expanded byte limit", format_name);
-        if (st.m_uncomp_size > kMaxArchiveExpandedBytes ||
-            aggregate_expanded > kMaxArchiveExpandedBytes - st.m_uncomp_size)
+        if (st.m_uncomp_size - size > kMaxGeometryTextBytes - geometry_text)
+            archive_limit_error("geometry text limit", format_name);
+        geometry_text += st.m_uncomp_size - size;
+        if (size > kMaxArchiveExpandedBytes || aggregate_expanded > kMaxArchiveExpandedBytes - size)
             archive_limit_error("aggregate expanded byte limit", format_name);
-        aggregate_expanded += st.m_uncomp_size;
+        aggregate_expanded += size;
         if (st.m_uncomp_size != 0 &&
-            (st.m_comp_size == 0 || st.m_uncomp_size / st.m_comp_size > kMaxCompressionRatio))
+            (st.m_comp_size == 0 || st.m_uncomp_size / st.m_comp_size >
+                                        compression_limit(st.m_filename, st.m_uncomp_size)))
             archive_limit_error("compression ratio limit", format_name);
     }
     return aggregate_expanded;
@@ -1076,20 +1163,24 @@ static std::string editable_container_save_impl(const json& doc, const std::stri
     // a build cache that the next open can no longer admit.
     if (owns_geometry_step) {
         mz_uint64 required = 2048;
-        auto reserve = [&](std::size_t size, bool large_cache) {
+        static constexpr const char* kTooLarge =
+            "doc_save: required document and build-state payloads exceed archive limits";
+        auto reserve = [&](mz_uint64 size, bool large_cache) {
             if ((!large_cache && size > kMaxEntryExpandedBytes) ||
                 size > kMaxArchiveExpandedBytes - required)
-                io_error("doc_save: required document and build-state payloads exceed archive limits");
+                io_error(kTooLarge);
             required += size;
         };
-        reserve(document.size(), false);
+        if (!document_fits(document.size(), geometry_text_bytes(doc))) io_error(kTooLarge);
+        reserve(budgeted_bytes("document.json", document.size()), false);
         reserve(meta_json.size(), false);
         reserve(thumb.size(), false);
         for (const auto& [name, data] : members) {
             if (is_known_entry(name, owns_geometry_step) || is_optional_cache(name) ||
                 name == "cache.provenance") continue;
-            reserve(data.size(), (is_geometry_cache(name) || is_recovery_brep(name)) &&
-                                 data.size() > kMaxEntryExpandedBytes);
+            reserve(budgeted_bytes(name, data.size()),
+                    (is_geometry_cache(name) || is_recovery_brep(name)) &&
+                        data.size() > kMaxEntryExpandedBytes);
         }
     }
 
@@ -1189,6 +1280,9 @@ static std::string editable_container_save_impl(const json& doc, const std::stri
     }
 
     try {
+        check_document_text("document.json", document, format_name);
+        for (const auto& [name, data] : members)
+            if (data.text) check_document_text(name, *data.text, format_name);
         admit_archive(zip, owns_geometry_step, format_name, NativeReadMode::Open);
     } catch (const OpError& e) {
         mz_zip_writer_end(&zip);
@@ -1267,7 +1361,7 @@ std::size_t stepplus_optional_cache_budget(const json& doc,
     const auto th = extra.find("thumbnail.png");
     const std::size_t thumb_bytes = th != extra.end() ? th->second.size() : placeholder_bytes;
     return static_cast<std::size_t>(optional_cache_budget(
-        editable_document_json(doc).size(), container_meta(doc, kContainer, kind).dump(2).size(),
+        document_json_bytes(doc, 2), container_meta(doc, kContainer, kind).dump(2).size(),
         thumb_bytes, all_members(extra, large), /*owns_geometry_step=*/true));
 }
 
@@ -1364,8 +1458,9 @@ static StepPlusDoc editable_container_open_impl(const std::string& path,
         mz_zip_reader_end(&zip);
         io_error("not a " + format_name + " container: document.json missing");
     }
+    check_document_text("document.json", doc_bytes, format_name);
     try {
-        result.doc = json::parse(doc_bytes);
+        result.doc = parse_document(doc_bytes);
     } catch (const std::exception& e) {
         mz_zip_reader_end(&zip);
         io_error(std::string("doc_open: bad document.json: ") + e.what());
@@ -1463,7 +1558,10 @@ static StepPlusDoc editable_container_open_impl(const std::string& path,
             if (owns_geometry_step && is_geometry_cache(name)) result.skipped[name] = "extract_failed";
             continue;
         }
-        if (!apart) result.extra.emplace(name, std::move(data));
+        if (!apart) {
+            check_document_text(name, data, format_name);
+            result.extra.emplace(name, std::move(data));
+        }
     }
 
     mz_zip_reader_end(&zip);
@@ -2443,7 +2541,7 @@ BuildStateWriteback stepplus_write_build_state(const std::string& path,
         std::string doc_bytes(static_cast<const char*>(doc_heap), doc_size);
         mz_free(doc_heap);
         try {
-            const json authored = json::parse(doc_bytes);
+            const json authored = parse_document(doc_bytes);
             if (stepplus_doc_hash(authored) != doc_hash) return refuse("document_changed");
             manifest["doc_hash"] = util::sha256_hex(editable_document_json(authored));
             list_local_geometry(manifest, authored);
@@ -2509,7 +2607,7 @@ BuildStateWriteback stepplus_write_build_state(const std::string& path,
         mz_zip_archive_file_stat st;
         if (!mz_zip_reader_file_stat(&src, i, &st)) return refuse("io_error: bad archive metadata");
         if (is_build_state(st.m_filename)) continue;
-        reserve(st.m_uncomp_size);
+        reserve(budgeted_bytes(st.m_filename, st.m_uncomp_size));
         kept.push_back(i);
     }
     for (const auto& [name, data] : entries)
