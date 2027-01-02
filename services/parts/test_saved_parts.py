@@ -245,3 +245,32 @@ def test_parts_that_only_share_a_name_are_kept_apart(tmp_path):
         path.write_text(STEP.replace("'x'", f"'{folder}'"))
         paths.append(records_path(save(cad_path=str(path))).read_text())
     assert paths[0] != paths[1] and len(records()) == 5
+
+
+LONG = "Corrosion-Resistant Ultra-Coated Grade 8 Steel Hex Head Screw with Extra Long Shoulder, 1/2-13 Thread, 3 Inch, "
+
+
+@pytest.mark.parametrize("name", [LONG * 2, "CON", "aux.1", "LPT1"])
+def test_the_stored_cad_file_has_a_name_windows_takes(tmp_path, name):
+    source = tmp_path / "model.step"
+    source.write_text(STEP)
+    stored = records_path(save(cad_path=str(source), name=name, supplier="NUL", part_number=name[:120]))
+    root = vendor_parts.paths.VENDOR_PARTS.resolve()
+    parts = stored.resolve().relative_to(root).parts
+    assert len(str(Path(*parts))) < 160
+    assert not any(p.split(".")[0] in ("con", "aux", "nul", "lpt1") for p in parts)
+    assert stored.read_text() == STEP
+
+
+def test_long_names_with_the_same_start_do_not_share_a_file(tmp_path):
+    source = tmp_path / "model.step"
+    source.write_text(STEP)
+    a, b = (records_path(save(cad_path=str(source), part_number=LONG[:90] + end)) for end in "ab")
+    assert a != b and a.is_file() and b.is_file()
+
+
+def test_names_in_other_scripts_are_kept_apart():
+    names = ["ねじ", "ボルト", "ピン"]   # one registry key for all: it keeps only plain letters
+    for n, name in enumerate(names):
+        assert save(product_url=f"https://example.com/{n}", name=name)["ok"]
+    assert sorted(r["title"].split(" ")[0] for r in records()) == sorted(names)
