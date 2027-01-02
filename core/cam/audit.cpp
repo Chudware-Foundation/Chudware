@@ -9,7 +9,6 @@
 #include <cstdio>
 #include <limits>
 #include <set>
-#include <sstream>
 #include <unordered_set>
 
 #include "cam/feeds.h"
@@ -138,19 +137,19 @@ void stock_box(const Stock& st, Vec3& lo, Vec3& hi) {
     // session jobs under test use explicit Box).
     lo = st.min;
     hi = st.max;
-    if (st.type == StockType::FromSolid && !st.solid.verts.empty()) {
-        lo = st.solid.verts[0];
-        hi = st.solid.verts[0];
-        for (const auto& v : st.solid.verts) {
+    if (st.type == StockType::FromSolid && !st.solid->verts.empty()) {
+        lo = st.solid->verts[0];
+        hi = st.solid->verts[0];
+        for (const auto& v : st.solid->verts) {
             lo.x = std::min(lo.x, v.x); lo.y = std::min(lo.y, v.y); lo.z = std::min(lo.z, v.z);
             hi.x = std::max(hi.x, v.x); hi.y = std::max(hi.y, v.y); hi.z = std::max(hi.z, v.z);
         }
     }
 }
 
-double toolpath_tool_radius(const Job& job, const std::vector<Toolpath>& tps) {
+double toolpath_tool_radius(const Job& job, const std::vector<std::reference_wrapper<const Toolpath>>& tps) {
     double r = 0;
-    for (const auto& tp : tps) {
+    for (const Toolpath& tp : tps) {
         const Tool* t = job.tools.find(tp.tool_number);
         if (t) r = std::max(r, t->effective_radius());
     }
@@ -170,30 +169,23 @@ void program_box(const Setup& setup, const Operation* op, Vec3& lo, Vec3& hi) {
             }
 }
 
-void toolpath_bbox(const std::vector<Toolpath>& tps, Vec3& lo, Vec3& hi, bool& any) {
-    any = false;
-    for (const auto& tp : tps) {
-        if (tp.moves.empty() && tp.bbox_min.x > tp.bbox_max.x) continue;
-        Vec3 a = tp.bbox_min, b = tp.bbox_max;
-        // Prefer live move extents when bbox stats look uninitialized.
-        if (!(a.x <= b.x && a.y <= b.y && a.z <= b.z) ||
-            (a.x == 0 && a.y == 0 && a.z == 0 && b.x == 0 && b.y == 0 && b.z == 0 && !tp.moves.empty())) {
-            a = {1e300, 1e300, 1e300};
-            b = {-1e300, -1e300, -1e300};
-            bool got = false;
-            for (const auto& mv : tp.moves) {
-                a.x = std::min(a.x, mv.to.x); a.y = std::min(a.y, mv.to.y); a.z = std::min(a.z, mv.to.z);
-                b.x = std::max(b.x, mv.to.x); b.y = std::max(b.y, mv.to.y); b.z = std::max(b.z, mv.to.z);
-                got = true;
-            }
-            if (!got) continue;
+// False when the toolpath has no extents.
+bool toolpath_bbox(const Toolpath& tp, Vec3& lo, Vec3& hi) {
+    if (tp.moves.empty() && tp.bbox_min.x > tp.bbox_max.x) return false;
+    lo = tp.bbox_min;
+    hi = tp.bbox_max;
+    // Prefer live move extents when bbox stats look uninitialized.
+    if (!(lo.x <= hi.x && lo.y <= hi.y && lo.z <= hi.z) ||
+        (lo.x == 0 && lo.y == 0 && lo.z == 0 && hi.x == 0 && hi.y == 0 && hi.z == 0 && !tp.moves.empty())) {
+        lo = {1e300, 1e300, 1e300};
+        hi = {-1e300, -1e300, -1e300};
+        for (const auto& mv : tp.moves) {
+            lo = {std::min(lo.x, mv.to.x), std::min(lo.y, mv.to.y), std::min(lo.z, mv.to.z)};
+            hi = {std::max(hi.x, mv.to.x), std::max(hi.y, mv.to.y), std::max(hi.z, mv.to.z)};
         }
-        if (!any) { lo = a; hi = b; any = true; }
-        else {
-            lo.x = std::min(lo.x, a.x); lo.y = std::min(lo.y, a.y); lo.z = std::min(lo.z, a.z);
-            hi.x = std::max(hi.x, b.x); hi.y = std::max(hi.y, b.y); hi.z = std::max(hi.z, b.z);
-        }
+        return !tp.moves.empty();
     }
+    return true;
 }
 
 double ref_chipload(const MaterialData& mat, double dia_mm) {
@@ -207,7 +199,7 @@ json audit_program(const Job& job,
                    const std::string& gcode,
                    const std::string& dialect,
                    const Machine& profile,
-                   const std::vector<Toolpath>& toolpaths,
+                   const std::vector<std::reference_wrapper<const Toolpath>>& toolpaths,
                    const std::string& source,
                    const std::string& machine_profile_id) {
     std::vector<std::string> errors, warnings;
@@ -254,11 +246,11 @@ json audit_program(const Job& job,
     const bool lathe = post_cfg.lathe;
     const bool system_a = lathe && post_cfg.feed_per_rev == "G99";
 
-    std::istringstream iss(gcode);
-    std::string raw;
-    while (std::getline(iss, raw)) {
+    for (size_t at = 0; at < gcode.size();) {
+        const size_t end = std::min(gcode.find('\n', at), gcode.size());
         ++line_count;
-        std::string line = strip_comments(raw);
+        std::string line = strip_comments(gcode.substr(at, end - at));
+        at = end + 1;
         if (line.empty()) continue;
         auto words = tokenize(line);
         if (words.empty()) continue;
@@ -653,9 +645,7 @@ json audit_program(const Job& job,
     bool tp_any = false;
     for (const Toolpath& tp : toolpaths) {
         Vec3 lo, hi;
-        bool any = false;
-        toolpath_bbox({tp}, lo, hi, any);
-        if (!any) continue;
+        if (!toolpath_bbox(tp, lo, hi)) continue;
         for (const Setup& su : job.setups)
             for (const Operation& op : su.operations)
                 if (op.id == tp.op_id)  // a tilted plane posts in the setup frame

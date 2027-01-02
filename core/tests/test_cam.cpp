@@ -2106,6 +2106,51 @@ TEST_CASE("sim: frames snapshots are equal-interval and end at the remnant (wave
     cam_close(doc);
 }
 
+TEST_CASE("model: copies of a job share the geometry of its operations until one changes it") {
+    Job job;
+    job.setups.emplace_back().operations.emplace_back().geometry["contours"] = json::array({1, 2});
+    Job copy = job;
+    const OpGeometry &ours = job.setups[0].operations[0].geometry, &theirs = copy.setups[0].operations[0].geometry;
+    CHECK(&*ours == &*theirs);  // a mesh can take tens of megabytes, and an undo step is such a copy
+    copy.setups[0].operations[0].geometry["contours"] = json::array({3});
+    CHECK(ours["contours"] == json::array({1, 2}));
+    CHECK(theirs["contours"] == json::array({3}));
+}
+
+TEST_CASE("session: packed moves are the moves, and a digest stands in for the program") {
+    std::string doc = make_frames_job();
+    const json full = cam_generate(doc, json::object())["toolpaths"];
+    const json packed = cam_generate(doc, json{{"pack_moves", true}})["toolpaths"];
+    REQUIRE(packed.size() == full.size());
+    for (size_t t = 0; t < full.size(); ++t) {
+        const json &moves = full[t]["moves"], &flat = packed[t]["packed_moves"];
+        CHECK_FALSE(packed[t].contains("moves"));
+        REQUIRE(flat["kinds"].get<std::string>().size() == moves.size());
+        REQUIRE(flat["to"].size() == moves.size() * 3);
+        std::vector<double> feeds;
+        for (size_t i = 0; i < flat["feeds"].size(); i += 2)
+            feeds.insert(feeds.end(), flat["feeds"][i].get<size_t>(), flat["feeds"][i + 1].get<double>());
+        REQUIRE(feeds.size() == moves.size());
+        for (size_t i = 0; i < moves.size(); ++i) {
+            CHECK(json::array({flat["to"][3 * i], flat["to"][3 * i + 1], flat["to"][3 * i + 2]}) == moves[i]["to"]);
+            CHECK(feeds[i] == moves[i].value("feed", 0.0));
+        }
+    }
+
+    const json posted = cam_post(doc, json::object());
+    json brief = cam_post(doc, json{{"include_gcode", false}});
+    CHECK_FALSE(brief.contains("gcode"));
+    CHECK(brief["gcode_digest"]["lines"] == posted["line_count"]);
+    brief.erase("gcode_digest");
+    brief["gcode"] = posted["gcode"];
+    CHECK(brief == posted);
+    cam_close(doc);
+
+    const json digest = gcode_digest("T1 M06 (X999 F9)\nX5\ng00 x-1.5 Y+2 ; Z9\nG1 Z-.5 F300\nX4 F120.5\nM60 G10 X1.2.3");
+    CHECK(digest == json{{"lines", 6}, {"tool_changes", 1}, {"feed_min", 120.5}, {"feed_max", 300.0},
+                         {"bounds", {{"x", {-1.5, 4.0}}, {"y", {2.0, 2.0}}, {"z", {-0.5, -0.5}}}}});
+}
+
 TEST_CASE("sim: frames=0 emits no frames key (back-compat)") {
     std::string doc = make_frames_job();
     json sim = cam_simulate(doc, json::object());

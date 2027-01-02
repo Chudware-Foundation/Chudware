@@ -40,6 +40,11 @@ namespace cam {
 // {"error":...} on failure).
 nlohmann::json cam_extract(const nlohmann::json& params);
 
+// The mesh of an open document as cam_extract's "mesh", not as JSON. Returns why there is none,
+// or "".
+struct TriMesh;
+std::string cam_part_mesh(const std::string& doc_id, double deflection, TriMesh& mesh);
+
 // cam_sheet_metal_flat_extract {tolerance?} for the open part `doc_id` -> the developed
 // blank as aicad.sheet_flat/1 raw data (contracts/cam.md): outline CCW and holes CW in a
 // flat frame with its origin at the blank's lower-left corner and the sheet on

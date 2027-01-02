@@ -1137,25 +1137,16 @@ def register_cam_tools(mcp: FastMCP) -> None:
                 params["setup_id"] = setup_id
             reason = None
             if check_gouge:
-                try:
-                    part = _job_part_doc()
-                    if not part:
-                        raise ValueError("no current part document")
-                    extracted = cb.call("cam_extract_from_doc", {"doc_id": part, "kind": "mesh",
-                                                                 "deflection": 0.1})
-                    if not isinstance(extracted, dict):
-                        raise ValueError("mesh extraction returned no result")
-                    if extracted.get("error"):
-                        raise ValueError(str(extracted["error"]))
-                    mesh = extracted.get("mesh")
-                    if not isinstance(mesh, dict) or not mesh.get("verts") or not mesh.get("tris"):
-                        raise ValueError("mesh extraction returned no triangles")
-                    params["part_mesh"] = mesh
-                except Exception as e:  # noqa: BLE001
-                    reason = f"part mesh unavailable: {e}"
+                part = _job_part_doc()
+                if part:
+                    params["part_doc_id"] = part  # the engine meshes the part itself
+                else:
+                    reason = "part mesh unavailable: no current part document"
             else:
                 reason = "check_gouge disabled"
             result = cb.call("cam_simulate", params)
+            if problem := result.pop("part_mesh_error", None):
+                reason = f"part mesh unavailable: {problem}"
             for row in result.get("results", []):
                 if reason:
                     row["gouge_evaluated"] = False

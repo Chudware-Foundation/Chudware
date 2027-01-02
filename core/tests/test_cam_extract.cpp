@@ -479,3 +479,20 @@ TEST_CASE("cam extract: an open document reads like its exported file, with its 
     CHECK(doc_close(id));
     CHECK(chudware::cam::cam_extract({{"doc_id", id}}).contains("error"));
 }
+
+TEST_CASE("cam extract: the mesh handed to the simulation is the extracted one") {
+    using namespace chudware;
+    const std::string id = doc::doc_new("part", "Two bodies").at("doc_id");
+    cam::TriMesh mesh;
+    CHECK(cam::cam_part_mesh(id, 0.1, mesh) == cam::cam_extract({{"doc_id", id}, {"kind", "mesh"}})["error"]);
+    doc::doc_apply_ops(id, -1, json::array({
+        {{"op", "add_feature"}, {"feature", {{"type", "box"},
+            {"params", {{"length", 80}, {"width", 60}, {"height", 10}}}}}},
+        {{"op", "add_feature"}, {"feature", {{"type", "cylinder"},
+            {"params", {{"radius", 5}, {"height", 20}, {"at", {90, 0, 0}}, {"mode", "new"}}}}}}}), false);
+    CHECK(cam::cam_part_mesh(id, 0.1, mesh) == "");
+    CHECK(mesh.tris.size() > 12);
+    CHECK(cam::to_json(mesh) == cam::cam_extract({{"doc_id", id}, {"kind", "mesh"}})["mesh"]);
+    CHECK(doc::doc_close(id));
+    CHECK(cam::cam_part_mesh(id, 0.1, mesh) != "");
+}

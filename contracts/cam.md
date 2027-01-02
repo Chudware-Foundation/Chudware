@@ -794,3 +794,16 @@ Job tools and stocks are validated by the core whenever an op writes them.
 - A mesh whose triangles use vertices it does not have is refused (`invalid_geometry` when an operation
   is added or changed). The MCP tool `cam_add_operation` takes `geometry.extract`, a kind (`mesh`,
   `section`, `profile`, `walls`) or `{kind, z, deflection}`, and reads that from the job's part.
+- `cam_generate` takes `pack_moves` (default false), for a caller that draws the paths. Each toolpath then
+  has the fields of `include_moves` false and `packed_moves` instead of `moves`, a fraction of the size:
+  - `kinds`, one letter per move: `R` rapid, `L` lead, `C` cut, `P` plunge, `2` and `3` arcs (G2, G3),
+    `U` retract, `D` dwell, `T` tool change;
+  - `to`, `[x, y, z, ...]` of every move; `centers`, `[x, y, z, ...]` of the arcs in order; `dwells`, the
+    seconds of the dwells in order;
+  - `feeds`, `[count, feed, count, feed, ...]`: that many moves in a row have this feed (0 = none).
+  Spindle speed, tool axis and marking are not in it. An engine without `pack_moves` sends `moves`.
+- `cam_post` takes `include_gcode` (default true). With false the reply has `gcode_digest` instead of
+  `gcode`: `{lines, bounds: {x, y, z: [min, max]}, feed_min, feed_max, tool_changes}`.
+- `cam_simulate` takes `part_doc_id`, an open part whose mesh the gouge check compares against, in place
+  of `part_mesh`. When it has no mesh, the reply says why in `part_mesh_error` and the simulation runs
+  without the check.

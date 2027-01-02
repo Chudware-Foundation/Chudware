@@ -3,6 +3,7 @@
 // round-trip / rapid-below-clearance checks against the job + machine profile.
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -17,7 +18,7 @@ json audit_program(const Job& job,
                    const std::string& gcode,
                    const std::string& dialect,
                    const Machine& profile,
-                   const std::vector<Toolpath>& toolpaths,
+                   const std::vector<std::reference_wrapper<const Toolpath>>& toolpaths,
                    const std::string& source,
                    const std::string& machine_profile_id = {});
 
