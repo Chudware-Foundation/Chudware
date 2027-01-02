@@ -1596,9 +1596,20 @@ linear one to what each pressed face has to grip. The pull and the side force of
 grip they change little.
 
 A static result says `large_movement` when this changes the movement by more than 2 %, or when the part moves more than a tenth of its own size. It gives
-no safety factor when it moves more than its size. Not covered: contact without bolts, a gap between bolted parts that closes, yielding, friction that is solved for, and
+no safety factor when it moves more than its size. Not covered: contact without bolts, a gap between bolted parts that closes, yielding, and
 heat. A part that moves further than in the linear result has to be ten times below its buckling load, and one that moves less three times; nearer to it
 `near_buckling` speaks alone. The pressure is taken to keep its direction.
+
+**With friction that is solved for** the feet slide outwards a little in the linear solve, and the pull of the lid goes against that, so they grip again. The pull is therefore solved with
+everything gripping that touches, and each clamped face has to hold all of it. The lid of the table at 0.1 MPa on one M5 bolt at each end pulls with 799 N (CalculiX):
+
+| Friction | Needed: before | Now | Safety against sliding: before | Now |
+|---|---|---|---|---|
+| Not solved for, 0.15 assumed | 791 N | 791 N | 1.20 | 1.20 |
+| 0.2 | 16 N | 784 N | 78 | 1.61 |
+| 0.1 | 21 N | 797 N | 29 | 0.79: it slides |
+
+Checked by `services/mcp/test_end_to_end_theory_live.py::test_the_bolts_of_a_thin_lid_have_to_hold_its_pull`. The stress and the sliding shown are still those of the linear solve.
 
 To run it again: `test_fea_buckling`; `test_end_to_end_theory_live.py -k "really_moves or thin_lid"`.
 

@@ -64,5 +64,6 @@ and on which side.
 | Static with contact | A part that buckles before a gap closes and another part helps it got a safety factor without a warning | Unsafe: 8.3 for a post that gives way at 0.38 times the load | 0.4.2 and older | after 0.4.2 |
 | Static with contact and friction | A slender part that buckles got a safety factor and no warning | Unsafe: 6.8 for a post that gives way at 1.2 times the load once its ends slide | 0.4.2 and older | after 0.4.2 |
 | Fatigue | A part that the load pulls and then pushes got a life although the push buckles it | Unsafe: a life for a post that gives way at 0.65 times the push | 0.4.2 and older | after 0.4.2 |
+| Static with bolts and friction | The pull of a thin cover that sags did not count for the friction that its bolted faces need | Unsafe: a safety against sliding of 29 for a lid that slides at 0.8 times the load | 0.4.2 and older | after 0.4.2 |
 
 A solver version stands in every saved result (`result_version`); `core/sim/result_version.h` says when it is raised.

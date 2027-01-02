@@ -5917,3 +5917,9 @@ Where that is more than a tenth lower and below 10, a warning starts with `held_
 A static study with `reverses: true` and without contact gives `summary.buckling_load_factor_reversed`, for the load the
 other way round. A fatigue study asks for it when its cycle changes sign. Its `near_buckling:` and
 `buckles_under_this_load:` warnings are those of the end of the cycle that comes closest to buckling.
+
+## Pull of bolted covers with friction (append-only, 2027-01-02)
+
+Bolted studies with friction give `summary.max_disp_large_movement_mm`, `stretch_force_n` and the warning `large_movement:`
+too. `friction_needed_n` and `slip_safety_factor` of the clamped faces under `bolts` then count the pull of a cover that
+stretches. `contact.pairs[].friction` stays that of the linear solve.

@@ -617,23 +617,33 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
     }
     std::map<int, std::vector<std::array<double, 2>>> clamp_at_bolt;
     auto needed = friction_needed(points, contact_springs, specs, tight, service, clamp_at_bolt);
+    std::map<int, double> pulled_n;  // with solved friction: what a face has to hold with that pull
     // A thin cover that sags also pulls its edge inwards. Friction and bolts have to hold that too.
     if (counts(last.large, last.buckles_at)) {
         Contact pulled = service;
+        std::map<int, Eigen::Vector3d> held;  // with solved friction: by each face, the whole
         for (std::size_t p = 0; p < contact_springs.size(); ++p) {
             const ContactSpring& s = contact_springs[p];
-            if (!(service.press[p] > 0.0) || (p < loaded.slides.size() && loaded.slides[p])) continue;
+            if (!(service.press[p] > 0.0) || (!solved_friction && p < loaded.slides.size() && loaded.slides[p])) continue;
             Eigen::Vector3d more = Eigen::Vector3d::Zero();
-            if (s.opening.empty()) more = RemotePoint::node(last.large->more_mm, s.b) - RemotePoint::node(last.large->more_mm, s.a);
-            for (const auto& [node, weight] : s.opening) more += weight * RemotePoint::node(last.large->more_mm, node);
+            for (const std::vector<double>* moved : {&last.large->more_mm, &last.large->linear_mm}) {
+                if (moved->empty()) continue;
+                if (s.opening.empty()) more += RemotePoint::node(*moved, s.b) - RemotePoint::node(*moved, s.a);
+                for (const auto& [node, weight] : s.opening) more += weight * RemotePoint::node(*moved, node);
+            }
             const Eigen::Vector3d n(s.normal[0], s.normal[1], s.normal[2]);
-            pulled.grip[p] += s.k * options.tangential_stabilization * (more - n.dot(more) * n);
+            const Eigen::Vector3d force = s.k * options.tangential_stabilization * (more - n.dot(more) * n);
+            pulled.grip[p] += force;
+            held.try_emplace(s.group, Eigen::Vector3d::Zero()).first->second += force;
         }
+        if (solved_friction)
+            for (const auto& [group, force] : held) pulled_n[group] = force.norm();
         std::map<int, std::vector<std::array<double, 2>>> same;
-        for (const auto& [group, force] : friction_needed(points, contact_springs, specs, tight, pulled, same)) {
-            auto& need = needed[group];
-            need = std::max(need, force);
-        }
+        if (!solved_friction)
+            for (const auto& [group, force] : friction_needed(points, contact_springs, specs, tight, pulled, same)) {
+                auto& need = needed[group];
+                need = std::max(need, force);
+            }
     }
     if (joint) *joint = tight_joint(points, contact_springs, loaded, tight, service, needed, specs, bolts, friction);
 
@@ -706,6 +716,7 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
                     have = g.friction_limit_n;
                     // Sliding as one uses it all up; the numbers meet only to within the solve.
                     need = g.sliding_share >= 0.999 ? have : std::max(0.0, g.sliding_share) * have;
+                    if (const auto pull = pulled_n.find(group); pull != pulled_n.end()) need = std::max(need, pull->second);
                 }
         const double slip = need > 1e-3 * friction * std::max(before, after) ? have / need : std::numeric_limits<double>::infinity();
         faces.push_back({{"group", group}, {"clamp_tightened_n", before}, {"clamp_in_service_n", after},

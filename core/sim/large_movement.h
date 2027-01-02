@@ -17,6 +17,7 @@ struct LargeMovement {
     double share = 1.0;                // the largest movement over that of the linear result
     std::vector<double> held_force_n;  // three per node: what the supports carry besides the forces of the linear result; empty where no solve was needed
     std::vector<double> more_mm;       // three per node: the movement beside that of the linear result; empty like the forces
+    std::vector<double> linear_mm;     // with solved friction: that linear result, in which everything that touches grips
 };
 
 // Whether it changes the result enough to say so, and can be relied on with the part `buckles_at` times the load. Near buckling the movement

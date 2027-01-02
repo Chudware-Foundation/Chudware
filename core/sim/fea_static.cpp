@@ -5266,8 +5266,13 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     if (frictional && bolts.empty()) res.buckles_without_friction = buckles_with(Hold::Nothing);
                     prof.mark("buckling check");
                     // A thin cover pulls at its bolts once it sags. The load alone moves the parts by `movement_rate` while the joint stays shut.
-                    if (!bolts.empty() && !closes && !frictional && res.buckles_at && *res.buckles_at > 1.0 && contact_options.pressed->held_heat_mpa.empty()) {
+                    if (!bolts.empty() && !closes && res.buckles_at && *res.buckles_at > 1.0 && contact_options.pressed->held_heat_mpa.empty()) {
+                        if (frictional) {  // the pull goes against the way the feet of a cover slid, so they grip again
+                            for (std::size_t p = 0; p < pairs.size(); ++p) pairs[p].kt = pairs[p].k;
+                            moves(std::numeric_limits<double>::infinity(), movement_rate, more);
+                        }
                         res.large = large_movement(points, tets, free, n_free, loads, stiffness, movement_rate, again, nthreads);
+                        if (frictional && res.large) res.large->linear_mm = movement_rate;
                         prof.mark("large-movement check");
                     }
                 }
