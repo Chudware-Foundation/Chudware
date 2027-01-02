@@ -5,7 +5,9 @@
 #include "cam/session.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <cstdio>
 #include <filesystem>
@@ -45,8 +47,11 @@ constexpr std::size_t kMaxDirectoryBytes = 8 * 1024 * 1024;
 constexpr mz_uint64 kMaxEntryBytes = 64ull * 1024ull * 1024ull;
 constexpr mz_uint64 kMaxInflatedBytes = 256ull * 1024ull * 1024ull;
 constexpr mz_uint64 kMaxCompressionRatio = 200;
+// What cam_open admits of a job.json, and cam_save therefore writes. Each 3D operation holds its
+// own mesh as text (13 MB for a plate with 1,600 holes), so the job may fill the whole archive.
+constexpr mz_uint64 kMaxJobBytes = kMaxInflatedBytes - 64 * 1024;  // the rest is for MANIFEST
 constexpr int kMaxJobDepth = 128;
-constexpr std::size_t kMaxJobParseEvents = 1000000;
+constexpr std::size_t kMaxJobValueBytes = 512u * 1024u * 1024u;  // as parsed values
 
 struct ZipAllocationBudget {
     mz_zip_archive& zip;
@@ -78,7 +83,7 @@ void zip_free(void*, void* address) {
 }  // namespace
 
 std::string read_zip_member(const std::string& path, const std::string& member,
-                            const std::string& what) {
+                            const std::string& what, std::uint64_t max_bytes) {
     // Pin the same opened file for size admission and extraction.
     std::unique_ptr<std::FILE, decltype(&std::fclose)> file(
 #ifdef _WIN32
@@ -122,16 +127,9 @@ std::string read_zip_member(const std::string& path, const std::string& member,
     for (mz_uint i = 0; i < count; ++i) {
         mz_zip_archive_file_stat st{};
         if (!mz_zip_reader_file_stat(&zip, i, &st)) refuse("invalid ZIP member metadata");
-        if (st.m_uncomp_size > kMaxEntryBytes) refuse("ZIP entry byte limit exceeded");
         if (st.m_uncomp_size > kMaxInflatedBytes - declared_total)
             refuse("ZIP aggregate byte limit exceeded");
         declared_total += st.m_uncomp_size;
-        // The compressed size is itself bounded by the admitted archive. Divide
-        // with a remainder to avoid overflow and admit exactly the ratio ceiling.
-        if (st.m_uncomp_size &&
-            (!st.m_comp_size ||
-             (st.m_uncomp_size - 1) / st.m_comp_size >= kMaxCompressionRatio))
-            refuse("ZIP compression ratio limit exceeded");
         const mz_uint name_size = mz_zip_reader_get_filename(&zip, i, nullptr, 0);
         if (!name_size || name_size > 65536) refuse("invalid ZIP member name");
         std::string name(name_size, '\0');
@@ -143,6 +141,14 @@ std::string read_zip_member(const std::string& path, const std::string& member,
             job_index = i;
             job_bytes = st.m_uncomp_size;
         }
+        if (st.m_uncomp_size > (name == member ? max_bytes : kMaxEntryBytes))
+            refuse("ZIP entry byte limit exceeded");
+        // The compressed size is itself bounded by the admitted archive. Divide
+        // with a remainder to avoid overflow and admit exactly the ratio ceiling.
+        if (st.m_uncomp_size &&
+            (!st.m_comp_size ||
+             (st.m_uncomp_size - 1) / st.m_comp_size >= kMaxCompressionRatio))
+            refuse("ZIP compression ratio limit exceeded");
         for (char& c : name) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
         if (!names.insert(std::move(name)).second)
             refuse("duplicate or case-aliased ZIP member name");
@@ -1270,6 +1276,50 @@ json cam_audit(const std::string& doc_id, const json& params) {
 }
 
 // ── save / open (.cam+ ZIP via miniz) ──
+namespace {
+// Adds up what a job.json would take as parsed values, building none of them. A number in a mesh
+// takes 16 bytes; "{}," takes 80 from three bytes of text.
+struct JobTextCheck final : nlohmann::json_sax<json> {
+    std::size_t bytes = 0;
+    int depth = 0;
+    const char* refusal = nullptr;
+
+    bool add(std::size_t n) {
+        bytes += n;
+        if (bytes > kMaxJobValueBytes) refusal = "it would take more than 512 MB of memory";
+        return !refusal;
+    }
+    bool open(std::size_t n) {
+        if (depth++ > kMaxJobDepth) refusal = "it is nested too deeply";
+        return !refusal && add(sizeof(json) + n);
+    }
+    bool null() override { return add(sizeof(json)); }
+    bool boolean(bool) override { return add(sizeof(json)); }
+    bool number_integer(number_integer_t) override { return add(sizeof(json)); }
+    bool number_unsigned(number_unsigned_t) override { return add(sizeof(json)); }
+    bool number_float(number_float_t, const string_t&) override { return add(sizeof(json)); }
+    bool string(string_t& v) override { return add(sizeof(json) + 48 + v.size()); }
+    bool binary(binary_t&) override { return false; }
+    bool start_object(std::size_t) override { return open(64); }
+    bool key(string_t& v) override { return add(80 + v.size()); }
+    bool end_object() override { --depth; return true; }
+    bool start_array(std::size_t) override { return open(32); }
+    bool end_array() override { --depth; return true; }
+    bool parse_error(std::size_t, const std::string&, const nlohmann::detail::exception&) override {
+        return false;  // json::parse reports it
+    }
+};
+}  // namespace
+
+// Why cam_open would refuse this job.json, or "". cam_save asks the same.
+static std::string job_text_problem(const std::string& data) {
+    if (data.size() > kMaxJobBytes)
+        return "it has " + std::to_string(data.size() >> 20) + " MB of data, and the limit is 256 MB";
+    JobTextCheck check;
+    json::sax_parse(data, &check);
+    return check.refusal ? check.refusal : "";
+}
+
 // Appends `object` as dump() writes it, except for the values that `write` appends itself.
 template <class Write>
 static void append_object(std::string& out, const json& object, Write write) {
@@ -1321,6 +1371,49 @@ static std::string job_text(const json& head, const Job& job) {
     return out;
 }
 
+// Writes the archive beside `path` and puts it in place once it is complete.
+static void write_job_archive(const std::filesystem::path& path, const std::string& data) {
+    namespace fs = std::filesystem;
+    static std::atomic<unsigned> serial{0};
+    struct Staged {
+        fs::path path;
+        ~Staged() { std::error_code ignored; fs::remove(path, ignored); }
+    } staged{path.parent_path() / (".cam-save-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
+        std::to_string(serial.fetch_add(1)))};
+    const auto write = [&](mz_uint level) {
+        mz_zip_archive zip{};
+        // A wide path on Windows: a narrow one loses any name outside the code page.
+        std::unique_ptr<std::FILE, decltype(&std::fclose)> out(
+#ifdef _WIN32
+            _wfopen(staged.path.c_str(), L"wb"), &std::fclose);
+#else
+            std::fopen(staged.path.c_str(), "wb"), &std::fclose);
+#endif
+        if (!out || !mz_zip_writer_init_cfile(&zip, out.get(), 0))
+            throw OpError("io_error", "cannot open file for write: " + path.u8string(), json::object());
+        mz_zip_archive_file_stat job{};
+        bool ok = mz_zip_writer_add_mem(&zip, "job.json", data.data(), data.size(), level);
+        ok = ok && mz_zip_reader_file_stat(&zip, 0, &job);
+        ok = ok && mz_zip_writer_add_mem(&zip, "MANIFEST", "chudware-cam/1\n", 12, MZ_BEST_COMPRESSION);
+        ok = mz_zip_writer_finalize_archive(&zip) && ok;
+        mz_zip_writer_end(&zip);
+        ok = std::fflush(out.get()) == 0 && ok;
+        ok = std::fclose(out.release()) == 0 && ok;
+        if (!ok) throw OpError("io_error", "failed to write .cam+ archive", json::object());
+        return (job.m_uncomp_size - 1) / job.m_comp_size < kMaxCompressionRatio;
+    };
+    // cam_open refuses data that is packed tighter than the ratio limit, so that is stored as it is.
+    if (!write(MZ_DEFAULT_LEVEL)) write(MZ_NO_COMPRESSION);
+    std::error_code ec;
+    const fs::path target = fs::is_symlink(path, ec) ? fs::weakly_canonical(path, ec) : path;
+    if (const auto status = fs::status(target, ec); fs::exists(status))
+        fs::permissions(staged.path, status.permissions(), ec);
+    ec.clear();
+    fs::rename(staged.path, target, ec);
+    if (ec) throw OpError("io_error", "cannot replace " + path.u8string() + ": " + ec.message(), json::object());
+}
+
 json cam_save(const std::string& doc_id, const std::string& path_in, const std::string& part_file) {
     namespace fs = std::filesystem;
     std::lock_guard<std::mutex> lk(g_mtx);
@@ -1357,24 +1450,11 @@ json cam_save(const std::string& doc_id, const std::string& path_in, const std::
         s.job.part["path"] = chudware::util::nativeUtf8(file);
     }
     const std::string data = job_text(job, s.job);
-    mz_zip_archive zip;
-    std::memset(&zip, 0, sizeof(zip));
-    // A UTF-8 path on every OS: Windows narrow paths lose any name outside the code page.
-    std::unique_ptr<std::FILE, decltype(&std::fclose)> out(
-#ifdef _WIN32
-        _wfopen(fs::u8path(path).c_str(), L"wb"), &std::fclose);
-#else
-        std::fopen(path.c_str(), "wb"), &std::fclose);
-#endif
-    if (!out || !mz_zip_writer_init_cfile(&zip, out.get(), 0))
-        throw OpError("io_error", "cannot open file for write: " + path, json::object());
-    bool ok = mz_zip_writer_add_mem(&zip, "job.json", data.data(), data.size(), MZ_DEFAULT_LEVEL);
-    ok = ok && mz_zip_writer_add_mem(&zip, "MANIFEST", "chudware-cam/1\n", 12, MZ_BEST_COMPRESSION);
-    ok = mz_zip_writer_finalize_archive(&zip) && ok;
-    mz_zip_writer_end(&zip);
-    ok = std::fflush(out.get()) == 0 && ok;
-    out.reset();
-    if (!ok) throw OpError("io_error", "failed to write .cam+ archive", json::object());
+    if (const std::string problem = job_text_problem(data); !problem.empty())
+        throw OpError("io_error", "the job was not saved because it could not be opened again: " + problem +
+                                      ". Split it into several jobs; 3D operations take the most.",
+                      json::object());
+    write_job_archive(fs::u8path(path), data);
     s.path = path;
     s.dirty = false;
     return json{{"path", path}};
@@ -1384,14 +1464,33 @@ json cam_open(const std::string& path) {
     // behind untrusted archive I/O, inflation, JSON parsing or tree construction.
     CamSession s;
     {
-        std::string data = read_zip_member(path, "job.json", "cam_open");
+        std::string data = read_zip_member(path, "job.json", "cam_open", kMaxJobBytes);
         try {
-            std::size_t events = 0;
-            s.job = Job::from_json(json::parse(data, [&](int depth, json::parse_event_t, json&) {
-                if (depth > kMaxJobDepth || ++events > kMaxJobParseEvents)
-                    throw std::runtime_error("job.json parse work limit exceeded");
-                return true;
-            }));
+            if (const std::string problem = job_text_problem(data); !problem.empty())
+                throw std::runtime_error("job.json parse work limit exceeded: " + problem);
+            json job = json::parse(data);
+            std::string().swap(data);
+            // Parts without a bound of their own move to the job instead of being copied. Geometry is
+            // most of a large one.
+            json post_options;
+            if (job.is_object() && job.contains("post_options")) post_options.swap(job["post_options"]);
+            std::vector<json> geometry;
+            if (job.is_object() && job.contains("setups"))
+                for (json& setup : job["setups"])
+                    if (setup.is_object() && setup.contains("operations"))
+                        for (json& operation : setup["operations"]) {
+                            geometry.emplace_back();
+                            if (operation.is_object() && operation.contains("geometry"))
+                                geometry.back().swap(operation["geometry"]);
+                        }
+            s.job = Job::from_json(job);
+            if (post_options.is_object()) s.job.post_options = std::move(post_options);
+            auto next = geometry.begin();
+            for (Setup& setup : s.job.setups)
+                for (Operation& operation : setup.operations) {
+                    if (next->is_object()) operation.geometry = std::move(*next);
+                    ++next;
+                }
         } catch (const std::exception& e) {
             throw OpError("parse_error", std::string("bad job.json: ") + e.what(), json::object());
         }

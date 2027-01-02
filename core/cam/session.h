@@ -107,7 +107,7 @@ json cam_bind_part(const std::string& doc_id, const json& part);
 // returns the bytes of `member`, refusing oversized, bomb-like or malformed archives with an
 // io_error OpError whose message starts with `what`.
 std::string read_zip_member(const std::string& path, const std::string& member,
-                            const std::string& what);
+                            const std::string& what, std::uint64_t max_bytes = 64u * 1024u * 1024u);
 // Sheet metal (core/cam/sheet_metal.h; params carry an aicad.sheet_flat/1 `flat`):
 // cam_sheet_setup {flat, process?, cam_doc_id?, margin?, etch_bends?, kerf?, post?,
 //   name?, setup_name?} -> {doc_id, created, revision, setup_id, op_ids, tool_number, tree}
