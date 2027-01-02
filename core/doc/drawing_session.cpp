@@ -4558,7 +4558,14 @@ json drawing_save_standalone(const std::string& drawing_id, const std::string& p
 
         try {
             // Cache the complete assembled sheets, not just the stored view definitions.
-            extra["cache/views.json"] = drawing_get_locked_unsafe(drawing_id).dump(2);
+            std::string& views = extra["cache/views.json"];
+            views = drawing_get_locked_unsafe(drawing_id).dump();
+            const bool views_left_out = views.size() > kMaxEditableEntryBytes;
+            if (views_left_out && s.source_missing)
+                throw OpError("io_error", "drawing_save_standalone: not saved, because the views take more than "
+                                          "64 MB and could not be read again. Open the model of the drawing first.",
+                              json::object());
+            if (views_left_out) extra.erase("cache/views.json");
             const std::string written =
                 editable_container_save(s.doc, path, extra, "aicad.draw+/1", "drawing", ".draw+");
             archive_written = true;
@@ -4570,6 +4577,9 @@ json drawing_save_standalone(const std::string& drawing_id, const std::string& p
             response = {{"drawing_id", drawing_id}, {"doc_id", drawing_id},
                         {"path", written}, {"source_state", s.source_state},
                         {"saved_revision", s.saved_revision}};
+            if (views_left_out)
+                response["warning"] = "the views are too large to keep in the file; opening it draws them "
+                                      "again, which needs the model and its parts";
         } catch (...) {
             if (staged_ref && !archive_written) s.doc.at("source").swap(source_ref);
             if (staged_source && !archive_written) {

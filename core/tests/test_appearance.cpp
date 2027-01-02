@@ -976,11 +976,12 @@ json boolean_tool_tree(bool broken) {
 }
 
 void write_zip_members(const std::filesystem::path& path,
-                       const std::map<std::string, std::string>& members) {
+                       const std::map<std::string, std::string>& members,
+                       mz_uint level = MZ_NO_COMPRESSION) {
     mz_zip_archive zip{};
     REQUIRE(mz_zip_writer_init_file(&zip, path.string().c_str(), 0));
     for (const auto& [name, bytes] : members)
-        REQUIRE(mz_zip_writer_add_mem(&zip, name.c_str(), bytes.data(), bytes.size(), MZ_NO_COMPRESSION));
+        REQUIRE(mz_zip_writer_add_mem(&zip, name.c_str(), bytes.data(), bytes.size(), level));
     REQUIRE(mz_zip_writer_finalize_archive(&zip));
     mz_zip_writer_end(&zip);
 }
@@ -1644,6 +1645,7 @@ TEST_CASE("persisted build state: an inadmissible cache entry is a reported skip
         header["padding"] = std::string(8u * 1024u * 1024u, ' ');
         stored.extra["cache.json"] = header.dump();
     });
+    write_zip_members(path, zip_members(path), MZ_DEFAULT_LEVEL);  // a save would store it
 
     const json before = compile_cache_stats();
     json opened;

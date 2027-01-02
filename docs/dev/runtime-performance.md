@@ -1013,6 +1013,21 @@ dialects), and so is the job inside every saved file. The file around it is comp
 the highest, which took most of the 3.3 s: 220 files are 2% smaller together, and the worst one is 3% larger. What is
 left is the moves themselves and, while they are generated, the growth of their list.
 
+Each 3D operation stores its own mesh in the job, so the limits on opening a `.cam+` file have to fit that: two
+operations on a plate with 1,600 holes are 2.8 million numbers and 27 MB of text. Before parsing, an open adds up what
+the values will take and refuses more than 512 MB; a save makes the same check first. Counting values instead treats a
+number (16 bytes) like an empty object (80). The engine alone, with 16 MB before the open:
+
+| Job | Text | Open | Peak | After |
+|---|---:|---:|---:|---:|
+| 1,600 holes, 2 3D operations | 27 MB | 0.5 s | 150 MB | 74 MB |
+| 1,600 holes, 6 3D operations | 80 MB | 1.4 s | 287 MB | 160 MB |
+| 1,600 holes, 19 3D operations (the most that fits) | 253 MB | 5.4 s | 731 MB | 440 MB |
+| 20 MB of `{},`, just below the limit | 20 MB | 0.6 s | 613 MB | 524 MB |
+| 20 MB of `{},`, just above | 20 MB | 0.15 s | 118 MB | 16 MB |
+
+The check adds about 0.2 s to the save of the first job (1.24 to 1.47 s).
+
 ### Stress risers around holes
 
 `find_stress_risers` asks the engine for the distance from each hole to the nearest wall and to every other
