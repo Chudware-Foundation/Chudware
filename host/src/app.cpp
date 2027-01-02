@@ -2968,6 +2968,10 @@ void tickMeshReferences(AppState& st) {
     m.view.docId = doc;
     m.view.refs = nlohmann::json::array();
     m.view.error.clear();
+    if (st.docTabs.empty()) {  // nothing left that could show them again at once
+      m.cache.clear();
+      m.cacheOrder.clear();
+    }
     trimReferenceCache(m);
     publishReferenceMeshes(st);
   }

@@ -3,6 +3,7 @@
 // scaled by `a` and helped by the movement v that relieves the stretch most, which takes one more solve with the same stiffness.
 #pragma once
 
+#include <array>
 #include <cmath>
 #include <functional>
 #include <optional>
@@ -17,6 +18,7 @@ struct LargeMovement {
     double share = 1.0;                // the largest movement over that of the linear result
     std::vector<double> held_force_n;  // three per node: what the supports carry besides the forces of the linear result; empty where no solve was needed
     std::vector<double> more_mm;       // three per node: the movement beside that of the linear result; empty like the forces
+    std::vector<double> linear_mm;     // with solved friction: that linear result, in which everything that touches grips
 };
 
 // Whether it changes the result enough to say so, and can be relied on with the part `buckles_at` times the load. Near buckling the movement
@@ -26,12 +28,20 @@ inline bool counts(const std::optional<LargeMovement>& large, const std::optiona
            *buckles_at >= (large->share < 1.0 ? 3.0 : 10.0);
 }
 
-// For ten-node tets without heat. `reduced` gives the row of each free 3 * node + axis and -1 for one that is held, `moved` the linear
+// For ten-node tets. `reduced` gives the row of each free 3 * node + axis and -1 for one that is held, `moved` the linear
 // movement under `forces`, `solve` K^-1 r, or an empty vector where it fails. Empty when that failed or no balance was found, which
 // happens near buckling. The load keeps its direction. Without a solve where the result cannot matter.
+// `held_heat` is FeaMaterials::held_heat_mpa, or empty; `forces` and `moved` hold its part too. That takes one more solve, and gives nothing
+// where the heat alone bends the part so far that it stretches.
 std::optional<LargeMovement> large_movement(const std::vector<double>& points, const std::vector<int>& tets, const std::vector<int>& reduced, int n_free,
                                             const std::vector<double>& forces, const std::function<Eigen::Matrix<double, 6, 6>(int)>& stiffness_of_element,
-                                            const std::vector<double>& moved, const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& solve, int threads);
+                                            const std::vector<double>& moved, const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& solve, int threads,
+                                            const std::vector<double>& held_heat = {});
+
+// What the movement `moved` of a ten-node tet adds to its stiffness against further small movements: it carries stress (less `held_heat`, its
+// four corners, if not null) and stands in another shape. False when the element is folded.
+bool stiffness_when_moved(const std::array<Eigen::Vector3d, 10>& at, const Eigen::Matrix<double, 6, 6>& C, const Eigen::Matrix<double, 30, 1>& moved,
+                          const double* held_heat, Eigen::Matrix<double, 30, 30>& more);
 
 // K^-1 r by conjugate gradients, for a K without a factor (PressedPart::buckles_at names the arguments). Empty when it does not settle.
 Eigen::VectorXd solve_by_steps(const Eigen::SparseMatrix<double>& K, const std::function<void(const Eigen::MatrixXd&, Eigen::MatrixXd&)>& precondition,

@@ -167,7 +167,18 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /136: studies with yielding metal also find the load at which the part buckles.
 // /137: in bolted studies an edge that the load bends a part over is found beside the push of the bolts, and the mesh error of a stress at a
 // fixed face comes from the nodes it was read from.
-constexpr const char* kCacheSchema = "chudware-simcache/137";
+// /138: parts that touch only once a gap closes are also checked for buckling as they stand before that.
+// /139: a flat wall with one quadratic element through it is no longer called underresolved.
+// /140: buckling is checked with solved friction too, and no small spring of the solve props up parts that can slide.
+// /141: a life is withheld where the other end of the load cycle buckles the part.
+// /142: with solved friction too, the faces of a bolted cover have to hold the pull of its sag, and studies with yielding
+// look for that pull.
+// /143: heated static studies look for the pull of a sheet that stretches.
+// /144: contact studies without bolts look for it too.
+// /145: frequencies under a load that stretches the part are those of the stretched part.
+// /146: the pull of a sheet counts where a small gap closes too, and the buckling search stops sooner above 30.
+// /147: the pull of a bolted cover counts where the bolts close a gap below it.
+constexpr const char* kCacheSchema = "chudware-simcache/147";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

@@ -1101,6 +1101,7 @@ TEST_CASE("accepted fatigue cancellation cannot publish a cached-static success"
 
     json cache_study = study;
     cache_study.erase("job_id");
+    cache_study["reverses"] = true;  // as the fatigue study asks for it
     const std::string hash =
         sim_cache::hash_fea_study(Kind::FeaStatic, cache_study);
     REQUIRE_FALSE(hash.empty());

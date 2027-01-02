@@ -137,6 +137,25 @@ void test_geometry_and_materials() {
     CHECK(render::parseAicm(bytes.data(), bytes.size(), mesh, error));
     CHECK(mesh.bodies.size() == 1 && mesh.bodies[0].appearance_regions.size() == 1);
 }
+// A cached mesh goes without the arrays only an upload reads, and gets the same ones back.
+void test_upload_arrays_come_back() {
+    auto bytes = file(valid()); render::DocMesh mesh; std::string error;
+    CHECK(render::loadAicmBytes(bytes.data(), bytes.size(), mesh, error));
+    if (mesh.bodies.size() != 1) { CHECK(false); return; }
+    auto& b = mesh.bodies[0];
+    const auto before = b;
+    CHECK(render::edgeLineList(b) == before.edgeLines);
+    render::releaseUploadArrays(mesh);
+    CHECK(!mesh.derivedReady);
+    CHECK(b.faceIds.capacity() == 0 && b.edgeLines.capacity() == 0 && b.edgeIds.capacity() == 0 &&
+          b.vertexPoints.capacity() == 0 && b.vertexIds.capacity() == 0);
+    CHECK(b.pos == before.pos && b.idx == before.idx && b.edge_pts == before.edge_pts);
+    render::restoreUploadArrays(mesh);
+    CHECK(mesh.derivedReady);
+    CHECK(b.faceIds == before.faceIds && b.edgeLines == before.edgeLines &&
+          b.edgeIds == before.edgeIds && b.vertexPoints == before.vertexPoints &&
+          b.vertexIds == before.vertexIds);
+}
 void test_header_and_section_bounds() {
     const auto bytes = file(valid());
     for (size_t n = 0; n < bytes.size(); ++n) rejects(Bytes(bytes.begin(), bytes.begin() + n));
@@ -252,6 +271,13 @@ void test_instance_budget() {
     CHECK(render::parseAicm(good.data(), good.size(), mesh, error));
     CHECK(mesh.bodies.size() == 2 && mesh.bodies[1].body_id == 2 && mesh.bodies[1].name == "copy");
     CHECK(mesh.bodies.size() == 2 && mesh.bodies[1].pos.at(0) == 10.f && mesh.bodies[1].idx.size() == 3);
+    // A prototype placed once is moved instead of copied; the body is the same.
+    const Bytes single = file({{"PROT", prototype(7, body())}, {"INST", instance(2, 7)}});
+    render::DocMesh one;
+    CHECK(render::parseAicm(single.data(), single.size(), one, error));
+    CHECK(one.bodies.size() == 1 && mesh.bodies.size() == 2 && one.bodies[0].pos == mesh.bodies[1].pos &&
+          one.bodies[0].nrm == mesh.bodies[1].nrm && one.bodies[0].idx == mesh.bodies[1].idx &&
+          one.bodies[0].name == "copy" && one.bodies[0].body_id == 2);
     // A 1 MB mesh placed 5000 times: refused before any copy is made.
     const uint32_t vertices = 1 << 16;
     Bytes large; u32(large, 1); str(large, "p");
@@ -316,6 +342,7 @@ int main(int argc, char** argv) {
     std::puts("test_aicm_bounds: actual wasm32 (size_t/ptrdiff_t/pointer = 32 bits)");
 #endif
     test_geometry_and_materials();
+    test_upload_arrays_come_back();
     test_header_and_section_bounds();
     test_wide_counts_and_ranges();
     test_instance_budget();

@@ -156,6 +156,9 @@ public:
     void setMesh(const Mesh& m);                          // single body, neutral color
     void setMeshes(const std::vector<PartMesh>& parts);   // multi-body, per-part colors
     void setMeshes(std::vector<PartMesh>&& parts);
+    // The buffers of the plain bodies on screen, or null. While somebody else holds them, other
+    // meshes get buffers of their own.
+    std::shared_ptr<render::ModelBuffers> modelBuffers() const;
     // Per-document GPU mesh cache. A content identity is the worker doc id + immutable revision;
     // bindCachedMeshes swaps already-uploaded VAO/VBO handles into the active slot without reading
     // AICM or issuing GL uploads. setActiveMeshIdentity marks the freshly uploaded active mesh.
@@ -590,13 +593,6 @@ private:
         int count = 0;
     };
 
-    struct SharedBuffers {
-        render::BatchBuffer positions, normals, indices, edges;
-        void release() {
-            for (auto* b : {&positions, &normals, &indices, &edges}) b->release();
-        }
-    };
-
     // GPU buffers for one body.
     struct Sub {
         Lines outline, elements;      // follow the drawn (deformed) shape
@@ -606,8 +602,8 @@ private:
         unsigned int edgeVao = 0, vboEdge = 0;
         unsigned int vboScalar = 0;   // C19: per-vertex scalar attribute (location 2); 0 = none
         unsigned int vboDrag = 0, vboEdgeDrag = 0;   // live face drag weights (location 3); 0 = none
-        // Plain bodies uploaded together point into these buffers; the first of them owns them.
-        std::unique_ptr<SharedBuffers> shared;
+        // Plain bodies uploaded together point into these buffers; the first of them holds them.
+        std::shared_ptr<render::ModelBuffers> shared;
         size_t firstIndex = 0;
         int idxCount = 0, edgeVerts = 0;
         size_t vertexCount = 0;

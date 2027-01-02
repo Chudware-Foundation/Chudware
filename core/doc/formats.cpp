@@ -154,6 +154,7 @@
 #include "geom/booleans.h"
 #include "geom/repeated_rims.h"
 #include "geom/tessellate.h"
+#include "util/byte_pieces.h"
 #include "util/exchange_init.h"
 #include "util/platform_paths.h"  // mappedModulePath: the plugins beside this module
 #include "util/thread_pool.h"
@@ -5615,25 +5616,6 @@ protected:
     }
 };
 
-// Reads a string in place, which a string stream would copy.
-class TextInPlace : public std::streambuf {
-public:
-    explicit TextInPlace(std::string& text) { setg(&text[0], &text[0], &text[0] + text.size()); }
-
-protected:
-    pos_type seekoff(off_type off, std::ios_base::seekdir from, std::ios_base::openmode) override {
-        const off_type base = from == std::ios_base::beg   ? 0
-                              : from == std::ios_base::cur ? gptr() - eback()
-                                                           : egptr() - eback();
-        if (base + off < 0 || base + off > egptr() - eback()) return pos_type(off_type(-1));
-        setg(eback(), eback() + base + off, egptr());
-        return pos_type(base + off);
-    }
-    pos_type seekpos(pos_type at, std::ios_base::openmode which) override {
-        return seekoff(off_type(at), std::ios_base::beg, which);
-    }
-};
-
 void b64_encode(const std::string& in, std::string& out) {
     std::size_t i = 0;
     for (; i + 2 < in.size(); i += 3) {
@@ -5713,7 +5695,7 @@ TopoDS_Shape brep_b64_to_shape(const std::string& b64, std::string* why) {
         return shape;
     }
     std::string text = b64_decode(b64);
-    TextInPlace buffer(text);
+    util::ReadInPlace buffer(text);
     std::istream in(&buffer);
     TopoDS_Shape shape;
     BRep_Builder builder;

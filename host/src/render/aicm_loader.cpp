@@ -166,6 +166,33 @@ void placeBody(BodyMesh& body, const double m[12]) {
     for (BrepVertex& v : body.brep_verts) point(v.xyz);
 }
 
+// The arrays of a body that only an upload reads.
+void buildUploadArrays(BodyMesh& b) {
+    // Same encoding as IdPass::encodeId: body[31:20], kind[19:18], topo[17:0].
+    const uint32_t body = b.body_id << 20;
+    b.faceIds.assign(b.pos.size() / 3, 0u);
+    for (const auto& fr : b.faces) {
+        const uint32_t id = body | (1u << 18) | fr.face_id;
+        const size_t first = std::min(size_t(fr.first_tri), b.idx.size() / 3);
+        const size_t last = std::min(first + fr.tri_count, b.idx.size() / 3);
+        for (size_t i = first * 3; i < last * 3; ++i) b.faceIds[b.idx[i]] = id;
+    }
+    b.edgeLines = edgeLineList(b);
+    b.edgeIds.resize(b.edgeLines.size() / 3);
+    uint32_t* owner = b.edgeIds.data();
+    for (const auto& es : b.edges)
+        if (es.pt_count > 1)
+            owner = std::fill_n(owner, size_t(es.pt_count - 1) * 2, body | (2u << 18) | es.edge_id);
+    b.vertexPoints.clear();
+    b.vertexIds.clear();
+    b.vertexPoints.reserve(b.brep_verts.size() * 3);
+    b.vertexIds.reserve(b.brep_verts.size());
+    for (const auto& v : b.brep_verts) {
+        b.vertexPoints.insert(b.vertexPoints.end(), v.xyz, v.xyz + 3);
+        b.vertexIds.push_back(body | (3u << 18) | v.vertex_id);
+    }
+}
+
 void prepareDerivedMesh(DocMesh& doc) {
     size_t faceCount = 0, edgeCount = 0;
     uint64_t bytes = 0;
@@ -190,7 +217,7 @@ void prepareDerivedMesh(DocMesh& doc) {
         found.normals.reserve(b.faces.size());
         found.boxes.reserve(b.faces.size());
         found.centroids.reserve(b.edges.size());
-        b.faceIds.assign(b.pos.size() / 3, 0u);
+        buildUploadArrays(b);
         Vec3 mn(1e30f, 1e30f, 1e30f), mx(-1e30f, -1e30f, -1e30f);
         for (size_t i = 0; i + 2 < b.pos.size(); i += 3) {
             mn.x = std::min(mn.x, b.pos[i]); mx.x = std::max(mx.x, b.pos[i]);
@@ -201,8 +228,6 @@ void prepareDerivedMesh(DocMesh& doc) {
             float nx = 0, ny = 0, nz = 0, cx = 0, cy = 0, cz = 0, totalArea = 0;
             float fmn[3] = {1e30f, 1e30f, 1e30f}, fmx[3] = {-1e30f, -1e30f, -1e30f};
             bool any = false;
-            // Same encoding as IdPass::encodeId: body[31:20], kind[19:18], topo[17:0].
-            const uint32_t id = (b.body_id << 20) | (1u << 18) | fr.face_id;
             for (uint32_t t = 0; t < fr.tri_count; ++t) {
                 const size_t base = (size_t(fr.first_tri) + t) * 3;
                 if (base + 2 >= b.idx.size()) break;
@@ -210,7 +235,6 @@ void prepareDerivedMesh(DocMesh& doc) {
                 const float* p0 = &b.pos[size_t(i0) * 3];
                 const float* p1 = &b.pos[size_t(i1) * 3];
                 const float* p2 = &b.pos[size_t(i2) * 3];
-                b.faceIds[i0] = id; b.faceIds[i1] = id; b.faceIds[i2] = id;
                 for (const float* p : {p0, p1, p2}) {
                     for (int c = 0; c < 3; ++c) {
                         fmn[c] = std::min(fmn[c], p[c]);
@@ -238,34 +262,15 @@ void prepareDerivedMesh(DocMesh& doc) {
             if (totalArea > 1e-12f) { cx /= totalArea; cy /= totalArea; cz /= totalArea; }
             found.normals.push_back({key, {nx/len, ny/len, nz/len, cx, cy, cz}});
         }
-        size_t segments = 0;
-        for (const auto& es : b.edges)
-            if (es.pt_count > 1) segments += size_t(es.pt_count) - 1;
-        b.edgeLines.reserve(segments * 6);
-        b.edgeIds.reserve(segments * 2);
         for (const auto& es : b.edges) {
             double cx = 0, cy = 0, cz = 0;
-            const uint32_t id = (b.body_id << 20) | (2u << 18) | es.edge_id;
             for (uint32_t p = 0; p < es.pt_count; ++p) {
                 const float* a = &b.edge_pts[(size_t(es.first_pt) + p) * 3];
                 cx += a[0]; cy += a[1]; cz += a[2];
-                if (p + 1 < es.pt_count) {
-                    const float* next = a + 3;
-                    b.edgeLines.insert(b.edgeLines.end(),
-                        {a[0], a[1], a[2], next[0], next[1], next[2]});
-                    b.edgeIds.push_back(id);
-                    b.edgeIds.push_back(id);
-                }
             }
             if (es.pt_count)
                 found.centroids.push_back({(uint64_t(b.body_id) << 32) | es.edge_id,
                     {float(cx/es.pt_count), float(cy/es.pt_count), float(cz/es.pt_count)}});
-        }
-        b.vertexPoints.reserve(b.brep_verts.size() * 3);
-        b.vertexIds.reserve(b.brep_verts.size());
-        for (const auto& v : b.brep_verts) {
-            b.vertexPoints.insert(b.vertexPoints.end(), {v.xyz[0], v.xyz[1], v.xyz[2]});
-            b.vertexIds.push_back((b.body_id << 20) | (3u << 18) | v.vertex_id);
         }
         if (!b.pos.empty()) {
             b.bbMin = mn;
@@ -329,13 +334,14 @@ static bool decodeAicm(const uint8_t* data, size_t size, DocMesh& out, std::stri
     // PROT meshes by prototype id. A PROT payload nests its mesh's BODY/FACE/EDGE/VERT
     // chunks: they are read by this same loop, `prototype_chunks` counting those still
     // to come and `prototype_end` marking the end of the enclosing payload.
-    std::unordered_map<uint32_t, BodyMesh> prototypes;
+    struct Prototype { BodyMesh mesh; size_t uses = 0; };
+    std::unordered_map<uint32_t, Prototype> prototypes;
     BodyMesh* prototype = nullptr;
     int prototype_chunks = 0;
     const uint8_t* prototype_end = nullptr;
     uint64_t chunks_left = chunk_count;
     // INST bodies are filled in after the last chunk, once their total size is known.
-    struct Placement { size_t body; const BodyMesh* source; double m[12]; };
+    struct Placement { size_t body; Prototype* source; double m[12]; };
     std::vector<Placement> placements;
     uint64_t instanced_bytes = 0;
 
@@ -364,12 +370,12 @@ static bool decodeAicm(const uint8_t* data, size_t size, DocMesh& out, std::stri
         }
         if (fcc("PROT")) {
             const uint32_t id = c.u32();
-            const auto inserted = prototypes.emplace(id, BodyMesh{});
+            const auto inserted = prototypes.emplace(id, Prototype{});
             if (!c.ok || !inserted.second) {
                 err = "invalid or duplicate PROT id";
                 return false;
             }
-            prototype = &inserted.first->second;
+            prototype = &inserted.first->second.mesh;
             prototype_chunks = 4;
             prototype_end = payload_start + static_cast<size_t>(payload_len);
             chunks_left += 4;
@@ -398,13 +404,14 @@ static bool decodeAicm(const uint8_t* data, size_t size, DocMesh& out, std::stri
                 err = "INST references unknown PROT";
                 return false;
             }
-            instanced_bytes += meshBytes(source->second);
+            instanced_bytes += meshBytes(source->second.mesh);
             if (instanced_bytes > kMaxInstancedBytes) {
                 err = "instances exceed the mesh size limit";
                 return false;
             }
             place.body = mesh.bodies.size();
             place.source = &source->second;  // map nodes do not move
+            ++place.source->uses;
             placements.push_back(place);
             mesh.bodies.push_back(std::move(head));
             current = nullptr;
@@ -677,7 +684,8 @@ static bool decodeAicm(const uint8_t* data, size_t size, DocMesh& out, std::stri
     forEachBody(placements.size(), instanced_bytes, [&](size_t i) {
         const Placement& place = placements[i];
         BodyMesh& head = mesh.bodies[place.body];
-        BodyMesh body = *place.source;
+        // A part that is placed once needs no second copy.
+        BodyMesh body = place.source->uses == 1 ? std::move(place.source->mesh) : place.source->mesh;
         body.body_id = head.body_id;
         body.name = std::move(head.name);
         std::copy(head.color, head.color + 3, body.color);
@@ -686,6 +694,7 @@ static bool decodeAicm(const uint8_t* data, size_t size, DocMesh& out, std::stri
         placeBody(body, place.m);
         head = std::move(body);
     });
+    prototypes.clear();
 
     std::unordered_map<uint32_t, BodyMesh*> appearance_bodies;
     if (!appearances.empty()) {
@@ -743,6 +752,36 @@ static bool decodeAicm(const uint8_t* data, size_t size, DocMesh& out, std::stri
 } catch (const std::length_error&) {
     err = "mesh too large";
     return false;
+}
+
+std::vector<float> edgeLineList(const BodyMesh& b) {
+    size_t segments = 0;
+    for (const auto& es : b.edges)
+        if (es.pt_count > 1) segments += size_t(es.pt_count) - 1;
+    std::vector<float> lines(segments * 6);
+    float* line = lines.data();
+    for (const auto& es : b.edges)
+        for (uint32_t p = 0; p + 1 < es.pt_count; ++p) {
+            const float* from = &b.edge_pts[(size_t(es.first_pt) + p) * 3];
+            line = std::copy(from, from + 6, line);
+        }
+    return lines;
+}
+
+void releaseUploadArrays(DocMesh& mesh) {
+    for (BodyMesh& b : mesh.bodies) {
+        for (auto* ids : {&b.faceIds, &b.edgeIds, &b.vertexIds}) std::vector<uint32_t>().swap(*ids);
+        for (auto* points : {&b.edgeLines, &b.vertexPoints}) std::vector<float>().swap(*points);
+    }
+    mesh.derivedReady = false;
+}
+
+void restoreUploadArrays(DocMesh& mesh) {
+    if (mesh.derivedReady) return;
+    uint64_t bytes = 0;
+    for (const auto& b : mesh.bodies) bytes += meshBytes(b);
+    forEachBody(mesh.bodies.size(), bytes, [&](size_t i) { buildUploadArrays(mesh.bodies[i]); });
+    mesh.derivedReady = true;
 }
 
 int displacementFor(const DocMesh& mesh, uint32_t body_id, const ScalarField* field) {

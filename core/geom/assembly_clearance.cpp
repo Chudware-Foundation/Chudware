@@ -136,7 +136,7 @@ Bnd_Box material_bounds(const TopoDS_Shape& shape, PartChecks* parts = nullptr) 
         // until a second probe or a second instance can amortize that cost.
         if (parts && parts->seen.Add(key)) return {};
         if (!parts || !parts->bounded.Contains(key)) {
-            if (!BRepCheck_Analyzer(shape).IsValid()) return fallback;
+            if (!::geom::brep_valid(shape)) return fallback;
             for (TopExp_Explorer it(shape, TopAbs_SOLID); it.More(); it.Next()) {
                 BRepClass3d_SolidClassifier classifier(it.Current());
                 classifier.PerformInfinitePoint(Precision::Confusion());
@@ -300,7 +300,7 @@ std::vector<SweptPiece> swept_pieces(const TopoDS_Shape& part, const gp_Vec& dis
     pieces[0].box = material_bounds(shape);
     const gp_Dir d(displacement);
     // The faces of an invalid solid can point the wrong way. Sweep them all then.
-    const bool oriented = BRepCheck_Analyzer(shape).IsValid();
+    const bool oriented = ::geom::brep_valid(shape);
     gp_Trsf there;
     there.SetTranslation(displacement);
     TopTools_IndexedMapOfShape faces;

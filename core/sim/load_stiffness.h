@@ -27,6 +27,7 @@ struct SteadyLoad {
     // rad/s. Only for frequencies: the part turns at this steady speed, and `nodal_forces` hold the pull of that.
     Eigen::Vector3d spin = Eigen::Vector3d::Zero();
     std::vector<double> held_heat_mpa;  // FeaMaterials::held_heat_mpa; `nodal_forces` hold its forces too
+    bool reverses = false;              // it also acts the other way round. Only for a part without heat and contact
 };
 
 // integral(grad Ni . sigma . grad Nj) of an element, the same for each axis, for the stress of its
