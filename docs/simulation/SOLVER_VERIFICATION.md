@@ -1610,7 +1610,7 @@ no safety factor when it moves more than its size. A study with yielding gives t
 nothing yields, and the warning alone once something does. Gaps that the bolts close while they are tightened change little: with
 0.03 and 0.1 mm below the lid and a friction of 0.1 each foot has to hold 772 and 777 N, where the lid that lies flat has 798 N. Without this check the lid with 0.03 mm read
 18 N and a slip safety factor of 34. Without `friction` the grip of points that close late counts from before they touched, so there a gap makes the force too
-high: 929 and 1455 N with 0.1 mm. Not covered: a gap between bolted parts that only the load closes, where it takes up more than 5 % of the movement. A part that moves further than in the linear result has to be ten times below its buckling load, and one that moves less three times; nearer to it
+high: 929 and 1455 N with 0.1 mm. Gaps that only the load closes are solved for as described under **On a stop**. A part that moves further than in the linear result has to be ten times below its buckling load, and one that moves less three times; nearer to it
 `near_buckling` speaks alone. The pressure is taken to keep its direction.
 
 **With heat** the load finds a part that is pressed or pulled already. The heat alone moves it by `T` and leaves the stress `σ₀ = C(ε(T) − αΔT)`, which takes one more solve. The steps
@@ -1638,8 +1638,27 @@ strip with half the load at each edge of the block:
 | 200 N | 2.745 mm | 1.280 | 1.267 | 0 | 1710 N | 1710 |
 | 400 N | 5.489 mm | 1.757 | 1.730 | 1 N | 3185 N | 3187 |
 
-A small gap that closes does not matter: with 0.05 mm below the block the 400 N give 1.730 mm and 3190 N. Where the strip comes to rest on a stop, the stop takes a part of the load
-that depends on the way there, and the 5 % rule leaves the figures out.
+A small gap that closes does not matter: with 0.05 mm below the block the 400 N give 1.730 mm and 3190 N.
+
+**On a stop.** Where the load brings a sheet to rest on another part, no single shape describes the way there. Then the whole balance is solved: with `u` the movement,
+`K (u − u₀) + c(u) − c(u₀) + g(u) = 0`, where `u₀` is the linear result, `c` the forces where parts touch, which can open and close, and `g` what the full strain
+`ε + ½ ∇uᵀ∇u` adds to the forces of the elements. It starts from `u₀` and uses the matrix of the study as it is (L-BFGS, 10 to 20 steps). Where other
+points touch in the end the matrix is made anew. It has settled when the forces left over are below 0.2 % of the load. The strip with a stop of 10 mm 0.6 mm
+below its middle, against the exact strip (clamped beam with the tension of its own stretch, finite differences, the stop as a limit):
+
+| Pressure | Sag: linear | Exact | Said | Pull on a wall: exact | Said |
+|---|---|---|---|---|---|
+| 0.05 MPa | 0.600 mm | 0.573 | 0.570 | 352 N | 349 |
+| 0.1 MPa | 0.600 mm | 0.600 | 0.600 | 413 N | 408 |
+| 0.3 MPa | 0.625 mm | 0.616 | 0.615 | 571 N | 570 |
+| 1 MPa | 1.077 mm | 0.909 | 0.907 | 1883 N | 1873 |
+
+The linear strip has no such pull, and at 0.05 MPa it touches a stop that the real one does not reach. As the sag can stay the same while the pull is twice the load, the
+warning also comes when the supports carry more than a tenth of the load besides. A lid on one M5 bolt at each end with that stop, 0.1 MPa and a friction of 0.1: CalculiX with
+large movement has a pull of 313.6 N on a block, the study 314.6 N, and each foot has to hold 317 N. The linear result has 12 N, a slip safety factor of 52. Only
+faces that the bolts clamp count as gripping; the lid slides on the stop. Without `friction` it sticks there too, and the feet read 375 and 217 N. Checked by
+`services/mcp/test_buckling_and_sheets_live.py::test_a_strip_that_comes_to_rest_on_a_stop_pulls` and `::test_a_bolted_lid_that_comes_to_rest_on_a_stop_pulls_at_its_bolts`.
+Not with heat.
 
 A cover that lies on its supports without bolts can pull on them with no more than the friction there. That pull is not given. Checked by
 `services/mcp/test_buckling_and_sheets_live.py::test_a_strip_that_a_block_presses_on_stretches_too`.

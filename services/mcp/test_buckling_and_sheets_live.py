@@ -252,14 +252,35 @@ def test_a_sheet_that_a_load_stretches_vibrates_faster(tools, pressure, warmer, 
     assert any(text.startswith("large_movement") for text in out["warnings"])
 
 
-def test_a_strip_that_comes_to_rest_on_a_stop_gets_no_figures(tools):
-    """It sags 1.4 mm without the stop 0.3 mm below it. What the stop takes depends on how far the strip moved before, so nothing is known about its stretch."""
-    doc = _part(tools, "strip over a stop", _box("Strip", (100, 20, 1), (-50, -10, -0.5)), _box("Stop", (10, 20, 10), (-5, -10, -10.8)))
-    out = _contact_result(tools, _run(tools, "run_fea_contact", doc_id=doc, material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 15000}, max_gap_mm=0.5, mesh_size_mm=3,
-                                      interface_size_mm=1, load=[{"face": {"near": [0, 0, 0.5]}, "pressure": 0.1}],
-                                      fixtures=[{"near": [-50, 0, 0]}, {"near": [50, 0, 0]}, {"near": [0, 0, -10.8]}]))
-    assert out["contact"]["contact_force_n"] > 20
-    assert "max_disp_large_movement_mm" not in out["summary"]
+@pytest.mark.parametrize("pressure, exact_mm, exact_pull_n", [(0.05, 0.5734, 352), (0.1, 0.6, 413), (1.0, 0.9087, 1883)])
+def test_a_strip_that_comes_to_rest_on_a_stop_pulls(tools, pressure, exact_mm, exact_pull_n):
+    """The strip with a stop of 10 mm 0.6 mm below it. At 0.05 MPa only the linear strip reaches the stop, at 1 MPa it bends on beside it. Exact: a clamped
+    beam with the tension of its own stretch, in finite differences, with the stop as a limit."""
+    doc = _part(tools, f"strip over a stop {pressure}", _box("Strip", (100, 20, 1), (-50, -10, -0.5)), _box("Stop", (10, 20, 10), (-5, -10, -11.1)))
+    sides = [{"face": {"near": [20, y, 0]}, "dofs": [1]} for y in (-10, 10)]  # a wide strip
+    out = _contact_result(tools, _run(tools, "run_fea_contact", doc_id=doc, material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 15000}, max_gap_mm=0.8, mesh_size_mm=3,
+                                      interface_size_mm=1, load=[{"face": {"near": [0, 0, 0.5]}, "pressure": pressure}],
+                                      fixtures=[{"near": [-50, 0, 0]}, {"near": [50, 0, 0]}, *sides, {"near": [0, 0, -11.1]}]))
+    assert out["summary"]["max_disp_large_movement_mm"] == pytest.approx(exact_mm, rel=0.01)
+    assert abs(out["reactions"]["supports"][0]["stretch_force_n"][0]) == pytest.approx(exact_pull_n, rel=0.02)
+    assert any(text.startswith("large_movement") for text in out["warnings"])
+
+
+def test_a_bolted_lid_that_comes_to_rest_on_a_stop_pulls_at_its_bolts(tools):
+    """The lid below with a stop 0.6 mm under its middle. CalculiX with large movement: 313.6 N. The linear result asks for 12 N."""
+    def hole(name, x, z):
+        return {"op": "add_feature", "feature": {"type": "cylinder", "name": name, "mode": "cut", "at": [x, 0, z], "params": {"radius": 2.75, "height": 40}}}
+
+    doc = _part(tools, "lid on a stop", _box("Left", (20, 20, 15), (-70, -10, -15)), hole("A", -60, -7), _box("Right", (20, 20, 15), (50, -10, -15)), hole("B", 60, -7),
+                _box("Lid", (140, 20, 1), (-70, -10, 0)), hole("C", -60, 0), hole("D", 60, 0), _box("Stop", (10, 20, 10), (-5, -10, -10.6)))
+    out = _contact_result(tools, _run(
+        tools, "run_fea_contact", doc_id=doc, material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 15000}, load=[{"face": {"near": [0, 0, 1]}, "pressure": 0.1}], max_gap_mm=0.8,
+        bolts=[{"head": [x, 0, 1], "nut": [x, 0, -15], "size": "M5", "grade": "8.8"} for x in (-60, 60)], mesh_size_mm=4, interface_size_mm=2.5, friction=0.1,
+        fixtures=[{"near": [-60, 0, -15]}, {"near": [60, 0, -15]}, {"near": [0, 0, -10.6]},
+                  {"face": {"near": [25, -10, 0.5]}, "dofs": [1]}, {"face": {"near": [25, 10, 0.5]}, "dofs": [1]}]))
+    assert [face["friction_needed_n"] for face in out["bolts"]["clamped_faces"][:2]] == pytest.approx([313.6] * 2, rel=0.03)
+    support = out["reactions"]["supports"][0]
+    assert abs(support["force_n"][0] + support["stretch_force_n"][0]) == pytest.approx(313.6, rel=0.02)
 
 
 @pytest.mark.parametrize("yield_mpa", [15000, 250])
