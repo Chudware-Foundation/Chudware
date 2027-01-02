@@ -228,6 +228,9 @@ def _record_to_item(rec: dict) -> dict:
         desc = f"{description}  {desc}".strip()
     if rec.get("standard"):
         desc = f"{rec['standard']}  {desc}".strip()
+    saved = rec.get("saved")
+    if saved:
+        desc = ""  # everything it holds has a field of its own
     price_notes = _price_notes(offer)
     if price_notes:
         desc = f"{price_notes}  {desc}".strip()
@@ -244,7 +247,7 @@ def _record_to_item(rec: dict) -> dict:
     part_id = str(rec.get("part_id") or "")
     part_number = rec.get("designation") or ""
     if not part_number and part_id.startswith("catalog:") and "::" in part_id:
-        part_number = urllib.parse.urlsplit(part_id.split("::", 1)[1]).path.rsplit("/", 1)[-1]
+        part_number = urllib.parse.urlsplit(part_id.split("::", 1)[1]).path.rstrip("/").rsplit("/", 1)[-1]
     if not part_number:
         part_number = part_id.rsplit(":", 1)[-1]
     if length is not None:
@@ -309,6 +312,8 @@ def _record_to_item(rec: dict) -> dict:
         "insert_params": rec.get("insert_params") or {},
         "score":       rec.get("score", 0),
         "sizes":       rec.get("sizes", []),
+        "product_url": str(params.get("product_url") or ""),
+        **({"saved": saved} if saved else {}),
     }
 
 
@@ -765,13 +770,19 @@ def _parts_search(params: dict, _emit: Callable) -> dict:
         limit = max(1, min(int(p.get("limit", 50)), 200))
         offset = max(0, int(p.get("offset", 0)))
         want_live = (bool(p.get("live", False)) and p.get("include_live", True)
-                     and str(p.get("source", "")).lower() != "local")
+                     and str(p.get("source", "")).lower() not in ("local", "saved"))
         try:
             rt = _compute_routing(p)
         except ValueError as exc:
             return {"ok": False, "reason": "unknown_category", "hint": str(exc)}
 
-        records = _local_records(rt, _SEARCH_CANDIDATE_CAP + 1)
+        saved_only = str(p.get("source", "")).lower() == "saved"
+        if saved_only:
+            # Straight from the registry, so a part shows the moment it is saved.
+            from .saved_parts import records as _saved_records
+            records = _saved_records(rt["query"])
+        else:
+            records = _local_records(rt, _SEARCH_CANDIDATE_CAP + 1)
         total_exact = len(records) <= _SEARCH_CANDIDATE_CAP
         records = records[:_SEARCH_CANDIDATE_CAP]
         if rt["site"]:
@@ -807,6 +818,10 @@ def _parts_search(params: dict, _emit: Callable) -> dict:
         tooth_variants = [re.compile(rf"(?<![a-z0-9]){t}(?![a-z0-9])")
                           for t in terms if re.fullmatch(r"\d+t", t)]
         for rec in records:
+            if saved_only:
+                rec["score"] = _search_score(rec, rt["query"])
+                scored.append(rec)
+                continue
             if not p.get("facets") and not _descriptive_relevant(rec, rt["query"]):
                 continue
             score = _search_score(rec, rt["query"])
@@ -865,7 +880,7 @@ def _parts_search(params: dict, _emit: Callable) -> dict:
         _sort_items(items, p.get("sort"), query=rt["query"], combined=want_live)
         idx = _index_status()
         diagnostics = list(idx.get("diagnostics") or [])
-        native_deferred = (not rt["query"] and not rt["domain"] and
+        native_deferred = (not saved_only and not rt["query"] and not rt["domain"] and
                            bool(idx.get("native_ecad_available")) and
                            str(p.get("source", "")).lower() != "live")
         if native_deferred:
@@ -1166,6 +1181,26 @@ def vendor_cache_purge(site: str | None = None) -> int:
         return 0
 
 
+def _own_search_page(site: str, query: str) -> str:
+    """This search on the vendor's own site, for the user to open; "" when it has no such page."""
+    import sys
+    from services.browser.adapters import get_adapter, quote_query
+    adapter = get_adapter(site)
+    if adapter is None or not query.strip():
+        return ""
+    template = getattr(sys.modules[type(adapter).__module__], "SEARCH_URL_TMPL", "")
+    if hasattr(adapter, "search_url"):
+        url = str(adapter.search_url(query))
+    elif "{query}" in template:
+        url = template.replace("{query}", quote_query(query))
+    else:
+        return ""
+    # "+" means a space only after the "?".
+    path, mark, rest = url.partition("?")
+    url = path.replace("+", "%20") + mark + rest
+    return url if url.startswith("https://") else ""
+
+
 def _run_live_site_inner(site: str, rt: dict, limit: int, p: dict, job: dict) -> None:
     site_status = "done"
     try:
@@ -1215,6 +1250,10 @@ def _run_live_site_inner(site: str, rt: dict, limit: int, p: dict, job: dict) ->
             if not rec.get("site") and not rec.get("part_id"):
                 rec["site"] = site
         clean, notices = _split_notices(recs)
+        page = _own_search_page(site, rt["vendor_query"]) if notices else ""
+        for notice in notices:
+            if page and notice["site"] == site:
+                notice["search_url"] = page
         clean = [rec for rec in clean
                  if _live_relevant(rec, rt.get("query") or rt["vendor_query"])]
         for rec in clean:

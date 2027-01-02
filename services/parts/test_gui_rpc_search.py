@@ -297,3 +297,31 @@ def test_a_category_keeps_the_parts_its_vendors_sell_under_other_names(category_
     routing = gui_rpc._compute_routing({"query": "", "category_id": category_id})
     assert [title for title in [*kept, *dropped]
             if gui_rpc._matches_category({"title": title, "domain": "catalog"}, routing)] == kept
+
+
+@pytest.mark.parametrize(("site", "page"), [
+    ("homedepot", "https://www.homedepot.com/s/608%20bearing"),
+    ("lowes", "https://www.lowes.com/search?searchTerm=608+bearing"),
+    ("amazon", "https://www.amazon.com/s?k=608+bearing"),
+    ("mcmaster", "https://www.mcmaster.com/608%20bearing/"),
+    ("freecadlibrary", ""),  # a file index, not a page to read
+    ("no_such_vendor", ""),
+])
+def test_a_search_can_be_opened_on_the_vendors_own_site(site, page):
+    assert gui_rpc._own_search_page(site, "608 bearing") == page
+
+
+def test_a_vendor_that_refuses_offers_its_own_search_page(monkeypatch):
+    from services import parts
+
+    refusal = {"ok": False, "site": "homedepot", "reason": "captcha",
+               "url": "https://www.homedepot.com/are-you-human"}
+    monkeypatch.setattr(parts, "search", lambda *_, **__: [refusal])
+    monkeypatch.setattr(gui_rpc, "_vendor_cache_get", lambda *args: None)
+    job = {"results": [], "notices": [], "seen_ids": set(), "seen_notices": set(), "pending": 1,
+           "done": False, "cancelled": False, "vendors": {}}
+    gui_rpc._run_live_site_inner(
+        "homedepot", {"query": "608 bearing", "vendor_query": "608 bearing", "facet_defs": []}, 10, {}, job)
+    notice, = job["notices"]
+    assert notice["reason"] == "captcha"
+    assert notice["search_url"] == "https://www.homedepot.com/s/608%20bearing"  # not the check page

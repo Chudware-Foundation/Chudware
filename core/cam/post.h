@@ -5,6 +5,7 @@
 // references — no vendor posts are copied.
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -216,7 +217,7 @@ struct PostResult {
     int tool_changes = 0;
     double est_time_s = 0;             // program_time_s: paths + tool changes + spindle dwells
     std::vector<std::string> warnings;
-    json to_json() const;
+    json to_json() &&;  // hands the program text over
 };
 
 // Post one setup (its operations must already be generated into toolpaths).
@@ -227,9 +228,17 @@ Vec3 to_program(const Setup&, const Operation* op, const Vec3& part_point);
 PostResult post_setup(const Setup&, const ToolLibrary&, const std::string& dialect_id,
                       const std::vector<Toolpath>&, const PostOptions& = {});
 
+// The toolpaths of each setup, in order; the caller keeps them.
+using SetupPaths = std::vector<std::reference_wrapper<const std::vector<Toolpath>>>;
+
 // Post a whole job (one program, or concatenated setups).
-PostResult post_job(const Job&, const std::vector<std::vector<Toolpath>>& per_setup,
+PostResult post_job(const Job&, const SetupPaths& per_setup,
                     const PostOptions& = {});
+
+// What a program does, read from its text: {lines, bounds: {x, y, z: [min, max]}, feed_min,
+// feed_max, tool_changes}. Bounds cover the X/Y/Z words of G0/G1 lines, and of every line once one
+// of those had an X.
+json gcode_digest(const std::string& program);
 
 // ── setup sheet / tool list (HTML + plain text) ──────────────────────────────
 struct SheetResult {
@@ -241,7 +250,7 @@ struct SheetResult {
 // machine has no spindle), for program_time_s.
 double post_spindle_dwell_s(const PostConfig& c, const Machine& machine);
 
-SheetResult setup_sheet(const Job&, const std::vector<std::vector<Toolpath>>& per_setup,
+SheetResult setup_sheet(const Job&, const SetupPaths& per_setup,
                         const std::string& dialect_id);
 
 }  // namespace cam

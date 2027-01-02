@@ -567,3 +567,38 @@ it is browsed without text and plays no part in matching or inheritance.
 `query_terms`, they count for the categories above. They are never sent to a vendor and are
 not inherited. A phrase matches when the result has all its words, or has it as one word
 ("Locknut"); of three words or more, the first and last are enough ("Socket Head Screw").
+
+A notice about a vendor carries `search_url` when that vendor has a search page: the same
+search on its own site, over https, for the user to open in their browser. The panel offers
+it as "Open on site". `url` stays the page that failed, which can be a human check.
+
+## 15. Parts the user saves (additive)
+
+A saved part is a product link, a CAD file the user downloaded, or both. It is a row of the
+vendor-part registry (`vendor_parts/index.json`) with `saved: true`, and optionally `notes` and
+`image_url`. Other rows, such as scraped prices and files of the watched folder, are not saved
+parts until the user saves them. Nothing in this section contacts a website.
+
+| Worker RPC | params → result |
+|---|---|
+| `parts_saved_describe` | `{product_url?, cad_path?}` → `{ok, product_url, supplier, name, part_number}`, guessed from the text of the link and the file name. `product_url` comes back without tracking parameters. |
+| `parts_saved_save` | `{id?, product_url?, cad_path?, member?, name?, supplier?, part_number?, price?, currency?, notes?, image_url?}` → `{ok, part, updated}` |
+| `parts_saved_remove` | `{id}` → `{ok}` |
+
+`parts_saved_save` without `id` adds a part, or adds to the one with the same supplier and part
+number: empty fields keep what is there. With `id` every field but the CAD file is replaced. A
+part without a number uses its name; a second, different part of that name gets " 2". The CAD
+file is checked and copied, so the original can be deleted. STEP, IGES, BREP, STL, 3MF and OBJ
+are accepted, and a ZIP holding one. A failure is `{ok: false, reason, hint}`, where `hint` is a
+sentence for the user and `reason` is one of `invalid_link`, `nothing_to_save`, `name_required`,
+`invalid_price`, `file_missing`, `unsupported_cad`, `invalid_cad`, `choose_model` (with
+`candidates`; repeat the call with `member`), `already_in_library`, `watched_file`,
+`file_in_use`, `not_saved` or `save_failed`.
+
+Removing a saved part deletes the library's copy of its CAD file. A part from the watched folder
+only loses what was saved with it. A folder scan leaves a part saved with its own CAD file alone.
+
+A saved part's record has `saved: {name, supplier, part_number, notes, from_folder}`, what the
+user typed. Without a CAD file its `geometry_ref` is null: it can be opened on the web, not
+placed. `parts_search` takes `source: "saved"`, which lists saved parts only, newest first when
+there is no query, and asks no vendor. GUI items carry `product_url` and `saved`.

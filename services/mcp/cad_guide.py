@@ -3434,6 +3434,8 @@ def cad_guide_text(topic: str = "") -> str:
             "       select candidates, not prove dimensions or identity; confirm both\n"
             "       with part_get before acquiring. previews=False skips the sheet.\n"
             "       For ECAD, doc_id selects the KiCad project library context.\n"
+            "       'library:' records with `saved` are the user's own picks; prefer them.\n"
+            "       One without geometry_ref is only a link: ask the user for its CAD file.\n"
             "       Examples:\n"
             "         part_search('M8 socket head')         → fastener records\n"
             "         part_search('6205')                   → ISO 6205 bearing\n"

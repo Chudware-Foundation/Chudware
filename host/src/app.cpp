@@ -2438,6 +2438,12 @@ static void onFileDrop(GLFWwindow *win, int count, const char **paths) {
   return;
 #else
   AppState &st = *stp;
+  if (st.activeWorkspace == AppState::Workspace::PartsLibrary) {
+    std::vector<std::string> files;
+    for (int i = 0; i < count; ++i)
+      if (paths[i]) files.emplace_back(paths[i]);
+    if (ui::savePartFiles(st, files)) return;  // added to the library, not opened
+  }
   std::string first;
   int known = 0;
   for (int i = 0; i < count; ++i) {

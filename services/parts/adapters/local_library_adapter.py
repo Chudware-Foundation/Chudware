@@ -89,13 +89,14 @@ def _vendor_row_to_record(row: dict) -> dict | None:
                                    if path and Path(path).is_file() else None)
         return rec
     cad_path = str(row.get("cad_path") or "").strip()
-    if not cad_path:
-        return None
     try:
-        if not Path(cad_path).is_file():
-            return None  # removed/replaced → drop from indexable set
+        if cad_path and not Path(cad_path).is_file():
+            cad_path = ""  # removed/replaced → drop from indexable set
     except OSError:
-        return None
+        cad_path = ""
+    saved = bool(row.get("saved"))
+    if not cad_path and not saved:
+        return None  # the user's own saved parts stay, with only their link
 
     supplier = str(row.get("supplier") or "library")
     part_number = str(row.get("part_number") or Path(cad_path).stem)
@@ -119,6 +120,9 @@ def _vendor_row_to_record(row: dict) -> dict | None:
     if row.get("cad_format"):
         params.setdefault("cad_format", row["cad_format"])
 
+    if row.get("image_url"):
+        params.setdefault("image_url", row["image_url"])
+
     sourcing: list[dict] = []
     if row.get("unit_price") is not None or row.get("stock") is not None or row.get("price_breaks"):
         src_row: dict = {"vendor": supplier}
@@ -139,7 +143,7 @@ def _vendor_row_to_record(row: dict) -> dict | None:
         title = label
     else:
         title = f"{label} ({part_number})"
-    return {
+    record = {
         "part_id": part_id,
         "domain": "library",
         "title": title,
@@ -148,7 +152,7 @@ def _vendor_row_to_record(row: dict) -> dict | None:
         "standard": supplier,
         "designation": part_number,
         "params": params,
-        "geometry_ref": {"kind": "import_file", "path": cad_path},
+        "geometry_ref": {"kind": "import_file", "path": cad_path} if cad_path else None,
         "sourcing": sourcing,
         "provenance": (
             f"Watched local parts library ({supplier} {part_number}); "
@@ -157,6 +161,16 @@ def _vendor_row_to_record(row: dict) -> dict | None:
         "license": "user",
         "source": "local",
     }
+    if saved:
+        record["saved"] = {
+            "name": str(row.get("description") or ""),
+            "supplier": "" if supplier == "library" else supplier,
+            "part_number": part_number,
+            "notes": str(row.get("notes") or ""),
+            "from_folder": row.get("source") == "library",
+        }
+        record["provenance"] = f"Saved by the user ({supplier} {part_number})"
+    return record
 
 
 __all__ = ["LocalLibraryAdapter"]

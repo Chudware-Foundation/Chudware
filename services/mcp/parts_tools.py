@@ -2670,14 +2670,8 @@ def register_parts_tools(mcp: FastMCP) -> None:
 
     # ---- Scrape/download queue tools ----
     # Background queue: search a vendor site + download the first CAD artifact found,
-    # running in a daemon thread so the GUI stays responsive.
-
-    # Start the worker thread once at registration time (idempotent).
-    try:
-        from services.browser.queue import ensure_worker_started as _ensure_worker
-        _ensure_worker()
-    except Exception:  # noqa: BLE001
-        pass  # graceful degradation: queue tools still work, just won't run jobs
+    # running in a daemon thread so the GUI stays responsive. The first job starts the
+    # worker threads; registering the tools does not.
 
     @mcp.tool()
     def scrape_enqueue(site: str = "", query: str = "", preset: Optional[dict] = None,
@@ -2725,8 +2719,11 @@ def register_parts_tools(mcp: FastMCP) -> None:
             if site or query or preset is not None:
                 return _err("scrape_enqueue job selection cannot also specify site, query or preset.")
             try:
-                from services.browser.queue import select_member as _select_member
-                return json.dumps(_select_member(job_id, member, format or None), ensure_ascii=False)
+                from services.browser.queue import ensure_worker_started, select_member as _select_member
+                out = _select_member(job_id, member, format or None)
+                if out.get("ok"):
+                    ensure_worker_started()
+                return json.dumps(out, ensure_ascii=False)
             except Exception as exc:  # noqa: BLE001
                 from services.browser.adapters import fail
                 return json.dumps(fail("", "select_member", "internal_error", str(exc)), ensure_ascii=False)
@@ -2750,7 +2747,8 @@ def register_parts_tools(mcp: FastMCP) -> None:
             if format:
                 preset.update(format=format, requested_format=format)
         try:
-            from services.browser.queue import enqueue as _enqueue
+            from services.browser.queue import enqueue as _enqueue, ensure_worker_started
+            ensure_worker_started()
             out = _enqueue(site, query, preset=preset) if preset is not None else _enqueue(site, query)
             if notes and isinstance(out, dict):
                 out = dict(out)

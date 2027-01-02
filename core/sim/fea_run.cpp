@@ -7748,7 +7748,7 @@ static nlohmann::json fea_run_static_impl(
         // Tight bolts press the parts together so hard that an edge the load bends a part over holds a small share of the whole. There the
         // share of the force within three elements of it tells. It only matters where the stress is near the peak.
         if (!bitten && !bolts.empty() && contact_set.interface_h_mm > 0.0) {
-            const double near = 3.0 * contact_set.interface_h_mm;
+            const double reach = 3.0 * contact_set.interface_h_mm;   // not "near": a macro in the Windows headers
             std::vector<int> there;
             std::vector<char> under(r.von_mises.size());
             for (const auto& [p, push] : pushes) {
@@ -7758,7 +7758,7 @@ static nlohmann::json fea_run_static_impl(
                 for (const auto& [q, other] : pushes) {
                     const ContactSpring& o = contact_set.springs[q];
                     if (o.group != s.group || !o.at ||
-                        std::hypot((*o.at)[0] - (*s.at)[0], (*o.at)[1] - (*s.at)[1], (*o.at)[2] - (*s.at)[2]) > near) continue;
+                        std::hypot((*o.at)[0] - (*s.at)[0], (*o.at)[1] - (*s.at)[1], (*o.at)[2] - (*s.at)[2]) > reach) continue;
                     all += other;
                     if (contact_set.edge_node[q] >= 0) on_edge += other;
                 }

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import threading
+import hashlib
 import json
 import os
 import re
@@ -76,6 +77,20 @@ def slug(value: str) -> str:
     return s or "part"
 
 
+_DEVICE_NAMES = re.compile(r"(con|prn|aux|nul|com\d|lpt\d)(\.|$)")
+
+
+def folder_name(value: str) -> str:
+    """``slug(value)`` as a folder or file name that Windows takes too.
+
+    Its paths end at 260 characters and it keeps names such as ``con`` for devices.
+    """
+    s = slug(value)
+    if len(s) <= 48 and not _DEVICE_NAMES.match(s):
+        return s
+    return f"{s[:36].rstrip('-.')}-{hashlib.sha256(s.encode()).hexdigest()[:10]}".replace(".", "-")
+
+
 def _load_index() -> dict[str, dict]:
     if not INDEX.exists():
         return {}
@@ -119,7 +134,7 @@ def _detect_format(path: Path) -> str:
 
 def _part_dir(part: VendorPart) -> Path:
     root = paths.VENDOR_PARTS.resolve()
-    dest = (root / slug(part.supplier) / slug(part.part_number)).resolve()
+    dest = (root / folder_name(part.supplier) / folder_name(part.part_number)).resolve()
     if not dest.is_relative_to(root):
         raise ValueError("vendor part path is outside the vendor library")
     return dest

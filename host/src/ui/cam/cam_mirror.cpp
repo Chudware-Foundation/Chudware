@@ -162,35 +162,26 @@ void CamMirror::loadToolpaths(const nlohmann::json& resp) {
     const nlohmann::json& tps = resp.contains("toolpaths") ? resp["toolpaths"] : resp;
     if (!tps.is_array()) return;
     for (const auto& tp : tps) {
-        if (!tp.contains("moves") || !tp["moves"].is_array()) continue;
         std::array<float, 3> prev{0, 0, 0};
         bool have = false;
-        for (const auto& m : tp["moves"]) {
-            const std::string kind = jstr(m, "kind", "cut");
-            if (kind == "dwell" || kind == "tool_change") {
-                elapsed += std::max(0.0, jnum(m, "dwell_s", 0.0));
-                continue;
-            }
-            if (!m.contains("to") || !m["to"].is_array()) continue;
-            const std::array<float, 3> to = jvec3(m["to"]);
+        // `kind` as in packed_moves (contracts/cam.md §17); `center` is null for an arc without one.
+        const auto add = [&](char kind, const std::array<float, 3>& to, double feed,
+                             const std::array<float, 3>* center) {
             if (!have) {
                 prev = to;
                 have = true;
                 bump(prev);
-                continue;
+                return;
             }
-            if (kind == "rapid" || kind == "retract") {
+            if (kind == 'R' || kind == 'U') {
                 addSegment(bp_.rapid, bp_.rapidT0, bp_.rapidT, prev, to, rapidDt(prev, to));
-            } else if (kind == "lead") {
-                addSegment(bp_.lead, bp_.leadT0, bp_.leadT, prev, to,
-                           feedDt(prev, to, jnum(m, "feed")));
-            } else if (kind == "plunge") {
-                addSegment(bp_.plunge, bp_.plungeT0, bp_.plungeT, prev, to,
-                           feedDt(prev, to, jnum(m, "feed")));
-            } else if (kind == "arc") {
-                const std::array<float, 3> c =
-                    m.contains("center") ? jvec3(m["center"]) : prev;
-                const bool ccw = m.value("ccw", false);
+            } else if (kind == 'L') {
+                addSegment(bp_.lead, bp_.leadT0, bp_.leadT, prev, to, feedDt(prev, to, feed));
+            } else if (kind == 'P') {
+                addSegment(bp_.plunge, bp_.plungeT0, bp_.plungeT, prev, to, feedDt(prev, to, feed));
+            } else if (kind == '2' || kind == '3') {
+                const std::array<float, 3> c = center ? *center : prev;
+                const bool ccw = kind == '3';
                 const double radius = std::hypot(prev[0] - c[0], prev[1] - c[1]);
                 const double a0 = std::atan2(prev[1] - c[1], prev[0] - c[0]);
                 const double a1 = std::atan2(to[1] - c[1], to[0] - c[0]);
@@ -205,7 +196,6 @@ void CamMirror::loadToolpaths(const nlohmann::json& resp) {
                 const double planarLength = radius * std::fabs(sweep);
                 const double dz = (double)to[2] - prev[2];
                 const double helicalLength = std::hypot(planarLength, dz);
-                const double feed = jnum(m, "feed");
                 const double dt = 60.0 * helicalLength / (feed > 0.0 ? feed : 600.0) / count;
                 std::array<float, 3> p = prev;
                 for (int i = 1; i <= count; ++i) {
@@ -218,10 +208,56 @@ void CamMirror::loadToolpaths(const nlohmann::json& resp) {
                     p = q;
                 }
             } else {
-                addSegment(bp_.cut, bp_.cutT0, bp_.cutT, prev, to,
-                           feedDt(prev, to, jnum(m, "feed")));
+                addSegment(bp_.cut, bp_.cutT0, bp_.cutT, prev, to, feedDt(prev, to, feed));
             }
             prev = to;
+        };
+        if (tp.contains("packed_moves")) {
+            const nlohmann::json& moves = tp["packed_moves"];
+            const auto point = [](const nlohmann::json& list, size_t i) {
+                return std::array<float, 3>{(float)list.at(3 * i).get<double>(),
+                                            (float)list.at(3 * i + 1).get<double>(),
+                                            (float)list.at(3 * i + 2).get<double>()};
+            };
+            const nlohmann::json &to = moves.at("to"), &centers = moves.at("centers"),
+                                 &feeds = moves.at("feeds"), &dwells = moves.at("dwells");
+            size_t i = 0, arc = 0, dwell = 0, run = 0, run_end = 0;
+            double feed = 0;
+            for (const char kind : moves.at("kinds").get_ref<const std::string&>()) {
+                if (i == run_end) {
+                    run_end += feeds.at(run).get<size_t>();
+                    feed = feeds.at(run + 1).get<double>();
+                    run += 2;
+                }
+                if (kind == 'D') {
+                    elapsed += std::max(0.0, dwells.at(dwell++).get<double>());
+                } else if (kind == '2' || kind == '3') {
+                    const std::array<float, 3> center = point(centers, arc++);
+                    add(kind, point(to, i), feed, &center);
+                } else if (kind != 'T') {
+                    add(kind, point(to, i), feed, nullptr);
+                }
+                ++i;
+            }
+            continue;
+        }
+        if (!tp.contains("moves") || !tp["moves"].is_array()) continue;
+        for (const auto& m : tp["moves"]) {
+            const std::string kind = jstr(m, "kind", "cut");
+            if (kind == "dwell" || kind == "tool_change") {
+                elapsed += std::max(0.0, jnum(m, "dwell_s", 0.0));
+                continue;
+            }
+            if (!m.contains("to") || !m["to"].is_array()) continue;
+            std::array<float, 3> center{};
+            const bool centered = m.contains("center");
+            if (centered) center = jvec3(m["center"]);
+            add(kind == "rapid" || kind == "retract" ? 'R'
+                : kind == "lead"                     ? 'L'
+                : kind == "plunge"                   ? 'P'
+                : kind == "arc"                      ? (m.value("ccw", false) ? '3' : '2')
+                                                     : 'C',
+                jvec3(m["to"]), jnum(m, "feed"), centered ? &center : nullptr);
         }
     }
     bp_.totalTime = elapsed;

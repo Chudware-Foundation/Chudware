@@ -407,11 +407,11 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
         bottom = st.base.z;
         top = st.base.z + st.height + (st.type == StockType::CylinderOffset ? 2 * st.off_axial : 0);
         stock_vol = M_PI * cyl_r * cyl_r * (top - bottom);
-    } else if (st.type == StockType::FromSolid && !st.solid.verts.empty()) {
+    } else if (st.type == StockType::FromSolid && !st.solid->verts.empty()) {
         HeightField hf = HeightField::from_mesh(st.solid, res_mm, 0, 0);
         lo = hf.lo(); hi = hf.hi();
         top = 0; bottom = 0;
-        for (auto& v : st.solid.verts) { top = std::max(top, v.z); bottom = std::min(bottom, v.z); }
+        for (auto& v : st.solid->verts) { top = std::max(top, v.z); bottom = std::min(bottom, v.z); }
         stock_vol = 0;  // approximated from field below
     } else {
         lo = {std::min(st.min.x, st.max.x), std::min(st.min.y, st.max.y)};
@@ -522,7 +522,7 @@ SimResult simulate_setup(const Setup& setup, const ToolLibrary& tools,
                 if (std::hypot(x - cyl_c.x, y - cyl_c.y) > cyl_r) field.set_raw(i, j, bottom);
             }
     }
-    if (st.type == StockType::FromSolid && !st.solid.verts.empty()) {
+    if (st.type == StockType::FromSolid && !st.solid->verts.empty()) {
         HeightField sf = HeightField::from_mesh(st.solid, res_mm, 0, bottom);
         for (int j = 0; j < ny; ++j)
             for (int i = 0; i < nx; ++i) {

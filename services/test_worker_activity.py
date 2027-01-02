@@ -737,6 +737,9 @@ def test_actual_scrape_executor_is_idle_only_after_job_publication(isolated, tmp
         stopped = False
 
         def wait(self, timeout=None):
+            # A pool another test started also lands here once its own wait times out.
+            if threading.current_thread() not in queue._workers:
+                return super().wait(timeout)
             if self.stopped:
                 raise StopWorkers()
             self.waiting += 1

@@ -323,7 +323,7 @@ void drawFiltersBlock(AppState& st, float paneW) {
     ImGui::Dummy(ImVec2(0, gapField));
     fieldLabel("Source");
     ImGui::Dummy(ImVec2(0, gapLabel));
-    static const char* const sources[] = {"All", "Library", "Web"};
+    static const char* const sources[] = {"All", "Library", "Web", "Saved"};
     const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - laneW;
     for (int i = 0; i < IM_ARRAYSIZE(sources); ++i) {
         if (i > 0) {
