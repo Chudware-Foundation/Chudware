@@ -1410,7 +1410,7 @@ static void write_job_archive(const std::filesystem::path& path, const std::stri
     if (const auto status = fs::status(target, ec); fs::exists(status))
         fs::permissions(staged.path, status.permissions(), ec);
     ec.clear();
-    fs::rename(staged.path, target, ec);
+    chudware::platform::replaceFile(staged.path, target, ec);
     if (ec) throw OpError("io_error", "cannot replace " + path.u8string() + ": " + ec.message(), json::object());
 }
 
