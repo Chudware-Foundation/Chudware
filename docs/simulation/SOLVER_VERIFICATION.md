@@ -836,7 +836,7 @@ with that factor. Where it used the iterative solver, by improving four shapes a
 `−φᵀGφ / φᵀKφ` of the shapes they have seen, which is never above `−μ₁`. So the reported factor is never below `λ₁` of the mesh: stopping early can hide a
 lower factor, not invent one. At `λ₁ ≤ 1` no safety factor is given. Below 10, where EN 1993-1-1 asks for the bending that grows with the load, a warning
 says by how much it can grow. A force beside the axis of a column bends it `sec(π/2 √x)` times as much with `x = 1/λ₁`, which is at most
-`(1 + 0.273 x)/(1 − x)`. Studies with friction that is solved for or with yielding metal do not look for it.
+`(1 + 0.273 x)/(1 − x)`. Studies with friction that is solved for do not look for it.
 
 **With contact and bolts** the stress does not grow with the load: tight bolts press before there is any, and a gap that closes changes the way the load goes. A small
 movement sideways leaves the faces that press on each other in touch, so the stiffness at the solved load is `K` with the springs of those faces and of the bolts. Let
@@ -859,6 +859,20 @@ have buckled already, and `m` is reported. Checked by loading the same parts wit
 | The same, where only an edge touches so far | 0.3 kN | 23.5 | 1.158: more faces touch by then |
 
 On the four-bolt post with a million unknowns it takes 23 s of 220.
+
+**With yielding metal** the factor is that of metal that does not yield, found with the matrix of the first, elastic step. Metal that yields is softer, so the part buckles sooner.
+Where the [collapse load](#yielding) is known, the warning gives Rankine's rule for both together, `1/λ = 1/λ_buckling + 1/λ_collapse`, and no safety
+factor is given when that is 1 or less. The warning starts below a factor of 15, where EN 1993-1-1 (5.2.1) asks for it when metal may yield. Posts of 20 x 20 mm,
+free at the top, with 250 MPa, against column curve c of EN 1993-1-1 (6.3.1), as multiples of 50 kN:
+
+| Length | Buckling alone | Collapse alone | Together | EN 1993-1-1 |
+|---|---|---|---|---|
+| 100 mm | 12.87 | 2.00 | 1.73 | 1.81 |
+| 200 mm | 3.28 | 2.00 | 1.24 | 1.35 |
+| 300 mm | 1.46 | 2.00 | 0.845 | 0.897 |
+| 500 mm | 0.528 | 2.00 | 0.417 | 0.410 |
+
+It is an estimate: judge the part by the `yield_load_factor` and `design_load_factor` of a buckling study.
 
 | Load | Unknowns | Buckling study | Static study |
 |---|---|---|---|
@@ -1860,7 +1874,25 @@ The peak is marked in the same way when more than three quarters of the contact 
 where the edges are a small part of the contact. The rest leaves out the elements that touch the edge. When the peak lies
 elsewhere, the result says so and its safety factor stands.
 
-To run it again: `test_fatigue`, "an arm bent over a sharp edge is judged by the stress beside it".
+Tight bolts press the parts together many times as hard as the load does, so in a bolted joint such an edge holds only a small share of the force. There an
+edge counts where it takes more than three quarters of the force within three elements of it and the stress is within a tenth of the peak. A plate of
+10 mm, bolted down at one end with an M8 bolt, that 300 N bend over the sharp end of an equal plate below:
+
+| Elements where the plates touch | Stress at the edge | Highest stress of the rest | Stated mesh error before | Now |
+|---|---|---|---|---|
+| 2.4 mm | 193 MPa | 99 MPa | | 28 % |
+| 1.6 mm (automatic) | 112 MPa | 108 MPa | 37 % | 18 % |
+| 1.2 mm | 408 MPa | 121 MPa | | 15 % |
+
+The rest is the metal just outside the bolt, and its stress still rises with a finer mesh, as the stated error says.
+
+**A clamp right beside a bolt** is another matter. The stress at a fixed face is read further in, and there the squeeze of the bolt counts and not
+the clamp. With the clamp 2.5 mm from the nut the same joint read 180, 137 and 173 MPa with elements of 2.4, 1.6 and 1.3 mm, and with 1 mm between them 275 and 175.
+No stated error covers that. So where the reading starts in the cone of metal that the bolt presses together, the result gives none and
+says with `clamp_beside_bolt` to hold the part farther away. With 8 mm between clamp and nut, a little less than the plates are thick, it gives one again.
+
+To run it again: `test_fatigue`, "an arm bent over a sharp edge is judged by the stress beside it", and
+`services/mcp/test_fea_contact_live.py::test_the_edge_that_a_bolted_plate_bends_over_is_set_aside` and `::test_a_clamp_right_beside_a_bolt_gives_no_mesh_error`.
 
 ### The metal under a tight bolt
 
@@ -1994,8 +2026,9 @@ every head and nut, within a budget"; and
 
 An elastic static study says so in `summary.peak_stress_mesh_error_percent`, and the app shows it as "Mesh error". It is
 the spread of the stress between the elements that meet at a node, over all places within a tenth of the peak. The exact
-stress has no such spread inside one material. A peak at a fixed face is read from the stress further in, so its spread
-counts more, and 5 % is added for the reading.
+stress has no such spread inside one material. A peak at a fixed face is read from the stress at two depths further in. There the spread
+of the nodes that it was read from counts, as often as their stress does in the reading, and 5 % is added for the reading itself. On five clamped bars with five
+meshes each that covers the real error in all 19 cases that get a figure. In the other six the elements are too large for one.
 
 Measured on 21 shapes (holes, cross holes, grooves, fillets of 0.5 to 5 mm, a lug, a tube, a ring, beams and a plate)
 with 103 meshes, each against the finest mesh of its shape:
@@ -3475,7 +3508,7 @@ How far each solver can be relied on today:
 | Vibration response | P13, shaken-beam closed form for acceleration and stress, the same for a force on a held and on a free beam, and a [measured bolted bar](#measured-metal-parts) | Design work. A joint adds damping: in the first mode of the bolted bar 0.3 % in place of 0.2 %, which lowers that resonance by a third. In its third mode the calculation is twice too high even so. Include enough modes, and use measured damping: stress at a resonance is as wrong as the damping. Give the study the weight, the other steady loads and the bolts |
 | Fatigue | Mean-stress rules, contact at both ends of the cycle and between them, and first-load yielding checked by hand | Screening. The cycle has two ends, so loads that peak at different times need a study each |
 | Linear buckling | P14; columns, tubes under outside pressure and tipping beams, [section 4](#buckling), bars that [heat](#heat-that-presses-on-a-held-part) presses | Judge the part by `design_load_factor`, which counts yielding and the dents of thin curved walls. It is an estimate for design |
-| Yielding | P15; exact bar, shear, hollow sphere and collapse loads, [section 4](#yielding), [measured notches](#measured-metal-parts) | Design work for one steady load up to a few percent of plastic strain, and the load at which a part collapses, buckling left out. It is found on finer elements where the metal flows, and the result says how much too high it can still be. The yield curve is one straight line, movements are taken as small, and loading back and forth is not modelled. With contact, compare more load steps |
+| Yielding | P15; exact bar, shear, hollow sphere and collapse loads, [section 4](#yielding), [measured notches](#measured-metal-parts) | Design work for one steady load up to a few percent of plastic strain, and the load at which a part collapses. [Buckling](#buckling) is estimated beside it, not followed. It is found on finer elements where the metal flows, and the result says how much too high it can still be. The yield curve is one straight line, movements are taken as small, and loading back and forth is not modelled. With contact, compare more load steps |
 | Glued parts | Even pull exact on unlike meshes, bending and a ring against Lamé, [section 4](#glued-joints) | Design work for the parts. The strength of the glue itself is not judged |
 | Contact without friction | P16, force balance, Hertz | Load paths. Peak pressure with tet10 was 4 % low with elements of half the contact radius, and the highest stress below it 5 to 7 % high. Heed the warning `contact_pressure_coarse` |
 | Contact with friction | P16: each answer is checked, but not proven to be the only one. Exact blocks, partial slip and belts, section 4. No comparison with another program yet | Whether parts hold and how far they are from sliding, for a load put on once. Give the lowest coefficient you expect. The small extra movement from slip at the rim of a contact was within 8 % of the exact value |

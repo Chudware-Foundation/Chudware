@@ -261,7 +261,7 @@ json to_json(const TriMesh& m) {
     json v = json::array(), t = json::array();
     for (auto& p : m.verts) { v.push_back(p.x); v.push_back(p.y); v.push_back(p.z); }
     for (auto& tr : m.tris) { t.push_back(tr[0]); t.push_back(tr[1]); t.push_back(tr[2]); }
-    return json{{"verts", v}, {"tris", t}};
+    return json{{"verts", std::move(v)}, {"tris", std::move(t)}};
 }
 
 // ────────────────────────────────────────────────────────────────── Stock ──
@@ -271,7 +271,7 @@ json Stock::to_json() const {
            {"base", cam::to_json(base)}, {"radius", radius}, {"height", height},
            {"off_radial", off_radial}, {"off_axial", off_axial}, {"material", material},
            {"lineage_id", lineage_id}, {"parent_lineage_id", parent_lineage_id}};
-    if (!solid.verts.empty()) j["solid"] = cam::to_json(solid);
+    if (!solid->verts.empty()) j["solid"] = cam::to_json(*solid);
     return j;
 }
 Stock Stock::from_json(const json& j) {
@@ -522,6 +522,11 @@ Ramp Ramp::from_json(const json& j) {
 
 // ─────────────────────────────────────────────────────────────── Operation ──
 json Operation::to_json() const {
+    json j = settings_json();
+    j["geometry"] = *geometry;
+    return j;
+}
+json Operation::settings_json() const {
     json j{
         {"id", id}, {"name", name}, {"type", cam::to_string(type)}, {"suppressed", suppressed},
         {"tool_number", tool_number}, {"heights", heights.to_json()},
@@ -547,7 +552,7 @@ json Operation::to_json() const {
         {"passes", passes}, {"pierce_delay", pierce_delay}, {"pierce_height", pierce_height},
         {"cut_height", cut_height}, {"kerf_override", kerf_override}, {"power", power},
         {"feed_rate", feed_rate},
-        {"geometry", geometry}, {"extra", extra}};
+        {"extra", extra}};
     if (wcs) j["wcs"] = wcs->to_json();
     return j;
 }
@@ -661,13 +666,49 @@ Move Move::from_json(const json& j) {
     m.mark = j.value("mark", false);
     return m;
 }
-json Toolpath::to_json() const {
-    json mv = json::array();
-    for (auto& m : moves) mv.push_back(m.to_json());
-    return json{{"op_id", op_id}, {"tool_number", tool_number}, {"moves", mv},
+json Toolpath::summary_json() const {
+    return json{{"op_id", op_id}, {"tool_number", tool_number},
                 {"cut_length", cut_length}, {"rapid_length", rapid_length},
                 {"cycle_time_s", cycle_time_s}, {"bbox_min", cam::to_json(bbox_min)},
                 {"bbox_max", cam::to_json(bbox_max)}, {"warnings", warnings}};
+}
+json Toolpath::to_json() const {
+    json j = summary_json();
+    json& mv = j["moves"] = json::array();
+    for (auto& m : moves) mv.push_back(m.to_json());
+    return j;
+}
+json Toolpath::packed_moves() const {
+    std::string kinds;
+    json to = json::array(), centers = json::array(), feeds = json::array(), dwells = json::array();
+    kinds.reserve(moves.size());
+    to.get_ref<json::array_t&>().reserve(moves.size() * 3);
+    for (const Move& m : moves) {
+        switch (m.kind) {
+            case MoveKind::Rapid: kinds += 'R'; break;
+            case MoveKind::Lead: kinds += 'L'; break;
+            case MoveKind::Cut: kinds += 'C'; break;
+            case MoveKind::Plunge: kinds += 'P'; break;
+            case MoveKind::Arc: kinds += m.ccw ? '3' : '2'; break;
+            case MoveKind::Retract: kinds += 'U'; break;
+            case MoveKind::Dwell: kinds += 'D'; break;
+            case MoveKind::ToolChange: kinds += 'T'; break;
+        }
+        for (const double v : {m.to.x, m.to.y, m.to.z}) to.push_back(v);
+        if (m.kind == MoveKind::Arc)
+            for (const double v : {m.center.x, m.center.y, m.center.z}) centers.push_back(v);
+        if (m.kind == MoveKind::Dwell) dwells.push_back(m.dwell_s);
+        const double feed = m.feed > 0 ? m.feed : 0.0;
+        if (!feeds.empty() && feeds.back() == feed) {
+            json& count = feeds[feeds.size() - 2];
+            count = count.get<std::size_t>() + 1;
+        } else {
+            feeds.push_back(std::size_t{1});
+            feeds.push_back(feed);
+        }
+    }
+    return json{{"kinds", std::move(kinds)}, {"to", std::move(to)}, {"centers", std::move(centers)},
+                {"feeds", std::move(feeds)}, {"dwells", std::move(dwells)}};
 }
 Toolpath Toolpath::from_json(const json& j) {
     Toolpath t;
@@ -713,7 +754,7 @@ json Setup::to_json() const {
     return json{{"id", id}, {"name", name}, {"machine", machine.to_json()},
                 {"stock", stock.to_json()}, {"wcs", wcs.to_json()},
                 {"workholding", workholding.to_json()},
-                {"model_bodies", model_bodies}, {"operations", ops}};
+                {"model_bodies", model_bodies}, {"operations", std::move(ops)}};
 }
 Setup Setup::from_json(const json& j) {
     Setup s;
@@ -732,7 +773,7 @@ json Job::to_json() const {
     json sj = json::array();
     for (auto& s : setups) sj.push_back(s.to_json());
     return json{{"id", id}, {"name", name}, {"units", units}, {"tools", tools.to_json()},
-                {"setups", sj}, {"post", post}, {"post_options", post_options}, {"part", part}};
+                {"setups", std::move(sj)}, {"post", post}, {"post_options", post_options}, {"part", part}};
 }
 Job Job::from_json(const json& j) {
     Job job;

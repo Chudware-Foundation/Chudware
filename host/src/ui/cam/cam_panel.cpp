@@ -486,7 +486,7 @@ void doGenerate(AppState& st) {
     const int gen = g.rpcGen;
     const std::string docId = g.docId;
     AppState* stp = &st;
-    st.rpc.call("cam_generate", {{"doc_id", docId}},
+    st.rpc.call("cam_generate", {{"doc_id", docId}, {"pack_moves", true}},
                 [gen, docId, stp](const core::RpcResult& r) {
         camEndRpc();
         if (gen != g.rpcGen || g.docId != docId) return;
@@ -1141,7 +1141,7 @@ void camLoadJob(AppState& st, const std::string& docId) {
     AppState* stp = &st;
     camBeginRpc();
     const int gen = g.rpcGen;
-    st.rpc.call("cam_generate", {{"doc_id", docId}},
+    st.rpc.call("cam_generate", {{"doc_id", docId}, {"pack_moves", true}},
                 [gen, docId, stp](const core::RpcResult& generated) {
         camEndRpc();
         if (gen != g.rpcGen || g.docId != docId) return;

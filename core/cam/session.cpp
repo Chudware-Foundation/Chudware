@@ -160,9 +160,10 @@ namespace {
 
 constexpr std::size_t kUndoLimit = 50;
 
+// A snapshot shares the geometry of its operations with the job and the other snapshots.
 struct UndoEntry {
-    json job;
-    std::size_t bytes = 0;
+    Job job;
+    std::vector<std::pair<const void*, std::size_t>> parts;  // that geometry, and about how large it is
 };
 
 struct CamSession {
@@ -199,12 +200,29 @@ CamSession& must(const std::string& doc_id) {
 }
 
 void push_history(std::vector<UndoEntry>& stack, const Job& job) {
-    json snap = job.to_json();
-    const std::size_t bytes = chudware::doc::json_bytes(snap);
-    stack.push_back({std::move(snap), bytes});
-    chudware::doc::trim_undo_stack(stack, kUndoLimit, chudware::doc::kUndoStackBytes,
-                                   chudware::doc::kUndoMinSteps,
-                                   [](const UndoEntry& entry) { return entry.bytes; });
+    UndoEntry entry{job, {}};
+    std::unordered_map<const void*, std::size_t> sizes;
+    if (!stack.empty()) sizes.insert(stack.back().parts.begin(), stack.back().parts.end());
+    for (const Setup& su : entry.job.setups) {
+        entry.parts.emplace_back(&*su.stock.solid, su.stock.solid->verts.size() * sizeof(Vec3) +
+                                                       su.stock.solid->tris.size() * 3 * sizeof(int));
+        for (const Operation& op : su.operations) {
+            const auto known = sizes.find(&*op.geometry);
+            entry.parts.emplace_back(&*op.geometry, known != sizes.end()
+                                                        ? known->second
+                                                        : chudware::doc::json_bytes(*op.geometry));
+        }
+    }
+    stack.push_back(std::move(entry));
+    // Keep the newest: at most kUndoLimit, and past kUndoMinSteps only what fits in kUndoStackBytes.
+    std::size_t kept = 0, bytes = 0;
+    std::set<const void*> counted;
+    for (; kept < stack.size() && kept < kUndoLimit; ++kept) {
+        for (const auto& [part, size] : stack[stack.size() - 1 - kept].parts)
+            if (counted.insert(part).second) bytes += size;
+        if (kept >= chudware::doc::kUndoMinSteps && bytes > chudware::doc::kUndoStackBytes) break;
+    }
+    stack.erase(stack.begin(), stack.end() - static_cast<std::ptrdiff_t>(kept));
 }
 
 void snapshot(CamSession& s) {
@@ -226,11 +244,11 @@ json tree_of(const Job& job) {
             if (o.wcs) op["wcs"] = o.wcs->to_json();
             if (!o.extra.empty()) op["extra"] = o.extra;
             // Every parameter for an editor; the geometry (a mesh can be megabytes) is counted.
-            json detail = o.to_json();
+            json detail = o.settings_json();
             json geometry = json::object();
-            for (auto it = o.geometry.begin(); it != o.geometry.end(); ++it)
+            for (auto it = o.geometry->begin(); it != o.geometry->end(); ++it)
                 geometry[it.key()] = it.key() == "mesh" && it->is_object()
-                                         ? json(it->value("tris", json::array()).size() / 3)
+                                         ? json(it->contains("tris") ? it->at("tris").size() / 3 : 0)
                                      : it->is_array() ? json(it->size()) : *it;
             detail["geometry"] = std::move(geometry);
             op["detail"] = std::move(detail);
@@ -643,10 +661,10 @@ void apply_one(CamSession& s, const json& op, json& id_map) {
             st.type = StockType::FromSolid;
             st.solid = heightfield_to_mesh(it->second);
             st.material = stock_j.value("material", su.stock.material);
-            if (!st.solid.verts.empty()) {
-                st.min = st.solid.verts[0];
-                st.max = st.solid.verts[0];
-                for (const auto& v : st.solid.verts) {
+            if (!st.solid->verts.empty()) {
+                st.min = st.solid->verts[0];
+                st.max = st.solid->verts[0];
+                for (const auto& v : st.solid->verts) {
                     st.min.x = std::min(st.min.x, v.x);
                     st.min.y = std::min(st.min.y, v.y);
                     st.min.z = std::min(st.min.z, v.z);
@@ -681,7 +699,7 @@ void apply_one(CamSession& s, const json& op, json& id_map) {
         for (auto& su : job.setups)
             for (auto& o : su.operations)
                 if (o.id == oid) {
-                    json merged = o.to_json();
+                    json merged = o.settings_json();
                     if (op.contains("operation")) {
                         json patch = op["operation"];
                         normalize_operation(patch, op_type_of(patch, o.type));
@@ -692,7 +710,9 @@ void apply_one(CamSession& s, const json& op, json& id_map) {
                         }
                         merged.update(patch);
                     }
-                    o = Operation::from_json(merged);
+                    Operation updated = Operation::from_json(merged);
+                    if (!merged.contains("geometry")) updated.geometry = o.geometry;
+                    o = std::move(updated);
                     require_whole_mesh(o);
                     o.id = oid;
                     found = true;
@@ -790,7 +810,7 @@ json cam_undo(const std::string& doc_id) {
     CamSession& s = must(doc_id);
     if (s.undo.empty()) return json{{"revision", s.revision}, {"tree", tree_of(s.job)}, {"noop", true}};
     push_history(s.redo, s.job);
-    s.job = Job::from_json(s.undo.back().job);
+    s.job = s.undo.back().job;
     s.undo.pop_back();
     s.revision += 1;
     s.dirty = true;
@@ -802,7 +822,7 @@ json cam_redo(const std::string& doc_id) {
     CamSession& s = must(doc_id);
     if (s.redo.empty()) return json{{"revision", s.revision}, {"tree", tree_of(s.job)}, {"noop", true}};
     push_history(s.undo, s.job);
-    s.job = Job::from_json(s.redo.back().job);
+    s.job = s.redo.back().job;
     s.redo.pop_back();
     s.revision += 1;
     s.dirty = true;
@@ -839,10 +859,7 @@ json cam_job_json(const std::string& doc_id) {
 static json toolpath_summary(const Toolpath& tp) {
     std::map<std::string, int> kinds;
     for (const Move& m : tp.moves) ++kinds[to_string(m.kind)];
-    Toolpath rest = tp;
-    rest.moves.clear();
-    json j = rest.to_json();
-    j.erase("moves");
+    json j = tp.summary_json();
     j["move_count"] = tp.moves.size();
     j["moves_by_kind"] = kinds;
     return j;
@@ -854,6 +871,7 @@ json cam_generate(const std::string& doc_id, const json& params) {
     std::string setup_id = params.value("setup_id", std::string());
     std::string op_id = params.value("op_id", std::string());
     const bool include_moves = params.value("include_moves", true);
+    const bool pack_moves = params.value("pack_moves", false);
     json warnings = json::array();
     json out = json::array();
     s.cache.clear();
@@ -876,15 +894,19 @@ json cam_generate(const std::string& doc_id, const json& params) {
             for (const auto& entry : per_setup) warnings.push_back(entry);
             s.generation_warnings[su.id] = std::move(per_setup);
         }
-        for (auto& tp : tps) out.push_back(include_moves ? tp.to_json() : toolpath_summary(tp));
+        for (auto& tp : tps) {
+            if (include_moves && !pack_moves) { out.push_back(tp.to_json()); continue; }
+            out.push_back(toolpath_summary(tp));
+            if (include_moves) out.back()["packed_moves"] = tp.packed_moves();
+        }
         if (op_id.empty()) s.cache[su.id] = std::move(tps);
     }
     s.stale = !op_id.empty();
-    return json{{"toolpaths", out}, {"warnings", warnings},
-                {"stats", json{{"count", out.size()}}}};
+    json stats{{"count", out.size()}};
+    return json{{"toolpaths", std::move(out)}, {"warnings", std::move(warnings)}, {"stats", std::move(stats)}};
 }
 
-json cam_simulate(const std::string& doc_id, const json& params) {
+json cam_simulate(const std::string& doc_id, const json& params, const TriMesh* part) {
     std::lock_guard<std::mutex> lk(g_mtx);
     CamSession& s = must(doc_id);
     std::string setup_id = params.value("setup_id", std::string());
@@ -899,14 +921,14 @@ json cam_simulate(const std::string& doc_id, const json& params) {
         so.frames = o.value("frames", so.frames);
     }
     bool include_field = params.value("include_field", false);
+    TriMesh given;
+    if (!part && params.contains("part_mesh")) given = trimesh_from_json(params["part_mesh"]);
     json results = json::array();
     for (Setup& su : s.job.setups) {
         if (!setup_id.empty() && su.id != setup_id) continue;
         const auto& tps = ensure_setup(s, su);
-        TriMesh part;  // optional part mesh for gouge (supplied via params or empty)
-        if (params.contains("part_mesh")) part = trimesh_from_json(params["part_mesh"]);
         so.spindle_dwell_s = post_spindle_dwell_s(post_dialect(s.job.post), su.machine);
-        SimResult r = simulate_setup(su, s.job.tools, tps, part, so);
+        SimResult r = simulate_setup(su, s.job.tools, tps, part ? *part : given, so);
         s.lastRemaining[su.id] = r.remaining;
         json rj = r.to_json(include_field);
         rj["setup_id"] = su.id;
@@ -947,6 +969,19 @@ json cam_post(const std::string& doc_id, const json& params) {
     std::string dialect = params.value("dialect", s.job.post);
     std::string setup_id = params.value("setup_id", std::string());
     PostOptions po = post_options_for(s.job, dialect, params);
+    const auto reply = [&](PostResult r) {
+        json digest;
+        if (!params.value("include_gcode", true)) {
+            digest = gcode_digest(r.gcode);
+            r.gcode = std::string();
+        }
+        json result = std::move(r).to_json();
+        if (!digest.is_null()) {
+            result.erase("gcode");
+            result["gcode_digest"] = std::move(digest);
+        }
+        return result;
+    };
     // Keep diagnostics paired with cached toolpaths even after an earlier generate/simulate.
     for (Setup& su : s.job.setups) ensure_setup(s, su);
     s.stale = false;
@@ -954,13 +989,12 @@ json cam_post(const std::string& doc_id, const json& params) {
     if (!setup_id.empty()) {
         Setup* su = find_setup(s.job, setup_id);
         if (!su) throw OpError("unknown_setup", "no such setup", params);
-        PostResult r = post_setup(*su, s.job.tools, dialect, s.cache.at(su->id), po);
-        json result = r.to_json();
+        json result = reply(post_setup(*su, s.job.tools, dialect, s.cache.at(su->id), po));
         result["incomplete"] = append_generation_warnings(result["warnings"],
                                                             s.generation_warnings.at(su->id));
         return result;
     }
-    std::vector<std::vector<Toolpath>> per;
+    SetupPaths per;
     for (auto& su : s.job.setups) {
         per.push_back(s.cache.at(su.id));
         for (const auto& entry : s.generation_warnings.at(su.id)) generated.push_back(entry);
@@ -969,8 +1003,7 @@ json cam_post(const std::string& doc_id, const json& params) {
     // a copy whose default dialect is the requested one.
     Job jd = s.job;
     jd.post = dialect;
-    PostResult r = post_job(jd, per, po);
-    json result = r.to_json();
+    json result = reply(post_job(jd, per, po));
     result["incomplete"] = append_generation_warnings(result["warnings"], generated);
     return result;
 }
@@ -982,7 +1015,7 @@ json cam_setup_sheet(const std::string& doc_id, const json& params) {
     json generated = json::array();
     for (Setup& su : s.job.setups) ensure_setup(s, su);
     s.stale = false;
-    std::vector<std::vector<Toolpath>> per;
+    SetupPaths per;
     for (auto& su : s.job.setups) {
         per.push_back(s.cache.at(su.id));
         for (const auto& entry : s.generation_warnings.at(su.id)) generated.push_back(entry);
@@ -1022,7 +1055,7 @@ json cam_post_inline(const json& params) {
         for (auto& t : params["toolpaths"]) tps.push_back(Toolpath::from_json(t));
     if (job.setups.empty()) throw OpError("invalid_op", "job has no setups", params);
     PostResult r = post_setup(job.setups.front(), job.tools, dialect, tps, post_options_for(job, dialect, params));
-    return r.to_json();
+    return std::move(r).to_json();
 }
 
 // ── reference data ──
@@ -1159,12 +1192,13 @@ json cam_audit(const std::string& doc_id, const json& params) {
     }
 
     // Ensure toolpaths and their diagnostics are drawn from the same generation.
-    std::vector<Toolpath> tps;
+    std::vector<std::reference_wrapper<const Toolpath>> tps;
     json generated = json::array();
     if (!setup_id.empty()) {
         Setup* su = find_setup(s.job, setup_id);
         if (!su) throw OpError("unknown_setup", "no such setup", params);
-        tps = ensure_setup(s, *su);
+        const auto& paths = ensure_setup(s, *su);
+        tps.assign(paths.begin(), paths.end());
         generated = s.generation_warnings.at(su->id);
         s.stale = false;
         // When no explicit machine profile, use setup machine limits as envelope.
@@ -1194,18 +1228,18 @@ json cam_audit(const std::string& doc_id, const json& params) {
         if (!setup_id.empty()) {
             Setup* su = find_setup(s.job, setup_id);
             if (!su) throw OpError("unknown_setup", "no such setup", params);
-            PostResult r = post_setup(*su, s.job.tools, dialect, s.cache[su->id], po);
-            gcode = r.gcode;
+            PostResult r = post_setup(*su, s.job.tools, dialect, s.cache.at(su->id), po);
+            gcode = std::move(r.gcode);
             post_est = r.est_time_s;
             if (!r.ok)
                 post_error = r.error.empty() ? "post failed" : r.error;
         } else {
-            std::vector<std::vector<Toolpath>> per;
-            for (auto& su : s.job.setups) per.push_back(s.cache[su.id]);
+            SetupPaths per;
+            for (auto& su : s.job.setups) per.push_back(s.cache.at(su.id));
             Job jd = s.job;
             jd.post = dialect;
             PostResult r = post_job(jd, per, po);
-            gcode = r.gcode;
+            gcode = std::move(r.gcode);
             post_est = r.est_time_s;
             if (!r.ok)
                 post_error = r.error.empty() ? "post failed" : r.error;
@@ -1236,6 +1270,57 @@ json cam_audit(const std::string& doc_id, const json& params) {
 }
 
 // ── save / open (.cam+ ZIP via miniz) ──
+// Appends `object` as dump() writes it, except for the values that `write` appends itself.
+template <class Write>
+static void append_object(std::string& out, const json& object, Write write) {
+    char before = '{';
+    for (auto it = object.begin(); it != object.end(); ++it) {
+        out += before;
+        before = ',';
+        (out += json(it.key()).dump()) += ':';
+        if (!write(it.key())) out += it->dump();
+    }
+    out += '}';
+}
+
+// The text of job.to_json() with the fields of `head`, without a second copy of the geometry.
+static std::string job_text(const json& head, const Job& job) {
+    std::string out;
+    const auto operation = [&](const Operation& op) {
+        json settings = op.settings_json();
+        settings["geometry"] = nullptr;
+        append_object(out, settings, [&](const std::string& key) {
+            if (key == "geometry") out += op.geometry->dump();
+            return key == "geometry";
+        });
+    };
+    const auto setup = [&](const Setup& su) {
+        Setup rest = su;
+        rest.operations.clear();
+        append_object(out, rest.to_json(), [&](const std::string& key) {
+            if (key != "operations") return false;
+            out += '[';
+            for (const Operation& op : su.operations) {
+                if (&op != &su.operations.front()) out += ',';
+                operation(op);
+            }
+            out += ']';
+            return true;
+        });
+    };
+    append_object(out, head, [&](const std::string& key) {
+        if (key != "setups") return false;
+        out += '[';
+        for (const Setup& su : job.setups) {
+            if (&su != &job.setups.front()) out += ',';
+            setup(su);
+        }
+        out += ']';
+        return true;
+    });
+    return out;
+}
+
 json cam_save(const std::string& doc_id, const std::string& path_in, const std::string& part_file) {
     namespace fs = std::filesystem;
     std::lock_guard<std::mutex> lk(g_mtx);
@@ -1249,7 +1334,9 @@ json cam_save(const std::string& doc_id, const std::string& path_in, const std::
         s.job.part["path"].is_string() &&
         fs::u8path(s.job.part["path"].get<std::string>()).is_absolute())
         part = s.job.part["path"].get<std::string>();
-    json job = s.job.to_json();
+    Job settings = s.job;
+    settings.setups.clear();
+    json job = settings.to_json();
     if (part_file.empty() && chudware::util::networkRefRefused(
                                  part, fs::absolute(fs::u8path(path)).parent_path())) {
         job["part"].erase("found");  // the reference stays as it was stored
@@ -1269,7 +1356,7 @@ json cam_save(const std::string& doc_id, const std::string& path_in, const std::
         if (!s.job.part.is_object()) s.job.part = json::object();
         s.job.part["path"] = chudware::util::nativeUtf8(file);
     }
-    std::string data = job.dump();
+    const std::string data = job_text(job, s.job);
     mz_zip_archive zip;
     std::memset(&zip, 0, sizeof(zip));
     // A UTF-8 path on every OS: Windows narrow paths lose any name outside the code page.
@@ -1281,7 +1368,7 @@ json cam_save(const std::string& doc_id, const std::string& path_in, const std::
 #endif
     if (!out || !mz_zip_writer_init_cfile(&zip, out.get(), 0))
         throw OpError("io_error", "cannot open file for write: " + path, json::object());
-    bool ok = mz_zip_writer_add_mem(&zip, "job.json", data.data(), data.size(), MZ_BEST_COMPRESSION);
+    bool ok = mz_zip_writer_add_mem(&zip, "job.json", data.data(), data.size(), MZ_DEFAULT_LEVEL);
     ok = ok && mz_zip_writer_add_mem(&zip, "MANIFEST", "chudware-cam/1\n", 12, MZ_BEST_COMPRESSION);
     ok = mz_zip_writer_finalize_archive(&zip) && ok;
     mz_zip_writer_end(&zip);

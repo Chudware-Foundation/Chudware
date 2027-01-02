@@ -16,6 +16,8 @@
 namespace chudware {
 namespace cam {
 
+struct TriMesh;
+
 using nlohmann::json;
 
 // Error envelope, identical shape to chudware::ecad::OpError / chudware::doc::OpError:
@@ -55,8 +57,9 @@ json cam_job_json(const std::string& doc_id);  // the full Job::to_json (library
 json cam_generate(const std::string& doc_id, const json& params);
 
 // cam_simulate {doc_id, setup_id?, options?} -> SimResult json (+ remaining field
-// when requested). Requires generated toolpaths (auto-generates if stale).
-json cam_simulate(const std::string& doc_id, const json& params);
+// when requested). Requires generated toolpaths (auto-generates if stale). `part` is the
+// finished part in model coordinates for the gouge check, else params.part_mesh.
+json cam_simulate(const std::string& doc_id, const json& params, const TriMesh* part = nullptr);
 
 // cam_post {doc_id, dialect?, options?, setup_id?} -> PostResult json (gcode text).
 json cam_post(const std::string& doc_id, const json& params);

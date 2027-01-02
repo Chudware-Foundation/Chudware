@@ -3478,5 +3478,20 @@
     "cell": "allow",
     "right": "write",
     "scope": "workspace"
+  },
+  "parts_saved_describe": {
+    "cell": "allow",
+    "right": "read",
+    "scope": "workspace"
+  },
+  "parts_saved_save": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
+  },
+  "parts_saved_remove": {
+    "cell": "allow",
+    "right": "write",
+    "scope": "workspace"
   }
 }

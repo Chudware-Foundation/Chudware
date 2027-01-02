@@ -140,6 +140,36 @@ void testTreeRevisionInvalidatesStaleToolpaths() {
     CHECK(mirror.backplot().generation != rebuiltGeneration);
 }
 
+void testPackedMovesDrawLikeMoves() {
+    const json moves = {{"toolpaths", json::array({{{"moves", json::array({
+        {{"kind", "rapid"}, {"to", {0.1, 0.0, 5.0}}},
+        {{"kind", "plunge"}, {"to", {0.1, 0.0, -1.0}}, {"feed", 30.0}},
+        {{"kind", "lead"}, {"to", {1.0, 0.0, -1.0}}, {"feed", 60.0}},
+        {{"kind", "arc"}, {"to", {3.0, 0.0, -1.0}}, {"center", {2.0, 0.0, -1.0}}, {"ccw", true}, {"feed", 60.0}},
+        {{"kind", "dwell"}, {"to", {3.0, 0.0, -1.0}}, {"dwell_s", 1.5}},
+        {{"kind", "arc"}, {"to", {5.0, 0.0, -1.0}}, {"center", {4.0, 0.0, -1.0}}, {"ccw", false}, {"feed", 60.0}},
+        {{"kind", "cut"}, {"to", {5.0, 7.3, -1.0}}, {"feed", 45.0}},
+        {{"kind", "tool_change"}, {"to", {0.0, 0.0, 0.0}}},
+        {{"kind", "retract"}, {"to", {5.0, 7.3, 5.0}}}})}}})}};
+    const json packed = {{"toolpaths", json::array({{{"packed_moves", {
+        {"kinds", "RPL3D2CTU"},
+        {"to", {0.1, 0.0, 5.0, 0.1, 0.0, -1.0, 1.0, 0.0, -1.0, 3.0, 0.0, -1.0, 3.0, 0.0, -1.0,
+                5.0, 0.0, -1.0, 5.0, 7.3, -1.0, 0.0, 0.0, 0.0, 5.0, 7.3, 5.0}},
+        {"centers", {2.0, 0.0, -1.0, 4.0, 0.0, -1.0}},
+        {"feeds", {1, 0.0, 1, 30.0, 2, 60.0, 1, 0.0, 1, 60.0, 1, 45.0, 2, 0.0}},
+        {"dwells", {1.5}}}}}})}};
+    ui::CamMirror a, b;
+    a.loadToolpaths(moves);
+    b.loadToolpaths(packed);
+    const auto &x = a.backplot(), &y = b.backplot();
+    CHECK(x.totalTime > 1.5 && x.totalTime == y.totalTime);
+    CHECK(!x.rapid.empty() && x.rapid == y.rapid && x.rapidT == y.rapidT);
+    CHECK(!x.plunge.empty() && x.plunge == y.plunge && x.plungeT == y.plungeT);
+    CHECK(!x.lead.empty() && x.lead == y.lead && x.leadT == y.leadT);
+    CHECK(!x.arc.empty() && x.arc == y.arc && x.arcT == y.arcT);
+    CHECK(!x.cut.empty() && x.cut == y.cut && x.cutT == y.cutT);
+}
+
 void testInterleavedClassesKeepGlobalTimesAndArcLength() {
     ui::CamMirror mirror;
     mirror.loadTree(treeResponse(30, 60.0, 60.0));
@@ -253,6 +283,7 @@ void testMalformedSimulationFieldsPreservePriorMesh() {
 int main() {
     testTreeReloadResetsMachineAndLoadsOperationValues();
     testTreeRevisionInvalidatesStaleToolpaths();
+    testPackedMovesDrawLikeMoves();
     testInterleavedClassesKeepGlobalTimesAndArcLength();
     testMalformedSimulationFieldsPreservePriorMesh();
     std::puts("test_cam_mirror PASS");

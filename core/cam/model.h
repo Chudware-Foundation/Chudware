@@ -18,6 +18,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -51,6 +52,26 @@ struct Region {
     std::vector<Path2> holes;
 };
 
+// A large value that copies of a job share. Writing to one copy leaves the others as they are.
+template <class T>
+class Shared {
+public:
+    Shared() : Shared(T{}) {}
+    Shared(T value) : value_(std::make_shared<T>(std::move(value))) {}
+    Shared(const Shared&) = default;  // and no move: a moved-from copy would hold nothing
+    Shared& operator=(const Shared&) = default;
+    const T& operator*() const { return *value_; }
+    const T* operator->() const { return value_.get(); }
+    operator const T&() const { return *value_; }
+    T& edit() {
+        if (value_.use_count() > 1) value_ = std::make_shared<T>(*value_);
+        return *value_;
+    }
+
+private:
+    std::shared_ptr<T> value_;
+};
+
 // A triangle soup for 3D operations (heightfield sampling) and collision checks.
 struct TriMesh {
     std::vector<Vec3> verts;
@@ -82,7 +103,7 @@ struct Stock {
     double off_radial = 0;  // CylinderOffset
     double off_axial = 0;   // CylinderOffset (per end)
     // FromSolid: the stock body as a mesh (e.g. a near-net casting).
-    TriMesh solid;
+    Shared<TriMesh> solid;
     // material being machined (cutting-data DB id; drives feeds & speeds).
     std::string material = "aluminum";
     // Durable lineage ids are caller-assigned for source stock and simulator-derived
@@ -283,6 +304,20 @@ struct Ramp {
 };
 
 // ───────────────────────────────────────────────────────────── operations ──
+// The geometry an operation machines; a mesh can take tens of megabytes.
+class OpGeometry : public Shared<json> {
+public:
+    OpGeometry() : Shared(json::object()) {}
+    // Not a constructor: {{"regions", r}} would then be read as the array ["regions", r].
+    OpGeometry& operator=(json value) {
+        Shared::operator=(Shared(std::move(value)));
+        return *this;
+    }
+    bool contains(const std::string& key) const { return (**this).contains(key); }
+    const json& operator[](const std::string& key) const { return (**this)[key]; }
+    json& operator[](const std::string& key) { return edit()[key]; }
+};
+
 enum class OpType {
     // 2.5D milling
     Face, Contour2D, Pocket2D, Slot, Adaptive2D, Engrave, Chamfer2D, Trace, Bore2D,
@@ -399,12 +434,13 @@ struct Operation {
     //   {"regions":[Region...], "contours":[Path2...], "points":[[x,y,z]...],
     //    "axes":[[x,y,z]...], "profile":[[z,x]...], "mesh":{verts,tris},
     //    "faces":[selectorTokens...]}
-    json geometry = json::object();
+    OpGeometry geometry;
 
     // Op-specific overflow that does not warrant a typed field yet.
     json extra = json::object();
 
     json to_json() const;
+    json settings_json() const;  // to_json without the geometry
     static Operation from_json(const json&);
 };
 
@@ -430,7 +466,7 @@ struct Workholding {
 };
 
 // ───────────────────────────────────────────────────── generated toolpath ──
-enum class MoveKind {
+enum class MoveKind : unsigned char {
     Rapid,       // G0 traverse
     Lead,        // lead-in/out feed move
     Cut,         // linear cutting feed (G1)
@@ -442,15 +478,22 @@ enum class MoveKind {
 };
 
 struct Move {
+    Move() = default;
+    Move(MoveKind kind, Vec3 to, bool ccw = false, Vec3 center = {}, double feed = 0,
+         int spindle_rpm = 0, double dwell_s = 0, Vec3 axis = {0, 0, 1}, bool mark = false)
+        : kind(kind), ccw(ccw), mark(mark), spindle_rpm(spindle_rpm), to(to), center(center),
+          feed(feed), dwell_s(dwell_s), axis(axis) {}
+
+    // The small fields come first, together: a large job holds millions of moves.
     MoveKind kind = MoveKind::Cut;
-    Vec3 to{0, 0, 0};        // target point (WCS mm)
     bool ccw = false;        // Arc: G3 (true) vs G2 (false)
+    bool mark = false;       // cut head: marking/etch pass (marking tool / reduced power)
+    int spindle_rpm = 0;     // 0 = unchanged from prior state
+    Vec3 to{0, 0, 0};        // target point (WCS mm)
     Vec3 center{0, 0, 0};    // Arc: arc centre (WCS mm)
     double feed = 0;         // mm/min (0 for Rapid/Dwell/ToolChange)
-    int spindle_rpm = 0;     // 0 = unchanged from prior state
     double dwell_s = 0;      // Dwell seconds
     Vec3 axis{0, 0, 1};      // tool axis, tip toward spindle (part frame, unit)
-    bool mark = false;       // cut head: marking/etch pass (marking tool / reduced power)
 
     json to_json() const;
     static Move from_json(const json&);
@@ -470,6 +513,8 @@ struct Toolpath {
 
     void update_stats(const Machine& m);
     json to_json() const;
+    json summary_json() const;  // to_json without the moves
+    json packed_moves() const;  // what a display draws of them, in flat lists (contracts/cam.md §17)
     static Toolpath from_json(const json&);
 };
 

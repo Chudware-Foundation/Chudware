@@ -33,6 +33,16 @@ int main() {
                           "Refused the automated search: Home Depot, lowes\n"
                           "Took too long: amazon");
     }
+    {   // Each failed vendor is offered on its own site once, when it has a search page.
+        const auto p = describeProblems({{"amazon", "timeout", "", "https://a.example/s?k=608"},
+                                         {"homedepot", "blocked", "", "https://h.example/s/608"},
+                                         {"homedepot", "timeout", "", "https://h.example/s/608"},
+                                         {"thk", "blocked", "", ""}}, label);
+        CHECK(p.failed == 3);
+        CHECK(p.links.size() == 2);
+        CHECK(p.links[0].name == "Home Depot" && p.links[0].url == "https://h.example/s/608");
+        CHECK(p.links[1].name == "amazon");
+    }
     {   // A vendor reported twice counts once.
         const auto p = describeProblems({{"mouser", "timeout", ""}, {"mouser", "login_required", ""}}, label);
         CHECK(p.failed == 1);

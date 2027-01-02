@@ -74,11 +74,11 @@ inline bool stock_bounds(const Stock& s, Vec3& lo, Vec3& hi) {
         hi = {s.base.x + s.radius, s.base.y + s.radius, s.base.z + s.height};
         return true;
     }
-    if (s.type == StockType::FromSolid && !s.solid.verts.empty()) {
+    if (s.type == StockType::FromSolid && !s.solid->verts.empty()) {
         const double inf = std::numeric_limits<double>::infinity();
         lo = {inf, inf, inf};
         hi = {-inf, -inf, -inf};
-        for (const Vec3& v : s.solid.verts) {
+        for (const Vec3& v : s.solid->verts) {
             lo = {std::min(lo.x, v.x), std::min(lo.y, v.y), std::min(lo.z, v.z)};
             hi = {std::max(hi.x, v.x), std::max(hi.y, v.y), std::max(hi.z, v.z)};
         }
