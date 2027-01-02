@@ -29,6 +29,9 @@
 #endif
 #include <vector>
 #include <miniz.h>
+#if defined(__linux__) && defined(__GLIBC__)
+#  include <malloc.h>
+#endif
 
 #include <BRepAdaptor_Curve.hxx>
 #include <GCPnts_AbscissaPoint.hxx>
@@ -76,6 +79,7 @@
 #include <TopLoc_Location.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_MapOfShape.hxx>
+#include <UnitsMethods_LengthUnit.hxx>
 #include <XCAFApp_Application.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
@@ -808,6 +812,77 @@ TEST_CASE("saving and exporting a plate with very many holes compares no two of 
     CHECK(save < 0.8 * kernel_write);
     CHECK(write_and_check < 0.8 * kernel_check);
 #endif
+}
+
+// geometry.step is written without the kernel's graph of its entities and its second copy of the
+// text, which took more memory than the rest together.
+TEST_CASE("the STEP snapshot of a save is the kernel's file in much less memory") {
+    namespace doc = chudware::doc;
+    const auto kernel = [](const std::vector<TopoDS_Shape>& units, bool assembly) {
+        STEPControl_Writer writer;
+        doc::isolate_step_writer(writer);
+        DESTEP_Parameters params;
+        params.WriteSchema = DESTEP_Parameters::WriteMode_StepSchema_AP214IS;
+        params.WriteUnit = UnitsMethods_LengthUnit_Millimeter;
+        if (assembly) REQUIRE(doc::transfer_step_assembly(writer, params, units));
+        for (std::size_t i = 0; !assembly && i < units.size(); ++i) {
+            doc::choose_step_preparation(writer, {units[i]});
+            REQUIRE(writer.Transfer(units[i], STEPControl_AsIs, params, i + 1 == units.size()) ==
+                    IFSelect_RetDone);
+        }
+        std::ostringstream out;
+        REQUIRE(writer.WriteStream(out) == IFSelect_RetDone);
+        return out.str();
+    };
+    // Without the time and the numbers that the kernel counts through the life of the process.
+    const auto comparable = [](std::string step) {
+        const auto time = step.find("','", step.find("FILE_NAME(")) + 3;
+        step.erase(time, step.find('\'', time) - time);
+        for (const std::string name : {"'Product ", "OCCURRENCE('"})
+            for (auto at = step.find(name); at != std::string::npos; at = step.find(name, at + 1)) {
+                const auto number = at + name.size();
+                step.erase(number, step.find('\'', number) - number);
+            }
+        return step;
+    };
+    gp_Trsf aside;
+    aside.SetTranslation(gp_Vec(50, 0, 0));
+    const TopoDS_Shape plate = drilled_plate(3), box = BRepPrimAPI_MakeBox(4, 5, 6).Shape();
+    const TopoDS_Shape face = TopExp_Explorer(box, TopAbs_FACE).Current();
+    const TopoDS_Shape moved = box.Moved(TopLoc_Location(aside));
+    for (const auto& units : std::vector<std::vector<TopoDS_Shape>>{
+             {box}, {plate, box}, {face}, {box, face, moved}})
+        CHECK((comparable(doc::stepplus_geometry_step_bytes(units)) == comparable(kernel(units, false))));
+    CHECK((comparable(doc::stepplus_geometry_step_bytes({box, plate, moved}, true)) ==
+           comparable(kernel({box, plate, moved}, true))));
+    CHECK(doc::stepplus_geometry_step_bytes({}).empty());
+    CHECK(doc::stepplus_geometry_step_bytes({TopoDS_Shape()}).empty());
+
+    const TopoDS_Shape large = drilled_plate(60);
+    std::string ours, theirs;
+#if defined(__linux__) && defined(__GLIBC__)
+    const auto added_mb = [](const auto& work) {
+        const auto kept_mb = [](const std::string& name) {
+            std::ifstream status("/proc/self/status");
+            for (std::string line; std::getline(status, line);)
+                if (line.rfind(name, 0) == 0) return std::stod(line.substr(name.size())) / 1024;
+            return 0.0;
+        };
+        malloc_trim(0);
+        std::ofstream("/proc/self/clear_refs") << 5;  // forget the peak so far
+        const double before = kept_mb("VmRSS:");
+        work();
+        return kept_mb("VmHWM:") - before;
+    };
+    const double ours_mb = added_mb([&] { ours = doc::stepplus_geometry_step_bytes({large}); });
+    const double kernel_mb = added_mb([&] { theirs = kernel({large}, false); });
+    MESSAGE("MB added: " << ours_mb << ", by the kernel's writer " << kernel_mb);
+    CHECK(ours_mb < 0.7 * kernel_mb);
+#else
+    ours = doc::stepplus_geometry_step_bytes({large});
+    theirs = kernel({large}, false);
+#endif
+    CHECK((comparable(ours) == comparable(theirs)));
 }
 
 TEST_CASE("STEP writers of several threads do not change each other's settings") {

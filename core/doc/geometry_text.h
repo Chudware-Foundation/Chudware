@@ -77,6 +77,7 @@ public:
 
     // `skip` is a member of the document to leave out.
     void document(const nlohmann::json& doc) {
+        if (!doc.is_object()) return plain(doc, 0);
         members(doc, 0, [this](const std::string& key, const nlohmann::json& value) {
             if (key == "features" && value.is_array() && !value.empty()) features(value, 1);
             else plain(value, 1);
@@ -149,7 +150,7 @@ private:
             write_(": ", indent_ >= 0 ? 2 : 1);
             value(it.key(), it.value());
         }
-        line(level);
+        if (!first) line(level);
         write_("}", 1);
     }
 
@@ -161,14 +162,6 @@ private:
 template <class Write>
 void write_document_json(const nlohmann::json& doc, Write write, int indent = -1, const char* skip = nullptr) {
     DocumentJsonWriter<Write>(std::move(write), indent, skip).document(doc);
-}
-
-// Size of doc.dump(indent), without writing the geometry text anywhere.
-inline std::size_t document_json_bytes(const nlohmann::json& doc, int indent = -1) {
-    std::size_t bytes = 0;
-    if (!doc.is_object()) return doc.dump(indent).size();
-    write_document_json(doc, [&bytes](const char*, std::size_t size) { bytes += size; }, indent);
-    return bytes;
 }
 
 // doc.dump(indent) without the spare memory of a string that grows, when the document is large.

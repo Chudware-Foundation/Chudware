@@ -775,6 +775,7 @@ TEST_CASE("a document passes the entry limit by the geometry text of its imports
     const fs::path path = tmp_path("large_import.step+");
     const json doc = imported_part(geometry_text(kEntryLimit + 1000));
     std::map<std::string, std::string> extra{{"future/user.bin", "kept"}};
+    CHECK_NOTHROW(chudware::doc::require_savable_size(doc));  // asked before a save builds the rest
     chudware::doc::stepplus_save(doc, path.string(), extra);
     const auto loaded = chudware::doc::stepplus_open(path.string());
     CHECK((loaded.doc == doc));  // in brackets: a failure must not print it

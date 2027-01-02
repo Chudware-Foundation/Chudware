@@ -55,6 +55,10 @@
 #  include <unistd.h>
 #endif
 
+#if defined(__linux__) && defined(__GLIBC__)
+#  include <malloc.h>
+#endif
+
 #include <BRep_Builder.hxx>
 #include <BinTools.hxx>
 #include <BinTools_FormatVersion.hxx>
@@ -64,12 +68,17 @@
 #include "util/byte_pieces.h"
 #include "util/exchange_init.h"
 #include <STEPControl_Writer.hxx>
+#include <StepData_Protocol.hxx>
+#include <StepData_StepModel.hxx>
+#include <StepData_StepWriter.hxx>
+#include <StepData_WriterLib.hxx>
 #include <Transfer_FinderProcess.hxx>
 #include <TopAbs.hxx>
 #include <TopAbs_Orientation.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS_Compound.hxx>
 #include <UnitsMethods_LengthUnit.hxx>
+#include <XSControl_WorkSession.hxx>
 
 #include <miniz.h>
 
@@ -828,17 +837,12 @@ std::string iso_utc_now() {
 //   - nlohmann::json uses std::map → keys are already sorted alphabetically.
 //   - The resulting string is deterministic for the same document tree.
 //
-// Return the canonical document.json serialization without copying the tree unless
-// an optional root entry must be omitted (notably an oversized simulation cache).
-// nlohmann::json (std::map) emits keys in lexicographic order.
-std::string canonical_doc_json(const json& doc,
-                               const char* skip_root_key = nullptr) {
-    if (skip_root_key == nullptr || !doc.is_object() || !doc.contains(skip_root_key))
-        return document_json(doc, 2);
-    json filtered = json::object();
-    for (const auto& [key, value] : doc.items())
-        if (key != skip_root_key) filtered[key] = value;
-    return filtered.dump(2);
+// document_json (geometry_text.h) makes the text; write_document_json hands it on in pieces, here to
+// count it and below to hash it, without keeping it.
+std::size_t document_text_bytes(const json& doc) {
+    std::size_t bytes = 0;
+    write_document_json(doc, [&bytes](const char*, std::size_t size) { bytes += size; }, 2);
+    return bytes;
 }
 
 // meta.json for a fresh write (timestamps are fixed-width, so its size does not depend
@@ -881,7 +885,14 @@ mz_uint64 optional_cache_budget(std::size_t document_bytes, std::size_t meta_byt
 
 }  // namespace
 std::string editable_document_json(const json& doc) {
-    return canonical_doc_json(doc);
+    return document_json(doc, 2);
+}
+
+static constexpr const char* kTooLarge =
+    "doc_save: required document and build-state payloads exceed archive limits";
+
+void require_savable_size(const json& doc) {
+    if (!document_fits(document_text_bytes(doc), geometry_text_bytes(doc))) io_error(kTooLarge);
 }
 
 void configure_native_policy(const std::string& root, const std::string& state_dir) {
@@ -1163,8 +1174,6 @@ static std::string editable_container_save_impl(const json& doc, const std::stri
     // a build cache that the next open can no longer admit.
     if (owns_geometry_step) {
         mz_uint64 required = 2048;
-        static constexpr const char* kTooLarge =
-            "doc_save: required document and build-state payloads exceed archive limits";
         auto reserve = [&](mz_uint64 size, bool large_cache) {
             if ((!large_cache && size > kMaxEntryExpandedBytes) ||
                 size > kMaxArchiveExpandedBytes - required)
@@ -1361,7 +1370,7 @@ std::size_t stepplus_optional_cache_budget(const json& doc,
     const auto th = extra.find("thumbnail.png");
     const std::size_t thumb_bytes = th != extra.end() ? th->second.size() : placeholder_bytes;
     return static_cast<std::size_t>(optional_cache_budget(
-        document_json_bytes(doc, 2), container_meta(doc, kContainer, kind).dump(2).size(),
+        document_text_bytes(doc), container_meta(doc, kContainer, kind).dump(2).size(),
         thumb_bytes, all_members(extra, large), /*owns_geometry_step=*/true));
 }
 
@@ -2191,7 +2200,6 @@ std::string stepplus_doc_hash(const json& doc) {
     // the volatile top-level "id": doc_open re-stamps it to the new session id BEFORE the hash
     // check, and it never affects geometry — leaving it in would miss every cache. Nested "id"
     // keys remain part of the hash.
-    if (!geometry_text_bytes(doc)) return fnv1a_hex(canonical_doc_json(doc, "id"));
     Fnv1a hash;
     write_document_json(doc, [&hash](const char* text, std::size_t size) { hash.add(text, size); }, 2, "id");
     return hash.hex();
@@ -2293,64 +2301,85 @@ std::string SavedBuildMember::read_matching(const std::string& path, const char*
 }
 
 // --- geometry.step (contracts/stepplus.md §1) ---------------------------------------
-static bool write_geometry_step(const std::vector<TopoDS_Shape>& bodies, bool share_placed,
-                                std::ostream& os) {
-    if (bodies.empty()) return false;
-    try {
-        chudware::init_exchange_translators();
-        auto tables = chudware::lock_step_tables();
-        STEPControl_Writer writer;
-        isolate_step_writer(writer);
-        tables = {};
-        // Pin the contracted schema + unit on the transfer instead of relying on the
-        // process-wide Interface_Static defaults: the container promises AP214 in mm, and a
-        // host that set write.step.schema for an interchange export must not be able to
-        // change what a NATIVE save embeds. Both values happen to be the DESTEP defaults.
-        DESTEP_Parameters params;
-        params.WriteSchema = DESTEP_Parameters::WriteMode_StepSchema_AP214IS;
-        params.WriteUnit = UnitsMethods_LengthUnit_Millimeter;
-        // One SOLID per transfer (mirrors export_bodies): a boolean-result body can be a
-        // compound of DISJOINT lumps, and transferring that compound AsIs emits a single
-        // malformed manifold_solid_brep that re-reads as one invalid solid.
-        std::vector<TopoDS_Shape> units;
-        for (const TopoDS_Shape& body : bodies) {
-            if (body.IsNull()) continue;
-            bool any_solid = false;
-            for (TopExp_Explorer ex(body, TopAbs_SOLID); ex.More(); ex.Next()) {
-                units.push_back(ex.Current());
-                any_solid = true;
-            }
-            if (!any_solid) units.push_back(body);
+// The kernel's STEP model of `bodies`; null when there is nothing to write or a transfer fails.
+// The writer, with its table of every face and edge it wrote, is gone when this returns.
+static Handle(StepData_StepModel) geometry_step_model(const std::vector<TopoDS_Shape>& bodies,
+                                                      bool share_placed) {
+    chudware::init_exchange_translators();
+    auto tables = chudware::lock_step_tables();
+    STEPControl_Writer writer;
+    isolate_step_writer(writer);
+    tables = {};
+    // Pin the contracted schema + unit on the transfer instead of relying on the
+    // process-wide Interface_Static defaults: the container promises AP214 in mm, and a
+    // host that set write.step.schema for an interchange export must not be able to
+    // change what a NATIVE save embeds. Both values happen to be the DESTEP defaults.
+    DESTEP_Parameters params;
+    params.WriteSchema = DESTEP_Parameters::WriteMode_StepSchema_AP214IS;
+    params.WriteUnit = UnitsMethods_LengthUnit_Millimeter;
+    // One SOLID per transfer (mirrors export_bodies): a boolean-result body can be a
+    // compound of DISJOINT lumps, and transferring that compound AsIs emits a single
+    // malformed manifold_solid_brep that re-reads as one invalid solid.
+    std::vector<TopoDS_Shape> units;
+    for (const TopoDS_Shape& body : bodies) {
+        if (body.IsNull()) continue;
+        bool any_solid = false;
+        for (TopExp_Explorer ex(body, TopAbs_SOLID); ex.More(); ex.Next()) {
+            units.push_back(ex.Current());
+            any_solid = true;
         }
-        if (units.empty()) return false;
-        // An assembly places one solid many times: the same TShape under another Location.
-        // Transferred one by one, every placement repeats the solid's whole geometry (71 MB
-        // for 1000 components of three parts). As the children of one compound written as a
-        // STEP assembly, the solid is written once and each placement is a usage of it with
-        // its own transform, which is how every CAD system exchanges an assembly. OCCT keys
-        // that sharing on the TShape alone, so a solid placed both forward and reversed
-        // keeps the one-by-one form, as does a set in which nothing repeats.
-        if (share_placed && repeats_a_solid(units)) {
-            if (!transfer_step_assembly(writer, params, units)) return false;
-        } else {
-            // Rebuild the model's entity graph once, after the last transfer. Asking for it on
-            // every transfer made an N-solid save O(N^2): a 3000-solid rover assembly spent
-            // >95% of a 15+ minute save in Interface_Graph::Evaluate.
-            StepUnits step_units;
-            for (std::size_t i = 0; i < units.size(); ++i) {
-                const StepUnit unit = step_units.get(units[i]);
-                params.WriteSurfaceCurMode = unit.pcurves;
-                choose_step_preparation(writer, {unit.shape});
-                if (writer.Transfer(unit.shape, STEPControl_AsIs, params,
-                                    i + 1 == units.size()) != IFSelect_RetDone)
-                    return false;
-            }
-        }
-        tables = chudware::lock_step_tables();
-        return writer.WriteStream(os) == IFSelect_RetDone;
-    } catch (...) {
-        return false;  // honest drop: a writer problem never fails the save
+        if (!any_solid) units.push_back(body);
     }
+    if (units.empty()) return {};
+    // No transfer asks for the model's entity graph. The text does not need it, and it takes
+    // a quarter of the time and memory of the model (on every transfer, the square of it).
+    constexpr bool kGraph = false;
+    // An assembly places one solid many times: the same TShape under another Location.
+    // Transferred one by one, every placement repeats the solid's whole geometry (71 MB
+    // for 1000 components of three parts). As the children of one compound written as a
+    // STEP assembly, the solid is written once and each placement is a usage of it with
+    // its own transform, which is how every CAD system exchanges an assembly. OCCT keys
+    // that sharing on the TShape alone, so a solid placed both forward and reversed
+    // keeps the one-by-one form, as does a set in which nothing repeats.
+    if (share_placed && repeats_a_solid(units)) {
+        if (!transfer_step_assembly(writer, params, units, {}, kGraph)) return {};
+    } else {
+        StepUnits step_units;
+        for (const TopoDS_Shape& solid : units) {
+            const StepUnit unit = step_units.get(solid);
+            params.WriteSurfaceCurMode = unit.pcurves;
+            choose_step_preparation(writer, {unit.shape});
+            if (writer.Transfer(unit.shape, STEPControl_AsIs, params, kGraph) != IFSelect_RetDone)
+                return {};
+        }
+    }
+    tables = chudware::lock_step_tables();  // until the writer is gone
+    const Handle(StepData_StepModel) model = writer.Model();
+    writer.WS()->SetModel(new StepData_StepModel);  // the writer empties the one it has when it goes
+    return model;
+}
+
+// What STEPControl_Writer::WriteStream writes, without its copy of the whole text: it keeps every
+// line as an object of its own, more memory than the model, until the last entity is done.
+static bool write_step_model(const Handle(StepData_StepModel)& model, std::ostream& os) {
+    constexpr int kEntities = 4096;
+    const auto protocol = Handle(StepData_Protocol)::DownCast(model->Protocol());
+    if (protocol.IsNull()) return false;
+    const auto tables = chudware::lock_step_tables();
+    os << "ISO-10303-21;\n";
+    StepData_StepWriter header(model);
+    header.SendModel(protocol, /*headeronly=*/true);
+    if (!header.Print(os)) return false;
+    os << "DATA;\n";
+    const StepData_WriterLib library(protocol);
+    const int count = model->NbEntities();
+    for (int from = 1; from <= count; from += kEntities) {
+        StepData_StepWriter text(model);
+        for (int i = from; i <= count && i < from + kEntities; ++i) text.SendEntity(i, library);
+        if (!text.Print(os)) return false;
+    }
+    os << "ENDSEC;\nEND-ISO-10303-21;\n";
+    return os.good();
 }
 
 std::string stepplus_geometry_step_bytes(const std::vector<TopoDS_Shape>& bodies,
@@ -2359,8 +2388,19 @@ std::string stepplus_geometry_step_bytes(const std::vector<TopoDS_Shape>& bodies
     util::PieceList written;
     util::PieceWriter buffer(text, written);
     std::ostream os(&buffer);
-    if (!write_geometry_step(bodies, share_placed, os) || !os.flush()) return {};
+    if (bodies.empty()) return {};
+    try {
+        const Handle(StepData_StepModel) model = geometry_step_model(bodies, share_placed);
+        if (model.IsNull() || !write_step_model(model, os) || !os.flush()) return {};
+    } catch (...) {
+        return {};  // honest drop: a writer problem never fails the save
+    }
     text.append(written);
+#if defined(__linux__) && defined(__GLIBC__)
+    // The kernel's model was two to three times the text, in small pieces that the large blocks
+    // of the rest of the save do not fit in.
+    if (text.size() > (4u << 20)) malloc_trim(0);
+#endif
     return text.str();  // joined now that the kernel's model of the file is gone
 }
 

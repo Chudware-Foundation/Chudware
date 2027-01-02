@@ -1749,6 +1749,29 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                                    !s.path.empty() && s.file_stamp == stepplus_file_stamp(s.path);
             std::size_t budget = 0;
             if (cr.ok && failed.empty() && !cr.aicm.empty()) {
+                // Solved bodies (exact B-rep, no triangulation): an assembly loads this part
+                // as a component, and a reopen without checkpoints hydrates its session,
+                // without re-running compile_document. Encoded before the STEP writer, which
+                // changes flags of the shapes.
+                std::string brep, geometry_step;
+                if (same_file && same_shapes) {
+                    brep = s.saved_brep.read_matching(s.path, "cache.brep");
+                    geometry_step = s.saved_step.read_matching(s.path, "geometry.step");
+                }
+                if (brep.empty()) brep = brep_cache_encode(cr.shapes);
+                // An assembly or an open without it builds the part again, so it must not keep a
+                // large import from being saved.
+                budget = stepplus_optional_cache_budget(s.doc, s.extra_entries, s.large_entries);
+                if (brep.size() <= budget) s.extra_entries["cache.brep"] = std::move(brep);
+                else cache_diag["dropped"].push_back({{"entry", "cache.brep"}, {"reason", "budget"},
+                                                      {"bytes", brep.size()}, {"budget_bytes", budget}});
+                // geometry.step: the AP214 snapshot foreign CAD opens (contracts/stepplus.md
+                // §1). The bodies are the ones this fully-ok rebuild just produced. Writing it
+                // takes the most memory of a save, so the reply below is made after it.
+                if (geometry_step.empty()) geometry_step = stepplus_geometry_step_bytes(cr.shapes);
+                if (!cr.shapes.empty() && geometry_step.empty())
+                    throw std::runtime_error("failed to serialize complete geometry.step");
+                if (!geometry_step.empty()) s.extra_entries["geometry.step"] = std::move(geometry_step);
                 // The saved reply keeps `exact` only when this compile already has it: the
                 // integration is 0.5-1 s on a large part and a GUI build never asks for it.
                 // A warm open that wants it computes it from the hydrated session.
@@ -1778,27 +1801,6 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                                {"response", std::move(cached)}};
                 if (has_scad_feature(s.doc)) header["scad_runtime"] = s.scad_cache_identity;
                 s.extra_entries["cache.json"] = header.dump();
-                // Solved bodies (exact B-rep, no triangulation): an assembly loads this part
-                // as a component, and a reopen without checkpoints hydrates its session,
-                // without re-running compile_document.
-                std::string brep, geometry_step;
-                if (same_file && same_shapes) {
-                    brep = s.saved_brep.read_matching(s.path, "cache.brep");
-                    geometry_step = s.saved_step.read_matching(s.path, "geometry.step");
-                }
-                if (brep.empty()) brep = brep_cache_encode(cr.shapes);
-                // An assembly or an open without it builds the part again, so it must not keep a
-                // large import from being saved.
-                budget = stepplus_optional_cache_budget(s.doc, s.extra_entries, s.large_entries);
-                if (brep.size() <= budget) s.extra_entries["cache.brep"] = std::move(brep);
-                else cache_diag["dropped"].push_back({{"entry", "cache.brep"}, {"reason", "budget"},
-                                                      {"bytes", brep.size()}, {"budget_bytes", budget}});
-                // geometry.step: the AP214 snapshot foreign CAD opens (contracts/stepplus.md
-                // §1). The bodies are the ones this fully-ok rebuild just produced.
-                if (geometry_step.empty()) geometry_step = stepplus_geometry_step_bytes(cr.shapes);
-                if (!cr.shapes.empty() && geometry_step.empty())
-                    throw std::runtime_error("failed to serialize complete geometry.step");
-                if (!geometry_step.empty()) s.extra_entries["geometry.step"] = std::move(geometry_step);
             } else {
                 // Empty documents have no display mesh but can still have checkpoints.
                 cache_diag["skipped_reason"] = cr.ok ? "empty_mesh" : "feature_failed";
@@ -2189,7 +2191,8 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
     for (auto& [name, data] : drawing_entries)
         snapshot.extra_entries[name] = std::move(data);
     bake_import_features(snapshot.doc);
-    json saved_doc = snapshot.doc;
+    json saved_doc;  // what an assembly is saved as; a part is saved as it is
+    if (snapshot.is_assembly()) saved_doc = snapshot.doc;
     const std::string old_base = snapshot.is_assembly() ? component_source_base(snapshot) : std::string();
     json recovery_source_revisions = json::array();
     // A rooted (hosted cell) snapshot written outside the workspace, in the daemon's private
@@ -2219,6 +2222,8 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
         for (const auto& ref : mesh_ref_entries(snapshot))
             mesh_ref_payload(snapshot, ref);
     }
+    const json& authored = snapshot.is_assembly() ? saved_doc : snapshot.doc;
+    require_savable_size(authored);
 
     json cache_diag = {{"written", false}, {"entries", json::array()}};
     if (empty_geometry && !current_build) {
@@ -2282,7 +2287,7 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
                       {{"cache", cache_diag}});
 
     std::vector<std::string> dropped;
-    std::string out = stepplus_save(saved_doc, target, snapshot.extra_entries, &dropped, nullptr,
+    std::string out = stepplus_save(authored, target, snapshot.extra_entries, &dropped, nullptr,
                                     nullptr, snapshot.large_entries);
     for (const auto& name : dropped) {
         snapshot.extra_entries.erase(name);
@@ -2452,6 +2457,7 @@ json doc_save(const std::string& doc_id, const std::string& path, bool preserve_
         Session& session;
         ~ReleaseBuildEntries() { drop_build_entries(session); }
     } release_entries{s};
+    require_savable_size(s.is_assembly() ? saved_doc : s.doc);
     std::string step_bodies;
     json cache_diag = persist_build_state(s, target, saved_doc, nullptr, true,
                                           s.is_assembly() && bool(s.recovery_sources), cache,
