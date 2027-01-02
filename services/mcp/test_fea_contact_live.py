@@ -1237,7 +1237,8 @@ def test_the_edge_that_a_bolted_plate_bends_over_is_set_aside(tools):
         summary = out["summary"]
         assert any(w.startswith("contact_edge_") for w in out["warnings"]), out["warnings"]
         assert out["contact"]["edge_force_fraction"] < 0.2
-        block = summary["bolt_squeeze" if size is None else "contact_edges"]
+        # At 2.4 mm the edge has 193 MPa and the metal under the nut 191, so the highest can be either. Both are left out.
+        block, = [b for b in (summary.get("bolt_squeeze"), summary.get("contact_edges")) if b and "max_von_mises_mpa" in b["affected"]]
         assert abs(block["elsewhere_at_mm"]["max_von_mises_mpa"][0] - 40) > 4, block
         rest[size] = block["elsewhere"]["max_von_mises_mpa"]
         assert summary["peak_stress_mesh_error_percent"] < 35, summary
