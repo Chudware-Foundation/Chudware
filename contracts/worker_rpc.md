@@ -5932,3 +5932,4 @@ warning `large_movement:` without them.
 
 Static studies with a temperature give `summary.max_disp_large_movement_mm`, `stretch_force_n` and the warning
 `large_movement:` too, unless the heat alone bends the part until it stretches.
+Contact studies without bolts give them too, unless a gap closes or only the friction between parts holds them where they are.

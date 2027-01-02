@@ -1604,8 +1604,8 @@ grip they change little.
 
 A static result says `large_movement` when this changes the movement by more than 2 %, or when the part moves more than a tenth of its own size. It gives
 no safety factor when it moves more than its size. A study with yielding gives the same figures while
-nothing yields, and the warning alone once something does. Not covered: contact without bolts, and a gap
-between bolted parts that closes. A part that moves further than in the linear result has to be ten times below its buckling load, and one that moves less three times; nearer to it
+nothing yields, and the warning alone once something does. Not covered: a gap between parts
+that closes. A part that moves further than in the linear result has to be ten times below its buckling load, and one that moves less three times; nearer to it
 `near_buckling` speaks alone. The pressure is taken to keep its direction.
 
 **With heat** the load finds a part that is pressed or pulled already. The heat alone moves it by `T` and leaves the stress `σ₀ = C(ε(T) − αΔT)`, which takes one more solve. The steps
@@ -1622,6 +1622,19 @@ table between its walls at 0.1 MPa, against the exact strip with the push of the
 So the walls are pulled where the linear result has them pushed. A part that the heat alone bends until it stretches gets no figures. Nearer to buckling than three times
 the load `near_buckling` speaks alone, as without heat: the strip 8 °C warmer is at 2.6. Checked by
 `services/mcp/test_end_to_end_theory_live.py::test_heat_changes_how_far_a_thin_part_moves`.
+
+**With contact and no bolts** a sheet can still be held by its supports while another part presses on it. Parts that only touch slide on each other as the sheet stretches, so the check
+lets them, and says nothing where that alone changes the movement by more than 5 %. The strip of the table, pressed in its middle by a loose block 10 mm long, against the exact
+strip with half the load at each edge of the block:
+
+| Load | Sag: linear | Exact | Said | Pull on a wall: linear | Exact | Said |
+|---|---|---|---|---|---|---|
+| 100 N | 1.372 mm | 0.885 | 0.879 | 0 | 824 N | 823 |
+| 200 N | 2.745 mm | 1.280 | 1.267 | 0 | 1710 N | 1710 |
+| 400 N | 5.489 mm | 1.757 | 1.730 | 1 N | 3185 N | 3187 |
+
+A cover that lies on its supports without bolts can pull on them with no more than the friction there. That pull is not given. Checked by
+`services/mcp/test_end_to_end_theory_live.py::test_a_strip_that_a_block_presses_on_stretches_too`.
 
 **With friction that is solved for** the feet slide outwards a little in the linear solve, and the pull of the lid goes against that, so they grip again. The pull is therefore solved with
 everything gripping that touches, and each clamped face has to hold all of it. The lid of the table at 0.1 MPa on one M5 bolt at each end pulls with 799 N (CalculiX):

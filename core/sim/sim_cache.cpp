@@ -174,7 +174,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /142: with solved friction too, the faces of a bolted cover have to hold the pull of its sag, and studies with yielding
 // look for that pull.
 // /143: heated static studies look for the pull of a sheet that stretches.
-constexpr const char* kCacheSchema = "chudware-simcache/143";
+// /144: contact studies without bolts look for it too.
+constexpr const char* kCacheSchema = "chudware-simcache/144";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

@@ -5295,6 +5295,16 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                         if (frictional && res.large) res.large->linear_mm = movement_rate;
                         prof.mark("large-movement check");
                     }
+                    // Without bolts a sheet can still be held by its supports while another part presses on it. Parts that only touch slide on
+                    // each other as it stretches, so they do not hold it. Where they have to hold the linear result, nothing can be said.
+                    if (bolts.empty() && !closes && res.buckles_at && *res.buckles_at > 1.0) {
+                        std::vector<double> loose;
+                        const double largest = moves(std::numeric_limits<double>::infinity(), loose, more, Hold::Nothing);
+                        if (std::isfinite(largest) && std::abs(largest - uf.lpNorm<Eigen::Infinity>()) < 0.05 * largest)
+                            res.large = large_movement(points, tets, free, n_free, loads, stiffness, loose, again, nthreads,
+                                                       contact_options.pressed->held_heat_mpa);
+                        prof.mark("large-movement check");
+                    }
                 }
                 if (!closes) movement_rate_start = movement_rate;
                 else if (!(moves(tol_g, movement_rate_start, more) < 1e3 * most)) movement_rate_start.clear();
