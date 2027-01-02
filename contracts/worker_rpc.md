@@ -5970,3 +5970,6 @@ For a part that moves further than in the linear result, `bolts` is then that of
 
 In a vibration study with a steady load that stretches or bends the part so far, `shaking.*.peak_parts_mpa`, the stress fields and `supports[].steady_force_n` are then those of the part as it
 really stands, and what swings counts that it vibrates about that position. Not with bolts.
+
+A fatigue study of a part that moves so far that its stress does not follow the load has `summary.cycle_ends` `"solved"`, with `cycle_loads` and `crit_loads`, as with contact. For that the
+static study takes `real_stress: true` and then adds `real_stress` beside its fields: `von_mises`, `stress_xx` to `stress_xz` and, where given, `clamp_shares` of the part as it really stands.

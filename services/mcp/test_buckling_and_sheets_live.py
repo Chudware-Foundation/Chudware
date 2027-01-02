@@ -186,6 +186,35 @@ def test_a_load_cycle_says_when_either_end_buckles_the_part(tools, pull, cycle, 
     assert (out["regime"] == "not_valid") == (factor <= 1)
 
 
+STRONG = {"E_mpa": 2e5, "yield_mpa": 15000, "ultimate_mpa": 20000, "endurance_mpa": 5000}
+
+
+def _goodman(amplitude, mean):
+    return amplitude / (1 - max(mean, 0) / STRONG["ultimate_mpa"])
+
+
+@pytest.mark.parametrize("cycle, exact", [("zero_based", _goodman(185.0, 185.0)), ("reversed", _goodman(331.6, 43.2))])
+def test_a_life_counts_how_a_sheet_stretches(tools, cycle, exact):
+    """A strip 1 mm thick and 100 long between walls under 0.1 MPa, by von Karman's equations: 416 and -330 MPa at its two faces. A share of one linear solve gives 228 and 447."""
+    out = _run(tools, "run_fea_fatigue", doc_id=_part(tools, f"worn strip {cycle}", _box("Strip", (100, 20, 1), (0, 0, 0))), material={**STRONG, "nu": 0.3}, load_type=cycle, kf=1.0,
+               fixtures=["-x", "+x", {"face": "-y", "dofs": [1]}, {"face": "+y", "dofs": [1]}], loads=[{"face": "+z", "pressure": 0.1}], load_case="axial", stress_basis="resolved")
+    assert exact * 0.99 < out["theories"]["goodman"]["sa_eq_mpa"] < exact * 1.05
+    assert any("life comes from its real stress" in text for text in out["warnings"])
+
+
+@pytest.mark.parametrize("pull, cycle, high", [(-1, "zero_based", 1.02), (-1, "reversed", 1.08), (1, "reversed", 1.08)])
+def test_a_life_counts_how_a_pressed_bar_bends(tools, pull, cycle, high):
+    """Half of its buckling load along it and 5 N from the side: M = F L tan(x) / x pressed and F L tanh(x) / x pulled, x^2 = P L^2 / EI. Linear: 17.6 and 35.2 MPa."""
+    force = 0.5 * math.pi**2 * 2e5 * 180 / 4 / 200**2
+    x = math.pi / 2 * math.sqrt(0.5)
+    pressed, pulled = force / 60 + 5 * 200 * 3 / 180 * math.tan(x) / x, force / 60 + 5 * 200 * 3 / 180 * math.tanh(x) / x
+    exact = pressed / 2 if cycle == "zero_based" else (pressed + pulled) / 2
+    out = _run(tools, "run_fea_fatigue", doc_id=_part(tools, f"worn bar {pull} {cycle}", _box("Bar", (200, 10, 6), (0, 0, 0))), material={**STRONG, "nu": 0.0}, load_type=cycle, kf=1.0,
+               fixtures=["-x"], loads=[{"face": "+x", "force": [pull * force, 0, -5]}], load_case="axial", stress_basis="resolved")
+    assert exact * 0.99 < out["theories"]["goodman"]["sa_eq_mpa"] < exact * high
+    assert out["cycle_loads"] == ([0.0, 1.0] if cycle == "zero_based" else [-1.0, 0.0, 1.0])
+
+
 @pytest.mark.parametrize("length", [200, 300, 500])
 def test_a_post_that_yields_says_when_it_buckles(tools, length):
     """Rankine's rule for yielding and buckling together against column curve c of EN 1993-1-1."""

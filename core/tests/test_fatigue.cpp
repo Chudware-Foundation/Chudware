@@ -118,7 +118,7 @@ json cube_study(const json& fatigue) {
     // Fix the bottom face (z=0); pull the top face (z=1) in +z.
     study["fixtures"] = json::array({cube_face(0.0)});
     study["loads"] = {{{"type", "force"},
-                       {"vector", {0.0, 0.0, 50000.0}},
+                       {"vector", {0.0, 0.0, 500.0}},
                        {"faces", cube_face(1.0)}}};
     if (!fatigue.is_null()) study["fatigue"] = fatigue;
     return study;
@@ -1102,6 +1102,7 @@ TEST_CASE("accepted fatigue cancellation cannot publish a cached-static success"
     json cache_study = study;
     cache_study.erase("job_id");
     cache_study["reverses"] = true;  // as the fatigue study asks for it
+    cache_study["real_stress"] = true;
     const std::string hash =
         sim_cache::hash_fea_study(Kind::FeaStatic, cache_study);
     REQUIRE_FALSE(hash.empty());
@@ -1147,12 +1148,13 @@ TEST_CASE("accepted fatigue cancellation cannot publish a cached-static success"
 }
 
 TEST_CASE("mean-stress theory limit is reported explicitly") {
-    json result =
-        fea_run_fatigue(cube_study(json{{"ultimate_mpa", 440.0},
-                                        {"se_corrected_mpa", 200.0},
-                                        {"yield_mpa", 370.0},
-                                        {"lmin", 0.0},
-                                        {"lmax", 1.0}}));
+    json study = cube_study(json{{"ultimate_mpa", 440.0},
+                                 {"se_corrected_mpa", 200.0},
+                                 {"yield_mpa", 370.0},
+                                 {"lmin", 0.0},
+                                 {"lmax", 1.0}});
+    study["loads"][0]["vector"][2] = 1500.0;
+    const json result = fea_run_fatigue(study);
     check_summary_shape(result);
     const json& theories = result["summary"]["theories"];
     CHECK(theories["goodman"]["status"] ==

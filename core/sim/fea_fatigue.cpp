@@ -273,9 +273,12 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
 
         // ── 1. Static stress field (reuse the existing parity-proven path) ────
         // Contact opens and closes, and bolts stay tight when the load is gone.
+        // So does a part that moves so far that it carries the load in another way.
         const bool bolted = study.contains("bolts") && !study["bolts"].empty();
         const bool welded = study.contains("welds") && !study["welds"].empty();
-        bool solve_ends = bolted || (contact.is_object() && contact.value("enabled", true));
+        const bool can_touch = bolted || (contact.is_object() && contact.value("enabled", true));
+        bool solve_ends = can_touch, touches = can_touch;
+        std::vector<LoadState> real_states;  // one for each state: as the part really stands there, empty where that is as solved
         std::string no_life;
         json solved_mesh;  // of the first solve, for the picture: contact and thin walls can have refined it
         const auto solve = [&](const json& at, const std::string& where, json& st, LoadState& end) -> json {
@@ -328,6 +331,19 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                 if (rest.is_number()) end.rest_von_mises = rest.get<double>() + 1e-6;
             }
             return nullptr;
+        };
+        // Call it before the stress beside a clamp is eased.
+        const auto as_it_stands = [&](const json& result, const LoadState& solved) {
+            LoadState out;
+            const auto at = result.find("real_stress");
+            if (at == result.end()) return out;
+            out.von_mises = json_doubles((*at)["von_mises"]);
+            const char* const parts[] = {"stress_xx", "stress_yy", "stress_zz", "stress_xy", "stress_yz", "stress_xz"};
+            for (std::size_t k = 0; k < out.tensor.size(); ++k) out.tensor[k] = json_doubles((*at)[parts[k]]);
+            out.squeeze = solved.squeeze;
+            for (std::size_t i = 0; solved.rest_von_mises >= 0.0 && i < out.von_mises.size(); ++i)
+                if (solved.judged(i) <= solved.rest_von_mises) out.rest_von_mises = std::max(out.rest_von_mises, out.judged(i) + 1e-6);
+            return out;
         };
         // Beside a rigid clamp the field grows with every finer mesh. There a static study reads the stress from
         // further in, and the life must come from that stress too.
@@ -388,11 +404,11 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             const auto at = result["summary"].find(name);
             return at != result["summary"].end() && at->is_number() ? at->get<double>() : std::numeric_limits<double>::infinity();
         };
-        if (solve_ends) {
+        {
             const bool high_first = std::abs(lmax) >= std::abs(lmin);
             // The larger end first: its loads are never zero.
             std::vector<double> factors = {high_first ? lmax : lmin, high_first ? lmin : lmax};
-            if (lmin < 0.0 && lmax > 0.0) factors.push_back(0.0);
+            if (reverses) factors.push_back(0.0);
             json moved = json::array();
             std::vector<std::size_t> moved_states;
             json failed;
@@ -403,20 +419,24 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                     for (std::size_t to = 0; to + 1 < states.size(); ++to) range_from_zero(states.size() - 1, to);
                     loads.push_back({0.0, states.size() - 1, {}});
                     clamp.emplace_back(states[0].von_mises.size(), 1.0);
+                    real_states.emplace_back();
                     if (welded) weld_states.push_back({weld_states[0].sites, 0.0});
                     return true;
                 }
-                char where[96];
-                std::snprintf(where, sizeof where, "at %.4g times the loads, one point of the cycle", factor);
+                char where[96] = "";
+                if (solve_ends) std::snprintf(where, sizeof where, "at %.4g times the loads, one point of the cycle", factor);
                 // With the bolts alone, the least load shows how the stress goes on.
                 const double applied = factor == 0.0 ? 1e-6 * std::max(std::abs(lmin), std::abs(lmax)) : factor;
                 json at = at_load(study, applied), more;
-                at["stress_rate"] = true;
+                at["real_stress"] = true;
                 if (reverses) at["reverses"] = true;
-                at["bolt_rims"] = false;  // they serve the pressure between the parts, which no life comes from
-                at["inside_cycle"] = factor != lmin && factor != lmax;
+                if (can_touch) {
+                    at["stress_rate"] = true;
+                    at["bolt_rims"] = false;  // they serve the pressure between the parts, which no life comes from
+                    at["inside_cycle"] = factor != lmin && factor != lmax;
+                }
                 if (!states.empty()) {
-                    at["stress_change_from"] = moved;
+                    if (touches) at["stress_change_from"] = moved;
                     for (const char* file : {"vtu_path", "export_system_path"}) at.erase(file);
                 }
                 json& result = states.empty() ? st : more;
@@ -428,11 +448,24 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                     load.rate[k] = json_doubles(rate[k]);
                     for (double& v : load.rate[k]) v /= applied;
                 }
+                real_states.push_back(as_it_stands(result, state));
+                if (LoadState& real = real_states.back(); !real.von_mises.empty()) {
+                    const std::vector<double> share = shares_of(result["real_stress"], real.von_mises.size());
+                    for (std::size_t i = 0; i < share.size(); ++i)
+                        if (share[i] != 1.0) real.ease(i, share[i]);
+                }
                 ease(result, state, &load);
+                for (std::size_t i = 0; i < real_states.back().von_mises.size(); ++i)
+                    if (clamp.back()[i] == 0.0) real_states.back().ease(i, 0.0);  // under a weld
                 loads.push_back(std::move(load));
                 states.push_back(std::move(state));
                 const json changes = result.value("von_mises_change", json::array());
-                for (std::size_t k = 0; k < moved_states.size(); ++k) {
+                for (std::size_t k = 0; !touches && k < moved_states.size(); ++k) {
+                    ranges.push_back({moved_states[k], states.size() - 1, std::vector<double>(states[0].von_mises.size())});
+                    for (std::size_t i = 0; i < states[0].von_mises.size(); ++i)
+                        ranges.back().von_mises[i] = von_mises_of(states.back().at(i) - states[moved_states[k]].at(i));
+                }
+                for (std::size_t k = 0; touches && k < moved_states.size(); ++k) {
                     ranges.push_back({moved_states[k], states.size() - 1, json_doubles(changes.at(k))});
                     if (ranges.back().von_mises.size() != states[0].von_mises.size()) {
                         failed = {{"ok", false}, {"error", "fatigue: the mesh changed during the cycle"}};
@@ -472,10 +505,14 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             };
             for (const double factor : factors) {
                 if (!solve_at(factor)) return failed;
-                solve_ends = st.contains("contact");  // welds can leave no contact, and stress follows load
+                // Welds can leave no contact, and then stress follows load as long as the part does not move far. Pressed by the other end
+                // of the cycle it can, where a static study would look too.
+                const double other = factor_in(st, "buckling_load_factor_reversed") * std::abs(factors[0] / factors[1]);
+                touches = st.contains("contact");
+                solve_ends = touches || !real_states[0].von_mises.empty() || (reverses && other < 50.0);
                 if (!solve_ends) break;
             }
-            if (solve_ends) {
+            if (touches) {
                 const std::size_t before = states.size();
                 const bool all = solve_between(states, loads, pre_sut, 0.01, solve_at);
                 if (!failed.is_null() && (post_job.cancelled() || failed.contains("code"))) return failed;
@@ -494,16 +531,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             }
         }
         if (!solve_ends) {  // one solve, scaled to both ends
-            double factor = 1.0;
-            if (states.empty()) {
-                states.emplace_back();
-                json at = study;
-                if (reverses) at["reverses"] = true;
-                if (json failed = solve(at, "", st, states[0]); !failed.is_null()) return failed;
-                ease(st, states[0], nullptr);
-            } else {
-                factor = std::abs(lmax) >= std::abs(lmin) ? lmax : lmin;
-            }
+            const double factor = std::abs(lmax) >= std::abs(lmin) ? lmax : lmin;
             if (welded) weld_states = {{weld_states[0].sites, lmin / factor}, {weld_states[0].sites, lmax / factor}};
             // The load that was solved warns about itself. The other end of the cycle can be closer to buckling.
             buckles = factor_in(st, "buckling_load_factor");
@@ -528,6 +556,30 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             states = {full.times(lmin / factor), full.times(lmax / factor)};
             ranges.push_back({0, 1, full.von_mises});
             for (double& v : ranges[0].von_mises) v *= (lmax - lmin) / std::abs(factor);
+        }
+
+        if (const auto stands = [](const LoadState& state) { return !state.von_mises.empty(); };
+            solve_ends && std::any_of(real_states.begin(), real_states.end(), stands)) {
+            for (CycleRange& range : ranges) {
+                if (!stands(real_states[range.from]) && !stands(real_states[range.to])) continue;
+                const LoadState &a = stands(real_states[range.from]) ? real_states[range.from] : states[range.from],
+                                &b = stands(real_states[range.to]) ? real_states[range.to] : states[range.to];
+                for (std::size_t i = 0; i < range.von_mises.size(); ++i) {
+                    double share = 1.0;  // as in mean_tension
+                    for (const LoadState* end : {&a, &b})
+                        if (const double averaged = von_mises_of(end->at(i)); averaged > 1e-9 * end->von_mises[i]) share = std::max(share, end->von_mises[i] / averaged);
+                    range.von_mises[i] = std::min(a.von_mises[i] + b.von_mises[i], share * von_mises_of(b.at(i) - a.at(i)));
+                }
+            }
+            for (std::size_t k = 0; k < states.size(); ++k)
+                if (stands(real_states[k])) states[k] = std::move(real_states[k]);
+            if (st.contains("warnings") && st["warnings"].is_array())
+                for (json& w : st["warnings"])
+                    if (w.is_string() && w.get<std::string>().rfind("large_movement:", 0) == 0)
+                        w = std::string("large_movement: the part moves so far that it carries the load in another way, so its stress does not follow the load. The life comes "
+                                        "from its real stress at each end of the load cycle") + (reverses ? " and without load." : ".") +
+                            (welded ? " That of the welds does not count it." : "");
+            notes.push_back("the part moves far, so its stress is solved at each end of the load cycle");
         }
 
         // The highest stress of each node during the cycle.
@@ -867,7 +919,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             if (st.contains(key)) res[key] = st[key];
         if (st.contains("body_load")) {
             res["body_load"] = st["body_load"];
-            if (solve_ends)  // solved at another point of the cycle than the full load
+            if (!loads.empty())  // solved at another point of the cycle than the full load
                 for (json& f : res["body_load"]["force_n"]) f = round_nd(f.get<double>() / loads[0].factor, 6);
         }
         if (welded && no_life.empty()) {
