@@ -1464,13 +1464,17 @@ Where a pocket's side is tangent to a hole, the two outlines of the plate's top 
 on those, ear clipping then took quadratic time and came out two triangles short for every shared corner, and the
 kernel meshed the face a third time. The sweep now pairs the edges around such a corner so that each piece of the
 plate between two of them is a corner of its own, and both outlines have one node there, as in the kernel's mesh.
-A plate with 1,600 holes and a 20 mm pocket that touches eight of them, engine in its own process, Linux, MB:
+A plate with 1,600 holes and a 20 mm pocket that touches eight of them, the engine in its own process on Linux,
+medians of three alternating runs (CPU seconds and MB):
 
-| | Time | Peak | After |
+| | CPU | Peak | After |
 | --- | ---: | ---: | ---: |
-| Cut the pocket, with display | 4.8-6.8 → 1.7-2.4 s | 552-567 → 369-399 | 379-413 → 242-271 |
-| One more cut | 4.2-6.0 → 0.9-1.1 s | 636-672 → 400-412 | 515-555 → 274-285 |
-| `cam_extract` mesh | 10.1-12.5 → 0.7-1.4 s | 1,737-1,854 → 447-457 | 573-649 → 379-391 |
+| Cut the pocket, with display | 11.6 → 4.8 | 549 → 397 | 395 → 269 |
+| One more cut | 8.4 → 1.2 | 660 → 416 | 532 → 288 |
+| `cam_extract` mesh | 12.6 → 1.2 | 1,829 → 465 | 636 → 401 |
+
+141 random plates with holes that touch pockets, each other or the rim gave the same nodes, triangle counts,
+volumes, regions and toolpaths as before; some diagonals between the same nodes differ.
 
 Rings that touch where one of them has no corner are still left to the kernel. The sweep could read freed memory on
 them, which it no longer does.
