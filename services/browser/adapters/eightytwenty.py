@@ -45,6 +45,9 @@ class EightyTwentyAdapter(RetailAdapter):
     login_wall_markers = _LOGIN_WALL_MARKERS
     challenge_markers = _CHALLENGE_MARKERS
     currency = "USD"
+    # A captcha guards the CAD download form, which only a person may fill in.
+    no_file_hint = ("80/20 checks that a person downloads its CAD files. Open the product page, download the file there "
+                    "and add it to your saved parts.")
 
     def search(self, query: str) -> list[dict]:
         url = self.search_url(query)
@@ -60,10 +63,10 @@ class EightyTwentyAdapter(RetailAdapter):
         hits = self.parse_search_page(content, page_url)
         if hits:
             return [self._normalize_hit(hit, page_url) for hit in hits]
-        if _standalone_login(content):
-            return [source_failure(self.key, "search", login_required(self.key, page_url), url=page_url)]
         if self.is_no_results(content):
             return []
+        if _standalone_login(content):
+            return [source_failure(self.key, "search", login_required(self.key, page_url), url=page_url)]
         return [fail(self.key, "search", "parse_failed", "No recognizable results on the page.", url=page_url)]
 
     def parse_search(self, content: str) -> list[dict]:

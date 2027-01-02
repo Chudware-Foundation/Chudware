@@ -31,7 +31,7 @@ from __future__ import annotations
 import html
 import re
 
-from .. import session as _session
+from .. import ratelimit, session as _session
 from . import fail, is_login_wall, login_required, make_hit, provenance_envelope, quote_query, register
 from ._retail import _is_captcha, card_image
 
@@ -82,6 +82,7 @@ _PRICE_RE = re.compile(
 _AVAILABILITY_RE = re.compile(
     r'id="availability"[^>]*>\s*<span[^>]*>(?P<availability>[^<]+)</span>', re.IGNORECASE
 )
+_AGENT_NOTICE = "unauthorized AI agent violates"
 _ASIN_RE = re.compile(r'"asin"\s*:\s*"(?P<asin>[A-Z0-9]{10})"', re.IGNORECASE)
 _PRIME_RE = re.compile(r'aria-label="Amazon Prime"', re.IGNORECASE)
 
@@ -116,12 +117,18 @@ def _fetch(url: str, op: str) -> dict:
         captcha = _is_captcha(page.get("final_url") or url, content)
         if captcha or is_login_wall(content, _CHALLENGE_MARKERS):
             failure = fail(SITE, op, "captcha" if captcha else "blocked", url=url)
+        elif _AGENT_NOTICE in content:
+            # Its answer to software it takes for an AI agent. Ask no more today, and never press "Continue".
+            ratelimit.note_result(SITE, 403, retry_after_s=86400)
+            failure = fail(SITE, op, "policy_refused", url=url)
         elif is_login_wall(content, _LOGIN_WALL_MARKERS):
             return {**login_required(SITE, url), "site": SITE, "op": op, "url": url}
         else:
             return page
     # Do not retry a challenge or open a browser without an explicit choice.
-    failure["hint"] = f"Review {url} in your browser. Share the selected ASIN, price and delivery date."
+    refused = "Amazon's Conditions of Use do not allow this search by software. " if (
+        failure["reason"] == "policy_refused") else ""
+    failure["hint"] = f"{refused}Review {url} in your browser. Share the selected ASIN, price and delivery date."
     failure["ask_user"] = {
         "id": "amazon.review_offer", "kind": "approval", "required": True, "suggested": False,
         "prompt": "Review this Amazon listing in your browser?",

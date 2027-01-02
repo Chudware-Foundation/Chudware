@@ -106,7 +106,7 @@ def _draft(ctx):
         raise DfmEvidenceError("draft.min_deg needs a positive value and cited rule source")
     # End caps normal to pull need no draft. Either mold half may release a face, so its taper
     # counts whichever way it leans; a face neither half can leave is an undercut.
-    dots = np.clip(geom.normals[:, 2], -1.0, 1.0)
+    dots = np.clip(geom.normal_z, -1.0, 1.0)
     angles = np.degrees(np.arcsin(np.abs(dots)))
     side = np.abs(dots) < 1.0 - 1e-10
     if not np.any(side):

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 
 #include "sim/fea_element.h"
 #include "sim/two_level.h"
@@ -191,6 +192,137 @@ std::optional<LargeMovement> large_movement(const std::vector<double>& points, c
             if (reduced[d] < 0) out.held_force_n[d] += *a * *a * force(i);
         }
     }
+    return out;
+}
+
+std::optional<LargeMovement> large_movement_on_stops(const std::vector<double>& points, const std::vector<int>& tets, const std::vector<int>& reduced, int n_free,
+                                                     const std::function<Eigen::Matrix<double, 6, 6>(int)>& stiffness_of_element, const Eigen::VectorXd& linear,
+                                                     const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& rest,
+                                                     const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& solve,
+                                                     const std::function<bool(const Eigen::VectorXd&)>& renew, double load_n, int threads) {
+    const int elements = static_cast<int>(tets.size() / 10);
+    using Forces = Eigen::Matrix<double, 30, 1>;
+    const auto row_of = [&](int e, int i) { return reduced[3 * static_cast<std::size_t>(tets[10 * static_cast<std::size_t>(e) + i / 3]) + i % 3]; };
+    // What an element pushes back at a movement u, over what the linear theory says for u - less. NaN for a broken one.
+    const auto push_of = [&](int e, const Eigen::VectorXd& u, const Eigen::VectorXd* less) -> Forces {
+        std::array<Eigen::Vector3d, 10> at;
+        Forces moved, off = Forces::Zero(), out = Forces::Zero();
+        for (int i = 0; i < 10; ++i) at[static_cast<std::size_t>(i)] = Eigen::Map<const Eigen::Vector3d>(&points[3 * static_cast<std::size_t>(tets[10 * static_cast<std::size_t>(e) + i])]);
+        for (int i = 0; i < 30; ++i) {
+            const int row = row_of(e, i);
+            moved(i) = row < 0 ? 0.0 : u(row);
+            if (less) off(i) = row < 0 ? 0.0 : u(row) - (*less)(row);
+        }
+        const Eigen::Matrix<double, 6, 6> C = stiffness_of_element(e);
+        for (int g = 0; g < 4; ++g) {
+            Eigen::Matrix<double, 6, 30> B;
+            double weight = 0.0;
+            if (!fea_element_gauss_b(10, at.data(), g, B, weight) || !(weight > 0.0)) return Forces::Constant(std::numeric_limits<double>::quiet_NaN());
+            const auto gradient = [&](int i) { return Eigen::Vector3d(B(0, 3 * i), B(1, 3 * i + 1), B(2, 3 * i + 2)); };
+            Eigen::Matrix3d slope = Eigen::Matrix3d::Zero();
+            for (int i = 0; i < 10; ++i) slope += moved.segment<3>(3 * i) * gradient(i).transpose();
+            const Eigen::Matrix3d square = 0.5 * slope.transpose() * slope;
+            Strain eta;
+            eta << square(0, 0), square(1, 1), square(2, 2), 2 * square(0, 1), 2 * square(1, 2), 2 * square(0, 2);
+            out.noalias() += weight * (B.transpose() * (C * (less ? Strain(eta + B * off) : eta)));
+            const Eigen::Matrix3d along = slope * as_matrix(C * (B * moved + eta));
+            for (int i = 0; i < 10; ++i) out.segment<3>(3 * i) += weight * (along * gradient(i));
+        }
+        return out;
+    };
+    std::vector<Forces> block(static_cast<std::size_t>(std::min(elements, 8192)));
+    const auto left_at = [&](const Eigen::VectorXd& u) {
+        Eigen::VectorXd out = rest(u);
+        for (int first = 0; first < elements; first += static_cast<int>(block.size())) {
+            const int count = std::min(static_cast<int>(block.size()), elements - first);
+#ifdef CHUDWARE_HAVE_OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1)
+#endif
+            for (int i = 0; i < count; ++i) block[static_cast<std::size_t>(i)] = push_of(first + i, u, nullptr);
+            for (int i = 0; i < count; ++i)
+                for (int k = 0; k < 30; ++k)
+                    if (const int row = row_of(first + i, k); row >= 0) out(row) += block[static_cast<std::size_t>(i)](k);
+        }
+        return out;
+    };
+    // Steps of the linear model, corrected by what the last ones showed (L-BFGS).
+    constexpr int kMostSteps = 150, kKept = 8, kMostRenewed = 20;
+    constexpr double kSettled = 1e-3;   // of the largest movement
+    constexpr double kBalanced = 2e-3;  // of the load
+    std::vector<std::pair<Eigen::VectorXd, Eigen::VectorXd>> seen;  // a step and how it changed what is left
+    Eigen::VectorXd u = linear, left = left_at(u);
+    const double size = linear.lpNorm<Eigen::Infinity>();
+    bool settled = false;
+    int calm = 0, renewed = 0;
+    for (int round = 0; round < kMostSteps && left.allFinite(); ++round) {
+        Eigen::VectorXd q = left;
+        std::vector<double> share(seen.size());
+        for (std::size_t i = seen.size(); i-- > 0;) {
+            share[i] = seen[i].first.dot(q) / seen[i].first.dot(seen[i].second);
+            q -= share[i] * seen[i].second;
+        }
+        Eigen::VectorXd step = solve(q);
+        if (step.size() != n_free || !step.allFinite()) return std::nullopt;
+        for (std::size_t i = 0; i < seen.size(); ++i) step += (share[i] - seen[i].second.dot(step) / seen[i].first.dot(seen[i].second)) * seen[i].first;
+        step = -step;
+        const double slope = left.dot(step);
+        if (!(slope < 0.0)) {
+            if (seen.empty()) break;
+            seen.clear();
+            continue;
+        }
+        // The force along the step has to go down to less than a third.
+        double low = 0.0, high = std::numeric_limits<double>::infinity(), at_low = slope, at_high = 0.0, part = 1.0;
+        Eigen::VectorXd next, left_next;
+        for (int i = 0; i < 12; ++i) {
+            next = u + part * step;
+            left_next = left_at(next);
+            const double now = left_next.allFinite() ? left_next.dot(step) : std::numeric_limits<double>::infinity();
+            if (std::abs(now) <= 0.3 * -slope) break;
+            (now > 0.0 ? high : low) = part;
+            (now > 0.0 ? at_high : at_low) = now;
+            part = !std::isfinite(high) ? 2.0 * part
+                   : std::isfinite(at_high) ? low + std::clamp(-at_low / (at_high - at_low), 0.1, 0.9) * (high - low) : 0.5 * (low + high);
+        }
+        if (!left_next.allFinite()) return std::nullopt;
+        Eigen::VectorXd by = next - u, change = left_next - left;
+        const double went = by.lpNorm<Eigen::Infinity>();
+        if (by.dot(change) > 0.0) {
+            if (seen.size() == static_cast<std::size_t>(kKept)) seen.erase(seen.begin());
+            seen.emplace_back(std::move(by), std::move(change));
+        }
+        u = std::move(next), left = std::move(left_next);
+        calm = went < kSettled * size ? calm + 1 : 0;
+        if (calm < 2) continue;
+        settled = left.norm() < kBalanced * load_n;
+        if (settled) break;
+        // A part that lifted off still holds on in the steps of `solve`, which makes them too short.
+        if (++renewed > kMostRenewed) break;
+        if (renew(u)) seen.clear(), calm = 0;
+    }
+    if (!settled) return std::nullopt;
+
+    LargeMovement out;
+    out.more_mm.assign(reduced.size(), 0.0);
+    double before = 0.0, after = 0.0, pull = 0.0;
+    for (std::size_t n = 0; n + 2 < reduced.size(); n += 3) {
+        Eigen::Vector3d was = Eigen::Vector3d::Zero(), is = was;
+        for (std::size_t k = 0; k < 3; ++k)
+            if (const int row = reduced[n + k]; row >= 0) was(static_cast<int>(k)) = linear(row), is(static_cast<int>(k)) = u(row), out.more_mm[n + k] = u(row) - linear(row);
+        before = std::max(before, was.norm()), after = std::max(after, is.norm());
+    }
+    out.share = after / before;
+    out.held_force_n.assign(reduced.size(), 0.0);
+    for (int e = 0; e < elements; ++e) {
+        bool held = false;
+        for (int i = 0; i < 30; ++i) held = held || row_of(e, i) < 0;
+        if (!held) continue;
+        const Forces force = push_of(e, u, &linear);
+        for (int i = 0; i < 30; ++i)
+            if (row_of(e, i) < 0) out.held_force_n[3 * static_cast<std::size_t>(tets[10 * static_cast<std::size_t>(e) + i / 3]) + i % 3] += force(i);
+    }
+    for (std::size_t n = 0; n + 2 < reduced.size(); n += 3) pull += Eigen::Map<const Eigen::Vector3d>(&out.held_force_n[n]).norm();
+    out.pulls = 0.5 * pull > 0.1 * load_n;  // two supports that pull against each other
     return out;
 }
 

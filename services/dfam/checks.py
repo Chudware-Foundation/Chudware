@@ -15,7 +15,7 @@ from scipy.spatial import ConvexHull, QhullError
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 
-from .mesh import PrintMesh
+from .mesh import PrintMesh, blocks
 from .params import PrintParams
 from .geometry import BuildGeometry, depth_peel, fit_cylinder_patches, surface_samples, voxelize, wall_thickness
 
@@ -103,7 +103,8 @@ def _smooth_groups(g, tids):
     if len(tids) < 6:
         return []
     left, right, _ = _edge_pairs(g, tids)
-    smooth = np.einsum("ij,ij->i", g.normals[tids[left]], g.normals[tids[right]]) > math.cos(math.radians(20))
+    normals = g.normals_of(tids)
+    smooth = np.einsum("ij,ij->i", normals[left], normals[right]) > math.cos(math.radians(20))
     return _components(tids, _labels(len(tids), left[smooth], right[smooth]))
 
 
@@ -122,13 +123,15 @@ def _axial_patches(g, tids):
     when both longest creases are parallel; a patch whose internal creases are not all
     parallel is not a cylinder and is dropped (torus and cone bands)."""
     left, right, corner = _edge_pairs(g, tids)
-    dot = np.einsum("ij,ij->i", g.normals[tids[left]], g.normals[tids[right]])
+    normals = g.normals_of(tids)
+    dot = np.einsum("ij,ij->i", normals[left], normals[right])
     flat = dot >= math.cos(math.radians(.5))
     crease = ~flat & (dot > math.cos(math.radians(20)))
     if crease.sum() < 3:
         return []
     # Only this pass needs vectors. Use original (unwelded) coordinates.
-    vectors = g.triangles[tids[left], (corner + 1) % 3] - g.triangles[tids[left], corner]
+    ends = (g.vertices[g.mesh.triangles[tids[left], which]] for which in ((corner + 1) % 3, corner))
+    vectors = next(ends) - next(ends)
     lengths = np.linalg.norm(vectors, axis=1)
     direction = vectors / np.maximum(lengths, 1e-30)[:, None]
     # Longest crease edge per triangle; a triangle without a crease joins no patch.
@@ -235,14 +238,13 @@ class CheckContext:
         order = np.argsort(faces, kind="stable")
         return np.split(ids[order], np.flatnonzero(np.diff(faces[order])) + 1)
 
-    @cached_property
-    def angles(self):
-        return np.degrees(np.arcsin(np.clip(-self.geom.normals[:, 2], 0, 1)))
+    def angles_of(self, tids):
+        """How far each of these triangles faces down, in degrees; 0 for one that faces up."""
+        return np.degrees(np.arcsin(np.clip(-self.geom.normal_z[tids], 0, 1)))
 
     @cached_property
     def bed_contact(self):
-        return ((self.geom.normals[:, 2] < -0.99) &
-                (self.geom.triangle_tops <= 0.05))
+        return (self.geom.normal_z < -0.99) & self.geom.on_bed(0.05)
 
     @property
     def holes(self):
@@ -309,7 +311,7 @@ class CheckContext:
             basis = np.cross(axis, np.eye(3)[np.argmin(np.abs(axis))])
             basis /= np.linalg.norm(basis)
             other = np.cross(axis, basis)
-            points = g.triangles[fit["tids"]].reshape(-1, 3) - fit["center"]
+            points = g.corners_of(fit["tids"]).reshape(-1, 3) - fit["center"]
             angles = np.sort(np.mod(np.arctan2(points @ other, points @ basis), 2 * math.pi))
             gaps = np.diff(np.r_[angles, angles[0] + 2 * math.pi])
             if np.max(gaps) <= math.radians(25):
@@ -479,7 +481,7 @@ def bridge_data(ctx: CheckContext) -> dict:
     spans = np.full(len(peel.z), np.inf)
     cantilever = np.zeros(len(peel.z), dtype=bool)
     active = getattr(peel, "_active_surface", np.ones(len(peel.z), dtype=bool))
-    ceiling_idx = np.flatnonzero((ctx.angles[peel.tri] >= 80) & ~ctx.bed_contact[peel.tri] & active)
+    ceiling_idx = np.flatnonzero((ctx.angles_of(peel.tri) >= 80) & ~ctx.bed_contact[peel.tri] & active)
     if len(ceiling_idx):
         heights = np.round(peel.z[ceiling_idx] / max(p.layer_height_mm / 2, 0.05)).astype(int)
         order = np.argsort(heights, kind="stable")
@@ -524,7 +526,7 @@ def support_data(ctx: CheckContext) -> dict:
         return ctx._support
     peel, g, p = ctx.peel, ctx.geom, ctx.params
     active = getattr(peel, "_active_surface", np.ones(len(peel.z), dtype=bool))
-    needed = ((ctx.angles[peel.tri] > p.overhang_limit_deg) & ~ctx.bed_contact[peel.tri] & active)
+    needed = ((ctx.angles_of(peel.tri) > p.overhang_limit_deg) & ~ctx.bed_contact[peel.tri] & active)
     if p.process in ("fdm", "dmls"):
         needed &= ~bridge_data(ctx)["accepted"]
         needed &= ~np.isin(peel.tri, ctx.small_horizontal)
@@ -552,16 +554,17 @@ def overhang(ctx: CheckContext) -> dict:
     g, p = ctx.geom, ctx.params
     data = support_data(ctx)
     peel = ctx.peel
-    counts = np.bincount(peel.tri[data["needed"]], minlength=len(g.areas))
-    total = np.bincount(peel.tri, minlength=len(g.areas))
-    projected = g.areas * np.abs(g.normals[:, 2])
-    fraction = np.minimum(np.divide(counts * peel.cell**2, projected,
-                                   out=np.zeros_like(g.areas), where=projected > 1e-12), 1.)
-    # Sub-grid sloped surfaces still have exact normal evidence.
-    unobserved = ((total == 0) & (projected <= 2*peel.cell**2) &
-                  (ctx.angles > p.overhang_limit_deg) & ~ctx.bed_contact)
-    unobserved[ctx.small_horizontal] = False
-    fraction[unobserved] = 1
+    fraction = np.bincount(peel.tri[data["needed"]], minlength=len(g.areas)).astype(float)
+    unseen = np.ones(len(g.areas), dtype=bool)
+    unseen[peel.tri] = False
+    unseen[ctx.small_horizontal] = False
+    for part in blocks(len(fraction)):
+        projected = g.areas[part] * np.abs(g.normal_z[part])
+        share = np.divide(fraction[part] * peel.cell**2, projected, out=np.zeros_like(projected), where=projected > 1e-12)
+        fraction[part] = np.minimum(share, 1.)
+        # Sub-grid sloped surfaces still have exact normal evidence.
+        fraction[part][unseen[part] & (projected <= 2*peel.cell**2) &
+                       (ctx.angles_of(part) > p.overhang_limit_deg) & ~ctx.bed_contact[part]] = 1
     tids = np.flatnonzero(fraction > 0)
     area = float(np.sum(g.areas * fraction))
     ceiling_fail = False
@@ -577,9 +580,10 @@ def overhang(ctx: CheckContext) -> dict:
         in_hole[h["tids"]] = True
     regions, hints = [], []
     for group in ctx.groups(tids):
-        z = float(g.triangles[group, :, 2].min())
+        heights = g.vertices[g.mesh.triangles[group], 2]
+        z = float(heights.min())
         infos = [g.mesh.faces[f] for f in np.unique(g.mesh.tri_face[group]) if f >= 0]
-        angle = float(ctx.angles[group].max())
+        angle = float(ctx.angles_of(group).max())
         region_area = float(np.sum(g.areas[group] * fraction[group]))
         # Same rule as the row status, applied to this region alone.
         region_status = ("warn" if p.process == "dmls" else
@@ -587,7 +591,7 @@ def overhang(ctx: CheckContext) -> dict:
                          "warn" if region_area > 1e-5 else "pass")
         regions.append(ctx.region(group, area_mm2=region_area, max_angle_deg=angle, z_mm=z,
                                   status=region_status))
-        if any(info.surf_type in (1, 4) for info in infos) and z <= np.ptp(g.triangles[group, :, 2]):
+        if any(info.surf_type in (1, 4) for info in infos) and z <= np.ptp(heights):
             hints.append("replace bed-edge fillet with a 45 deg chamfer")
         elif in_hole[group].any():
             hints.append("replace large horizontal hole crown with teardrop/diamond geometry")
@@ -608,7 +612,7 @@ def overhang(ctx: CheckContext) -> dict:
     return row("overhang", status,
                f"{area:.1f} mm2 needs support above {p.overhang_max_deg:g} deg from vertical (bridges and bed contact excluded).",
                {"area_mm2": area, "face_count": len(regions),
-                "max_angle_deg": float(ctx.angles[tids].max()) if len(tids) else 0.,
+                "max_angle_deg": float(ctx.angles_of(tids).max()) if len(tids) else 0.,
                 "self_supporting_holes": small[:ctx.limit]}, {"overhang_max_deg": p.overhang_max_deg},
                shown, sorted(set(hints)), omitted, ctx.detail)
 
@@ -688,6 +692,7 @@ def _enclosed_support(ctx: CheckContext) -> tuple[float, float]:
                                              labels[:, -1].ravel(), labels[:, :, 0].ravel(), labels[:, :, -1].ravel()]))
     exterior_ids = exterior_ids[exterior_ids != 0]
     exterior = np.isin(labels, exterior_ids)
+    del labels, accessible_core  # a number for every cell of the grid
     if exterior.any():
         # The tool reaches every air cell within one tool radius plus one voxel of an
         # exterior centre, through air. A Euclidean ball, not an iterated 6-neighbour
@@ -700,6 +705,7 @@ def _enclosed_support(ctx: CheckContext) -> tuple[float, float]:
         near_labels, _ = ndimage.label(near)
         touched = np.unique(near_labels[exterior])
         reachable = np.isin(near_labels, touched[touched != 0])
+        del near_labels
     else:
         reachable = np.zeros_like(air)
     inaccessible = mask & ~reachable
@@ -879,8 +885,7 @@ def internal_voids(ctx: CheckContext) -> dict:
         supported = ((xy[strip,1] >= low[1]-vox.cell) & (xy[strip,1] <= high[1]+vox.cell) &
                      (z[strip] <= lowest+2*vox.cell)).any()
         if not supported:
-            tids = np.flatnonzero(np.all(g.centroids >= low-vox.cell, axis=1) &
-                                  np.all(g.centroids <= high+vox.cell, axis=1))
+            tids = g.centred_in(low-vox.cell, high+vox.cell)
             floating.append(ctx.region(tids, center=points.mean(axis=0),
                                        volume_mm3=len(indexes)*vox.cell**3, z_mm=lowest,
                                        classification="floating_body", status="fail"))
@@ -903,24 +908,18 @@ def internal_voids(ctx: CheckContext) -> dict:
 
 def bed_adhesion(ctx: CheckContext) -> dict:
     g, p = ctx.geom, ctx.params
-    contact = (g.normals[:,2] < -.99) & (g.triangle_tops <= p.layer_height_mm+1e-6)
+    contact = (g.normal_z < -.99) & g.on_bed(p.layer_height_mm+1e-6)
     area = float(g.areas[contact].sum())
     height = float(g.bounds[1,2])
     tip = height/math.sqrt(area) if area > 0 else math.inf
-    t = g.triangles
-    signed = g.triple_products/6
-    volume = signed.sum()
+    volume = g.signed_volumes[1]
     if abs(volume) > 1e-9:
-        moments = t[:,0]+t[:,1]
-        moments += t[:,2]
-        moments /= 4
-        moments *= signed[:,None]
-        com = np.sum(moments,axis=0)/volume
+        com = g.summed(lambda part: g.centroids_of(part, 4)*(g.triple_products_of(part)/6)[:,None])/volume
     else:
-        com = g.centroids.mean(axis=0)
+        com = g.summed(g.centroids_of)/len(g.areas)
     inside, footprint_diag = False, 0.
     if contact.any():
-        xy = np.unique(t[contact,:,:2].reshape(-1,2),axis=0)
+        xy = np.unique(g.corners_of(contact)[:,:,:2].reshape(-1,2),axis=0)
         footprint_diag = float(np.linalg.norm(np.ptp(xy,axis=0)))
         try:
             hull = ConvexHull(xy)
@@ -969,9 +968,9 @@ def estimate(ctx: CheckContext, support_volume: float = 0.) -> dict:
     toolpath decisions. It must never be presented as measured slicer truth.
     """
     g,p = ctx.geom,ctx.params
-    volume = abs(float(g.triple_products.sum()/6))
-    side = float(g.areas[np.abs(g.normals[:,2]) < .5].sum())
-    horizontal = float(g.areas[np.abs(g.normals[:,2]) >= .5].sum())
+    volume = abs(float(g.signed_volumes[0]/6))
+    side = float(g.areas[np.abs(g.normal_z) < .5].sum())
+    horizontal = float(g.areas[np.abs(g.normal_z) >= .5].sum())
     shell = min(volume, side*p.walls*p.line_width_mm + horizontal*p.top_bottom_mm)
     material = shell+p.infill_fraction*max(volume-shell,0)
     support_mat = support_volume*p.support_density

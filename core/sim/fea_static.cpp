@@ -5285,6 +5285,71 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     res.buckles_at = unless_loose(frictional ? Hold::Friction : bolts.empty() ? Hold::Nothing : Hold::Usual, buckles_with);
                     if (frictional && bolts.empty()) res.buckles_without_friction = unless_loose(Hold::Nothing, buckles_with);
                     prof.mark("buckling check");
+                    // Where the load closes a gap, or opens one, the whole balance is solved from the linear result on. Points that stay in touch keep
+                    // what they carry sideways, and `grip` more per movement.
+                    std::vector<double> usual;
+                    for (const ContactPair& cp : pairs) usual.push_back(cp.kt);
+                    const auto on_stops = [&](const std::function<double(const ContactPair&)>& grip, Hold hold) {
+                        const Eigen::Map<const Eigen::SparseMatrix<double>> without(n_free, n_free, static_cast<Eigen::Index>(knnz), Kff.outerIndexPtr(),
+                                                                                    Kff.innerIndexPtr(), base_values.data());
+                        const auto apart = [&](const ContactPair& cp, const Eigen::VectorXd& u) {
+                            Eigen::Vector3d by = Eigen::Vector3d::Zero();
+                            for (const auto& [node, weight] : cp.opening)
+                                for (int k = 0; k < 3; ++k)
+                                    if (const int at = free[static_cast<std::size_t>(3 * node + k)]; at >= 0) by(k) += weight * u(at);
+                            return by;
+                        };
+                        // What point p carries sideways after moving on. What it held before fades with the pressure on it.
+                        const auto sideways = [&](std::size_t p, double was, double is, const Eigen::Vector3d& slid) -> Eigen::Vector3d {
+                            if (is >= 0.0) return Eigen::Vector3d::Zero();
+                            const ContactPair& cp = pairs[p];
+                            const Eigen::Vector3d n = Eigen::Vector3d::Map(cp.n), before = frictional ? Eigen::Vector3d::Zero().eval() : apart(cp, uf);
+                            const Eigen::Vector3d held = frictional ? Eigen::Vector3d(-Eigen::Vector3d::Map(cp.friction.force_n.data()))
+                                                                    : Eigen::Vector3d(usual[p] * (before - n.dot(before) * n));
+                            return (was < 0.0 ? std::min(1.0, is / was) : 0.0) * held + grip(cp) * (slid - n.dot(slid) * n);
+                        };
+                        const auto rest = [&](const Eigen::VectorXd& u) {
+                            const Eigen::VectorXd more_moved = u - uf;
+                            Eigen::VectorXd out = without * more_moved;
+                            whole_bolts.add(more_moved, out);
+                            for (std::size_t p = 0; p < pairs.size(); ++p) {
+                                const ContactPair& cp = pairs[p];
+                                const Eigen::Vector3d n = Eigen::Vector3d::Map(cp.n), slid = apart(cp, more_moved);
+                                const double was = cp.gap0 + n.dot(apart(cp, uf)), is = was + n.dot(slid);
+                                if (was >= 0.0 && is >= 0.0) continue;
+                                const Eigen::Vector3d force = cp.k * (std::min(is, 0.0) - std::min(was, 0.0)) * n + sideways(p, was, is, slid) -
+                                                              sideways(p, was, was, Eigen::Vector3d::Zero());
+                                for (const auto& [node, weight] : cp.opening)
+                                    for (int k = 0; k < 3; ++k)
+                                        if (const int at = free[static_cast<std::size_t>(3 * node + k)]; at >= 0) out(at) += weight * force(k);
+                            }
+                            return out;
+                        };
+                        std::vector<char> touching(contact_active.begin(), contact_active.end());
+                        const auto renew = [&](const Eigen::VectorXd& u) {
+                            std::vector<char> now(pairs.size());
+                            for (std::size_t p = 0; p < pairs.size(); ++p) now[p] = pairs[p].gap0 + Eigen::Vector3d::Map(pairs[p].n).dot(apart(pairs[p], u)) < 0.0;
+                            if (now == touching) return false;
+                            touching = now;
+                            std::swap_ranges(now.begin(), now.end(), contact_active.begin());
+                            std::vector<double> unused;
+                            const double most_moved = moves(std::numeric_limits<double>::infinity(), unused, more, hold);
+                            std::swap_ranges(now.begin(), now.end(), contact_active.begin());
+                            return std::isfinite(most_moved);
+                        };
+                        double load_n = 0.0;
+                        for (std::size_t d = 0; d + 2 < loads.size(); d += 3) load_n += Eigen::Map<const Eigen::Vector3d>(&loads[d]).norm();
+                        std::optional<LargeMovement> out = large_movement_on_stops(points, tets, free, n_free, stiffness, uf, rest, again, renew, load_n, nthreads);
+                        if (out && !out->more_mm.empty())
+                            for (std::size_t p = 0; p < pairs.size(); ++p) {
+                                const std::array<double, 3> by = pair_opening(pairs[p], out->more_mm);
+                                const Eigen::Vector3d n = Eigen::Vector3d::Map(pairs[p].n), slid = Eigen::Vector3d::Map(by.data());
+                                const double was = pairs[p].gap0 + n.dot(apart(pairs[p], uf));
+                                out->grip_n.push_back(sideways(p, was, was + n.dot(slid), slid));
+                            }
+                        res.large_unknown = !out;
+                        return out;
+                    };
                     // A thin cover pulls at its bolts once it sags. The load alone moves the parts by `movement_rate` while the joint stays shut.
                     // Gaps that the tightening closed change nothing about that, and one that the load closes only little.
                     const auto joint_stays = [&] {
@@ -5299,24 +5364,43 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                         }
                         return off < 0.05 * largest;
                     };
-                    if (!bolts.empty() && (!closes || joint_stays()) && res.buckles_at && *res.buckles_at > 1.0 && contact_options.pressed->held_heat_mpa.empty()) {
-                        if (frictional) {  // the pull goes against the way the feet of a cover slid, so they grip again
-                            for (std::size_t p = 0; p < pairs.size(); ++p) pairs[p].kt = pairs[p].k;
-                            moves(std::numeric_limits<double>::infinity(), movement_rate, more);
+                    if (!bolts.empty() && res.buckles_at && *res.buckles_at > 1.0 && contact_options.pressed->held_heat_mpa.empty()) {
+                        const bool stays = !closes || joint_stays();
+                        // Only what the bolts clamp holds a cover that stretches. It slides on a stop that the load presses it on.
+                        std::map<int, bool> clamped;
+                        if (contact_options.tightened_mm.size() == movement_rate.size())
+                            for (const ContactPair& cp : pairs)
+                                if (cp.gap0 + along_normal(cp, pair_opening(cp, contact_options.tightened_mm)) < 0.0) clamped[cp.group] = true;
+                        for (ContactPair& cp : pairs) {
+                            if (!clamped.count(cp.group)) cp.kt = 0.0;
+                            else if (frictional) cp.kt = cp.k;  // the pull goes against the way the feet of a cover slid, so they grip again
                         }
-                        res.large = large_movement(points, tets, free, n_free, loads, stiffness, movement_rate, again, nthreads);
-                        if (frictional && res.large) res.large->linear_mm = movement_rate;
+                        if (frictional) moves(std::numeric_limits<double>::infinity(), movement_rate, more);
+                        res.large = stays ? large_movement(points, tets, free, n_free, loads, stiffness, movement_rate, again, nthreads)
+                                          : on_stops([](const ContactPair& cp) { return std::max(cp.kt, 1e-6 * cp.k); }, Hold::Usual);
+                        if (frictional && stays && res.large) res.large->linear_mm = movement_rate;
+                        for (std::size_t p = 0; p < pairs.size(); ++p) pairs[p].kt = usual[p];
                         prof.mark("large-movement check");
                     }
                     // Without bolts a sheet can still be held by its supports while another part presses on it. Parts that only touch slide on
-                    // each other as it stretches, so they do not hold it. Where they have to hold the linear result, or where a gap that
-                    // closes takes up a good part of the movement, nothing can be said.
+                    // each other as it stretches, so they do not hold it. Where they have to hold the linear result nothing can be said.
                     if (bolts.empty() && res.buckles_at && *res.buckles_at > 1.0) {
                         std::vector<double> loose;
                         const double largest = moves(std::numeric_limits<double>::infinity(), loose, more, Hold::Nothing);
                         if (std::isfinite(largest) && std::abs(largest - uf.lpNorm<Eigen::Infinity>()) < 0.05 * largest)
                             res.large = large_movement(points, tets, free, n_free, loads, stiffness, loose, again, nthreads,
                                                        contact_options.pressed->held_heat_mpa);
+                        else if (closes && std::isfinite(largest) && contact_options.pressed->held_heat_mpa.empty()) {
+                            Eigen::VectorXd left = more;  // of the load, once the parts that closed their gaps took theirs
+                            for (std::size_t p = 0; p < pairs.size(); ++p)
+                                if (contact_active[p])
+                                    for (const auto& [node, weight] : pairs[p].opening)
+                                        for (int k = 0; k < 3; ++k)
+                                            if (const int at = free[static_cast<std::size_t>(3 * node + k)]; at >= 0) left(at) -= pairs[p].k * pairs[p].gap0 * weight * pairs[p].n[k];
+                            const Eigen::VectorXd alone = again(left);
+                            if (alone.size() == n_free && (alone - uf).lpNorm<Eigen::Infinity>() < 0.05 * uf.lpNorm<Eigen::Infinity>())
+                                res.large = on_stops([&](const ContactPair&) { return slack; }, Hold::Nothing);
+                        }
                         prof.mark("large-movement check");
                     }
                 }
@@ -5340,6 +5424,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                         res.buckles_at = alone;
                         res.buckles_before_touching = true;
                         res.large.reset();
+                        res.large_unknown = false;
                     }
                     prof.mark("buckling check before touching");
                 }

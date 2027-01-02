@@ -31,6 +31,7 @@ from services.agent.request_context import owner_key
 from .registry import ProviderRegistry
 from .index import PartsIndex
 from .search_relevance import has_sizes, live_relevant, sort_key
+from .vendor_names import without_vendor
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +60,9 @@ def worker_activity() -> dict:
 # Override with CHUDWARE_PARTS_LIVE_BUDGET_S. Per-site budget defaults to the same
 # value (CHUDWARE_PARTS_LIVE_SITE_BUDGET_S) so one stall cannot dominate the call.
 _DEFAULT_LIVE_BUDGET_S = 15.0
+# The app shows each vendor as it answers, so a slow one holds up nobody: MEAN WELL took
+# 15 s on a busy Windows PC and was given up on a moment before.
+_STREAMED_LIVE_BUDGET_S = 30.0
 
 # ── Persistent index cache ───────────────────────────────────────────────────
 
@@ -506,7 +510,7 @@ class PartsHub:
                     if not acquired or time.monotonic() >= deadline:
                         return
                 hits = provider.search(  # type: ignore[attr-defined]
-                    query, domain=domain, filters=filters)
+                    without_vendor(query, candidates[index][1]), domain=domain, filters=filters)
                 if not isinstance(hits, list):
                     out_q.put(("done", index, [], f"search returned {type(hits).__name__}"))
                 else:
@@ -705,7 +709,8 @@ def _env_float(name: str, default: float) -> float:
 
 def _live_budget_s() -> float:
     """Overall wall budget for one live fan-out call."""
-    return _env_float("CHUDWARE_PARTS_LIVE_BUDGET_S", _DEFAULT_LIVE_BUDGET_S)
+    return _env_float("CHUDWARE_PARTS_LIVE_BUDGET_S",
+                      _STREAMED_LIVE_BUDGET_S if _live_slot_held.get() else _DEFAULT_LIVE_BUDGET_S)
 
 
 def _live_site_budget_s(overall: float) -> float:

@@ -55,6 +55,8 @@ class CuiAdapter(RetailAdapter):
     login_wall_markers = _LOGIN_WALL_MARKERS
     challenge_markers = _CHALLENGE_MARKERS
     no_results_markers = ("No match found for",)
+    no_file_hint = ("This page has no datasheet. Same Sky gives out a 3D model only to someone who accepts its CAD terms: "
+                    "open the product page, download the model there and add it to your saved parts.")
 
     def parse_search(self, content: str) -> list[dict]:
         return self._parse_cards(content, self.base_url)

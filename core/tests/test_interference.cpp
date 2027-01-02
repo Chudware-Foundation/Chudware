@@ -491,30 +491,38 @@ TEST_CASE("eval_interference: fuzzy Cut preserves distinct compound overlap") {
 
 TEST_CASE("eval_interference: extrema resolves disjoint shapes after failed Booleans") {
     using chudware::doc::interference_report_with_injected_failure_for_testing;
-    auto cylinder = [](double x, double y) {
+    auto cylinder = [](double x, double y, double radius = 1.0) {
         return BRepPrimAPI_MakeCylinder(
-            gp_Ax2(gp_Pnt(x, y, 0), gp_Dir(0, 0, 1)), 1.0, 10.0).Shape();
+            gp_Ax2(gp_Pnt(x, y, 0), gp_Dir(0, 0, 1)), radius, 10.0).Shape();
     };
+    // A pin with play in a ring: no plane lies between the pin and the wall around it.
+    const TopoDS_Shape ring = BRepAlgoAPI_Cut(cylinder(0, 0, 4.0), cylinder(0, 0, 2.5)).Shape();
     // The circular cross sections are separated even though both AABBs overlap.
-    const TopoDS_Shape a = cylinder(0, 0), b = cylinder(1.9, 1.9);
-    for (bool threshold : {false, true}) {
-        const json report = interference_report_with_injected_failure_for_testing(
-            a, b, threshold, false, true, false, true);
-        INFO(report.dump(2));
-        REQUIRE(report["complete"] == true);
-        CHECK(report["ok"] == true);
-        CHECK(report["pairs_checked"] == 1);
-        CHECK(report["pair_failures"].empty());
-        CHECK(report["interferences"].empty());
-        REQUIRE(report["clearances"].size() == 1);
-        const json& clear = report["clearances"][0];
-        CHECK(clear["method"] == "fallback_extrema_disjoint");
-        CHECK(clear["fallback_extrema_disjoint"] == true);
-        CHECK_FALSE(clear.contains("approximate"));
-        if (!threshold)
-            CHECK(clear["distance"].get<double>() ==
-                  doctest::Approx(std::sqrt(1.9 * 1.9 * 2.0) - 2.0).epsilon(1e-5));
-    }
+    struct Case {
+        TopoDS_Shape a, b;
+        bool fallback;
+        double gap;
+    };
+    for (const Case& parts : {Case{ring, cylinder(0.5, 0), true, 1.0},
+                              Case{cylinder(0, 0), cylinder(1.9, 1.9), false, std::sqrt(1.9 * 1.9 * 2.0) - 2.0}})
+        for (bool threshold : {false, true}) {
+            const json report = interference_report_with_injected_failure_for_testing(
+                parts.a, parts.b, threshold, false, true, false, true);
+            INFO(report.dump(2));
+            REQUIRE(report["complete"] == true);
+            CHECK(report["ok"] == true);
+            CHECK(report["pairs_checked"] == 1);
+            CHECK(report["pair_failures"].empty());
+            CHECK(report["interferences"].empty());
+            REQUIRE(report["clearances"].size() == 1);
+            const json& clear = report["clearances"][0];
+            // Solids with a plane between them need no Boolean, so none fails.
+            CHECK(clear.contains("fallback_extrema_disjoint") == parts.fallback);
+            if (parts.fallback) CHECK(clear["method"] == "fallback_extrema_disjoint");
+            CHECK_FALSE(clear.contains("approximate"));
+            if (!threshold)
+                CHECK(clear["distance"].get<double>() == doctest::Approx(parts.gap).epsilon(1e-5));
+        }
 }
 
 TEST_CASE("eval_interference: failed fallback remains incomplete") {
@@ -1374,7 +1382,7 @@ TEST_CASE("minimum distance equals OCCT's extrema at any placement") {
     const std::vector<TopoDS_Shape> shapes = {
         block, rounded.Shape(), hollow, crossed, small,
         BRepPrimAPI_MakeTorus(9.0, 2.0).Shape(), two};
-    int apart = 0, touching = 0;
+    int apart = 0, touching = 0, proven = 0;
     for (std::size_t i = 0; i < shapes.size(); ++i)
         for (std::size_t j = 0; j < shapes.size(); ++j)
             for (int pose = 0; pose < 6; ++pose) {
@@ -1392,6 +1400,24 @@ TEST_CASE("minimum distance equals OCCT's extrema at any placement") {
                 const double d = geom::minimum_distance(geom::DistanceOperand(shapes[i]),
                                                         geom::DistanceOperand(b));
                 CHECK(std::abs(d - occt.Value()) < 3e-7);
+                // With a limit: the same number below it, and no search for most gaps above it.
+                const geom::DistanceOperand first(shapes[i]), second(b);
+                const auto bounds = geom::distance_bounds(first, second);
+                CHECK(bounds.at_least <= occt.Value() + 1e-9);
+                CHECK(bounds.at_most >= d - 1e-9);
+                CHECK(geom::minimum_distance(first, second, false, {}, d + 1e-6) == d);
+                int measurements = 0;
+                if (d > 1e-3)
+                    CHECK(std::isinf(geom::minimum_distance(first, second, false,
+                                                            [&] { ++measurements; }, 0.9 * d)));
+                if (bounds.at_least > 0.9 * d) CHECK(measurements <= 1);
+                // Hulls never tell faces apart that touch.
+                const auto faces_a = geom::hulled_faces(shapes[i]), faces_b = geom::hulled_faces(b);
+                bool all_apart = true;
+                for (const auto& x : faces_a)
+                    for (const auto& y : faces_b) all_apart = all_apart && geom::faces_apart(x, y);
+                if (d <= 1e-6 && !occt.InnerSolution()) CHECK_FALSE(all_apart);
+                proven += all_apart;
                 // The rounded block is a smaller block grown by 2 mm.
                 if (i == 1 && j == 4 && pose > 0) {
                     const auto beyond = [](double at, double half) {
@@ -1405,6 +1431,7 @@ TEST_CASE("minimum distance equals OCCT's extrema at any placement") {
             }
     CHECK(apart > 100);
     CHECK(touching > 40);
+    CHECK(proven > 60);
 }
 
 TEST_CASE("parts side by side are measured without searching their faces") {
@@ -3774,6 +3801,26 @@ TEST_CASE("lines measure what two bodies share and where they differ") {
     CHECK(split_is_wrong(block, moved, 0, 100, 6000));
     CHECK(split_is_wrong(block, moved, 0, 6000, 6000));
     CHECK(split_is_wrong(block, moved, 5950, 50, 50));
+}
+
+TEST_CASE("two measurements along lines mesh a body once") {
+    const auto ball = BRepPrimAPI_MakeSphere(10).Shape();
+    const auto block = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 30, 20, 10).Shape();
+    gp_Trsf aside;
+    aside.SetTranslation(gp_Vec(3, 0, 0));
+    const auto moved = ball.Moved(TopLoc_Location(aside));
+    chudware::geom::LineMeshes meshes;
+    for (const auto& [a, b] : {std::pair(ball, block), std::pair(ball, block), std::pair(block, moved)}) {
+        const auto kept = chudware::geom::pair_lines(a, b, 200, 1e-3, false, &meshes);
+        const auto fresh = chudware::geom::pair_lines(a, b, 200, 1e-3, false);
+        CHECK(kept.common == fresh.common);
+        CHECK(kept.error == fresh.error);
+        CHECK(kept.volume_a == fresh.volume_a);
+        CHECK(kept.volume_b == fresh.volume_b);
+    }
+    CHECK(meshes.made() == 3);  // not six: the ball at another place is another body
+    chudware::geom::pair_lines(ball, block, 200, 1e-4, false, &meshes);
+    CHECK(meshes.made() == 5);
 }
 
 TEST_CASE("bodies with many faces are compared along lines") {

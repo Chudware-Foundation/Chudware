@@ -480,6 +480,27 @@ def test_browser_interact_returns_settled_dom(browser_mods):
     assert cef.fetched == ["https://www.mcmaster.com/91290A115/"]
 
 
+def test_browser_interact_reuses_only_the_pages_worth_keeping(browser_mods, monkeypatch):
+    _profiles, _ratelimit, session = browser_mods
+    monkeypatch.setenv("CHUDWARE_PAGE_CACHE", "1")
+    from services.browser import page_cache
+    page_cache.purge("mcmaster")
+    cef = _FakeCef(html="<p>half loaded</p>")
+
+    def ask(key="https://www.mcmaster.com/?search=nut"):
+        return session.browser_interact("https://www.mcmaster.com/", "mcmaster", "js();", _cef=cef, min_interval=0.0,
+                                        cache_key=key, cacheable=lambda page: "ready" in page)["content"]
+
+    ask()
+    cef._html = "<p>ready</p>"
+    assert ask() == "<p>ready</p>"  # the half-loaded page was not kept
+    cef._html = "<p>ready again</p>"
+    assert ask() == "<p>ready</p>"
+    assert ask("https://www.mcmaster.com/?search=bolt") == "<p>ready again</p>"
+    assert ask("") == "<p>ready again</p>"
+    assert len(cef.fetched) == 4
+
+
 def test_browser_interact_never_raises_on_daemon_error(browser_mods):
     _profiles, _ratelimit, session = browser_mods
 

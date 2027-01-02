@@ -626,3 +626,23 @@ def test_warmer_skips_schema_only_candidates(isolated, monkeypatch, capsys):
                         {"ok": False, "reason": "No structural doc provided."})
     assert gen_standard_thumbs.main([]) == 0
     assert "1 without standalone CAD" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("body", [("WEBP", {"lossless": True}), ("AVIF", {})])
+def test_a_picture_the_app_cannot_draw_is_converted(isolated, monkeypatch, body):
+    """ServoCity's server sends WebP; the app showed "Preview error" for every part."""
+    from services.net import safe_http
+    from PIL import Image, features
+    fmt, options = body
+    if not features.check(fmt.lower()):
+        pytest.skip(f"this Pillow cannot write {fmt}")
+    raw = io.BytesIO()
+    Image.new("RGB", (1200, 900), (80, 120, 160)).save(raw, fmt, **options)
+    asked = []
+    monkeypatch.setattr(safe_http, "get", lambda url, **kw: asked.append(kw["headers"]["Accept"]) or
+                        safe_http.Response(200, {}, url, raw.getvalue()))
+    result = _batch([_item("catalog:servocity::one")])["images"][0]
+    assert result["ok"] and result["mime"] == "image/png"
+    with Image.open(io.BytesIO(base64.b64decode(result["image_b64"]))) as image:
+        assert (image.format, image.size) == ("PNG", (800, 600))
+    assert "webp" not in asked[0] and "avif" not in asked[0]

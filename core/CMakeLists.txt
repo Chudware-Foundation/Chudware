@@ -68,8 +68,8 @@ set(CHUDWARE_DOCUMENT_TEST_SOURCES
 if(MSVC)
   add_compile_options(/utf-8 /MP)
   # JSON-heavy document persistence (and its doctest suite, once LTO's /GL no longer
-  # defers codegen) exceeds the normal COFF section count.
-  set_source_files_properties(${CHUDWARE_SESSION_SOURCES} ${CHUDWARE_DOCUMENT_TEST_SOURCES}
+  # defers codegen) and the Eigen-heavy static solver exceed the normal COFF section count.
+  set_source_files_properties(${CHUDWARE_SESSION_SOURCES} ${CHUDWARE_DOCUMENT_TEST_SOURCES} sim/fea_static.cpp
     PROPERTIES COMPILE_OPTIONS /bigobj)
 endif()
 

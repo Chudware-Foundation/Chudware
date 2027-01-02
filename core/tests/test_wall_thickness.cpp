@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <random>
 #include <utility>
@@ -122,6 +123,130 @@ TEST_CASE("automatic spacing keeps the materialized result on long, thin triangl
     CHECK(spacing > 1e-8);
     CHECK(limited.n_verts() <= 1200000);
     CHECK(limited.n_tris() >= mesh.n_tris());
+}
+
+// What measure_mesh_thickness stands for: three vertices for every triangle, with its normal, in
+// one refined mesh. A corner that repeats the normal its vertex had in the last triangle is left out.
+chudware::geom::ThicknessResult expanded(const std::vector<float>& vertices,
+                                         const std::vector<uint32_t>& triangles, double spacing,
+                                         const Field& at, double& h, std::size_t& samples) {
+    ThicknessMesh m;
+    std::vector<bool> repeated;
+    std::vector<std::vector<float>> last(vertices.size() / 3);
+    for (std::size_t t = 0; t + 2 < triangles.size(); t += 3) {
+        const float* v[3];
+        for (int k = 0; k < 3; ++k) v[k] = &vertices[3 * triangles[t + k]];
+        double a[3], b[3];
+        for (int k = 0; k < 3; ++k) {
+            a[k] = double{v[1][k]} - v[0][k];
+            b[k] = double{v[2][k]} - v[0][k];
+        }
+        const double c[3] = {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+        const double length = std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+        if (!(length > 0)) continue;
+        const std::vector<float> n{float(c[0] / length), float(c[1] / length), float(c[2] / length)};
+        for (int k = 0; k < 3; ++k) {
+            m.idx.push_back(static_cast<uint32_t>(m.idx.size()));
+            m.pos.insert(m.pos.end(), v[k], v[k] + 3);
+            m.nrm.insert(m.nrm.end(), n.begin(), n.end());
+            repeated.push_back(last[triangles[t + k]] == n);
+            last[triangles[t + k]] = n;
+        }
+        m.tri_group.push_back(0);
+    }
+    const double area = chudware::geom::mesh_area(m);
+    const auto refined = chudware::geom::refine_to_budget(m, spacing, h);
+    samples = refined.n_verts();
+    std::vector<float> pos, nrm;
+    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+    for (std::size_t i = 0; i < samples; ++i) {
+        if (i < repeated.size() && repeated[i]) continue;
+        for (int k = 0; k < 3; ++k) {
+            pos.push_back(refined.pos[3 * i + k]);
+            nrm.push_back(refined.nrm[3 * i + k]);
+            lo[k] = std::min(lo[k], pos.back());
+            hi[k] = std::max(hi[k], pos.back());
+        }
+    }
+    const double dx = double{hi[0]} - lo[0], dy = double{hi[1]} - lo[1], dz = double{hi[2]} - lo[2];
+    const double query_spacing = std::sqrt(area / static_cast<double>(at.mesh.n_verts()));
+    chudware::geom::ThicknessOptions options;
+    options.coverage_radius_mm = std::max(10.0 * query_spacing, 0.1 * std::sqrt(dx * dx + dy * dy + dz * dz));
+    options.coverage_tolerance_mm = 0.1 * std::max(h, query_spacing);
+    return chudware::geom::measure_wall_thickness(pos, nrm, at.mesh.pos, at.mesh.nrm, options);
+}
+
+TEST_CASE("a raw mesh measures as its triangles with vertices of their own") {
+    const auto bits = [](const std::vector<float>& values) {
+        std::vector<uint32_t> out(values.size());
+        if (!values.empty()) std::memcpy(out.data(), values.data(), 4 * values.size());
+        return out;
+    };
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<float> place(0, 30), size(0.5f, 12);
+    for (int round = 0; round < 24; ++round) {
+        // Boxes that share their corners between faces, some flat, and repeated and turned triangles.
+        std::vector<float> vertices;
+        std::vector<uint32_t> triangles;
+        for (int b = 0; b < 1 + round % 7; ++b) {
+            const float x = place(rng), y = place(rng), z = place(rng);
+            const auto part = box(x, y, z, x + size(rng), y + size(rng), round % 5 == 4 ? z : z + size(rng));
+            std::vector<uint32_t> id(part.n_verts());
+            for (std::size_t i = 0; i < id.size(); ++i) {
+                std::size_t j = 0;
+                while (j < vertices.size() / 3 && !std::equal(&part.pos[3 * i], &part.pos[3 * i] + 3, &vertices[3 * j])) ++j;
+                if (j == vertices.size() / 3) vertices.insert(vertices.end(), &part.pos[3 * i], &part.pos[3 * i] + 3);
+                id[i] = static_cast<uint32_t>(j);
+            }
+            for (const uint32_t v : part.idx) triangles.push_back(id[v]);
+            for (const int k : {3, 5, 4}) triangles.push_back(id[part.idx[k]]);
+        }
+        const double spacing = round % 4 == 3 ? 0.0 : 0.4 + 0.3 * (round % 9);
+        Field at;
+        at.mesh = chudware::geom::refine_mesh(box(1, 1, 1, 25, 25, 20), 5.0);
+        double h = 0;
+        std::size_t samples = 0;
+        const auto want = expanded(vertices, triangles, spacing, at, h, samples);
+        const auto got = chudware::geom::measure_mesh_thickness(vertices, triangles, spacing, at.mesh.pos, at.mesh.nrm);
+        CHECK(got.spacing == h);
+        CHECK(got.n_blockers == samples);
+        CHECK(bits(got.field.thickness) == bits(want.thickness));
+        CHECK(bits(got.field.opposing_cos) == bits(want.opposing_cos));
+        CHECK(bits(got.field.opposite) == bits(want.opposite));
+        CHECK(bits(got.field.center) == bits(want.center));
+    }
+}
+
+TEST_CASE("only the triangles that are too long are replaced, in their place") {
+    // A strip of triangles, every seventh of them long.
+    ThicknessMesh mesh;
+    for (uint32_t t = 0; t < 70; ++t) {
+        const float y = 4.0f * t, width = t % 7 == 3 ? 9.0f : 1.0f;
+        for (const float x : {0.0f, width, 0.0f}) mesh.pos.insert(mesh.pos.end(), {x, y, 0});
+        mesh.pos[mesh.pos.size() - 2] += 1;
+        for (int k = 0; k < 3; ++k) {
+            mesh.idx.push_back(3 * t + k);
+            mesh.nrm.insert(mesh.nrm.end(), {0, 0, 1});
+        }
+        mesh.tri_group.push_back(100 + t);
+    }
+    const auto refined = chudware::geom::refine_mesh(mesh, 2.0);
+    REQUIRE(refined.n_tris() > mesh.n_tris());
+    std::vector<int> pieces(70);
+    std::vector<double> area(70);
+    for (std::size_t t = 0; t < refined.n_tris(); ++t) {
+        if (t) CHECK(refined.tri_group[t] >= refined.tri_group[t - 1]);
+        const std::size_t source = refined.tri_group[t] - 100;
+        const auto* v = &refined.idx[3 * t];
+        const auto p = [&](int k, int axis) { return double{refined.pos[3 * v[k] + axis]}; };
+        ++pieces[source];
+        area[source] += 0.5 * ((p(1, 0) - p(0, 0)) * (p(2, 1) - p(0, 1)) - (p(1, 1) - p(0, 1)) * (p(2, 0) - p(0, 0)));
+        for (int k = 0; k < 3; ++k) CHECK(std::hypot(p(k, 0) - p((k + 1) % 3, 0), p(k, 1) - p((k + 1) % 3, 1)) <= 2.0);
+    }
+    for (int t = 0; t < 70; ++t) {
+        CHECK((pieces[t] > 1) == (t % 7 == 3));
+        CHECK(area[t] == doctest::Approx(t % 7 == 3 ? 4.5 : 0.5));
+    }
 }
 
 TEST_CASE("a plate reads its thickness everywhere, edges and sides included") {

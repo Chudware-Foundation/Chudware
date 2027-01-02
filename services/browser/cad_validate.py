@@ -236,9 +236,19 @@ def classify_artifact(path: str | Path, kind: str | None = None, *,
         return {"ok": False, "artifact_kind": kind, "format": fmt, "reason": str(exc)}
 
 
+def _member_path(folder: Path, member: str) -> Path:
+    """The member's own name, which becomes the part's name; "model" when no file may have it."""
+    from services.net.safe_http import safe_download_path
+    name = Path(member.replace("\\", "/"))
+    try:
+        return safe_download_path(folder, "", filename=name.stem + name.suffix.lower())
+    except ValueError:
+        return folder / ("model" + name.suffix.lower())
+
+
 def extract_cad(path: str | Path, *, requested_format: str | None = None,
                 requested_member: str | None = None, dest_dir: str | Path | None = None) -> dict:
-    """Extract only the validated member to a unique file, retaining the archive path."""
+    """Extract only the validated member, under its own name in a folder of its own, retaining the archive path."""
     checked = validate_cad(path, requested_format=requested_format, requested_member=requested_member)
     if not checked["ok"]:
         return {**checked, "artifact_kind": "cad"}
@@ -246,24 +256,23 @@ def extract_cad(path: str | Path, *, requested_format: str | None = None,
     member = checked.get("member")
     if not member:
         return {**checked, "artifact_kind": "cad", "artifact_path": str(path)}
-    dest = None
+    own = None
     try:
         folder = Path(dest_dir) if dest_dir is not None else path.parent
         folder.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(path) as archive:
             _safe_members(archive)
-            with archive.open(member) as source, tempfile.NamedTemporaryFile(
-                    mode="wb", dir=folder, prefix=".cad-member-",
-                    suffix=Path(member).suffix.lower(), delete=False) as target:
+            own = Path(tempfile.mkdtemp(dir=folder, prefix=".cad-member-"))
+            with archive.open(member) as source, _member_path(own, member).open("wb") as target:
                 dest = Path(target.name)
                 shutil.copyfileobj(source, target, length=1024 * 1024)
         extracted = validate_cad(dest)
         if not extracted["ok"]:
-            dest.unlink(missing_ok=True)
+            shutil.rmtree(own, ignore_errors=True)
             return {**extracted, "artifact_kind": "cad"}
         return {**extracted, "artifact_kind": "cad", "artifact_path": str(dest),
                 "archive_path": str(path), "member": member}
     except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, KeyError) as exc:
-        if dest is not None:
-            dest.unlink(missing_ok=True)
+        if own is not None:
+            shutil.rmtree(own, ignore_errors=True)
         return {"ok": False, "artifact_kind": "cad", "format": checked["format"], "reason": str(exc)}

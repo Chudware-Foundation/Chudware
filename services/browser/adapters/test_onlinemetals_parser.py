@@ -23,7 +23,7 @@ def test_jsonld_preserves_search_data(monkeypatch):
         return {"ok": True, "content": _page(obj)}
     monkeypatch.setattr(session, "browser_fetch", fetch)
     hit = online.ADAPTER.search("tube 1/2 & 6061")[0]
-    assert requests == [(online.BASE_URL + "/en/search?q=tube+1%2F2+%26+6061", online.SITE)]
+    assert requests == [(online.BASE_URL + "/en/search?q=tube+1%2F2+%26+6061%3Arelevance", online.SITE)]
     assert hit["kind"] == "product" and hit["url"] == online.BASE_URL + "/en/buy/aluminum/tube"
     assert (hit["sku"], hit["mpn"], hit["manufacturer"]) == ("1109", "TUBE-1", "Mill")
     assert (hit["price"], hit["currency"], hit["stock"], hit["material"]) == (8.42, "USD", 0, "Aluminum")

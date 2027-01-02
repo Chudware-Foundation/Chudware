@@ -149,3 +149,16 @@ def test_rockwest_capabilities(rockwest_mod):
     assert rockwest.ADAPTER.result_kinds == ("product",)
     assert not rockwest.ADAPTER.cad_acquisition and not rockwest.ADAPTER.login_required
     assert not rockwest.ADAPTER.api and "rockwestcomposites.com" in rockwest.ADAPTER.hosts
+
+
+def test_a_part_number_is_the_same_in_upper_and_lower_case(rockwest_mod, monkeypatch):
+    """The search says T-RND-118-L12, the product page t-rnd-118-l12."""
+    session, rockwest = rockwest_mod
+    page = ('<script type="application/ld+json">{"@type": "Product", "name": "Round Tube", "sku": "t-rnd-118-l12",'
+            '"offers": {"price": "39.99", "priceCurrency": "USD"}}</script>')
+    monkeypatch.setattr(session, "browser_fetch", lambda *_: {"ok": True, "content": page})
+    url = "https://www.rockwestcomposites.com/t-rnd-118-group.html"
+    out = rockwest.ADAPTER.acquire({"url": url, "sku": "T-RND-118-L12"})
+    assert out["reason"] == "not_found", out  # the page has no data sheet; the part itself was accepted
+    other = rockwest.ADAPTER.acquire({"url": url, "sku": "T-RND-200"})
+    assert other["candidates"] == ["t-rnd-118-l12"]

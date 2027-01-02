@@ -218,3 +218,17 @@ def test_ship_from_needs_explicit_unambiguous_country(amazon_mod, monkeypatch, o
     hit, = amazon.ADAPTER.search("B00WIDGET1")
     assert hit["ship_from_country"] == expected
     assert hit["ship_from_source"] == (hit["url"] if expected else None)
+
+
+def test_the_notice_to_ai_agents_is_respected(amazon_mod, monkeypatch):
+    amazon, session = amazon_mod
+    notice = ("<h4>Continued access by an unauthorized AI agent violates Amazon's Conditions of Use, to which our "
+              'customers have agreed.</h4><a href="https://www.amazon.com/">Continue</a>')
+    asked, paused = [], []
+    monkeypatch.setattr(session, "browser_fetch",
+                        lambda url, site: asked.append(url) or {"ok": True, "content": notice})
+    monkeypatch.setattr(amazon.ratelimit, "note_result", lambda *a, **kw: paused.append((a, kw)))
+    failure, = amazon.ADAPTER.search("608 bearing")
+    assert failure["reason"] == "policy_refused"
+    assert "Conditions of Use" in failure["hint"] and "in your browser" in failure["hint"]
+    assert len(asked) == 1 and paused == [(("amazon", 403), {"retry_after_s": 86400})]

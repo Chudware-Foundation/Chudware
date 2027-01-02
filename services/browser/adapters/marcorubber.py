@@ -5,30 +5,25 @@ Product pages carry spec PDFs, so ``acquire`` uses the inherited default
 ``extract_params`` — :func:`~._retail.find_datasheet_url` grabs the datasheet/
 spec PDF. Challenge/login pages degrade to ``login_required`` — never solved.
 
-Live-verified 2026-07-10: the site is an Angular SPA (the old ``/search?q=``
-guess and ``?s=`` both served the app shell — byte-identical to the homepage).
-The public catalog needs NO login: the header "Sign In" link rode every page and
-falsely tripped the login wall (there is no ``name="password"`` widget, no
-captcha, no 403 — a confirmed false positive, so those markers are dropped). The
-real query-driven search is the lazy-loaded Angular route
-``/search-results?search=<q>`` (found in main.js): after JS settle it renders a
-list of ``<a class="search-header" href="…">Title</a>`` result anchors (query
-highlighted with ``<b>`` — stripped), including the ``/store?searchQuery=<q>``
-commerce listing plus material/reference pages. This adapter overrides
-:meth:`parse_search` to read them (relative hrefs → joined onto ``base_url``).
+Searches its shop, ``/store?searchQuery=<q>`` (an Angular page, checked 2027-01-02): one
+card per item number with its material, sizes, temperatures and hardness. Prices are shown
+only as one to seven dollar signs. The site's other search, ``/search-results``, finds
+articles and size charts, not parts. The shop knows a standard size as "214", not "AS568-214".
+
+The public catalog needs no login: the header "Sign In" link rides on every page.
 """
 from __future__ import annotations
 
-import html
 import re
-from urllib.parse import urljoin
 
 from . import register
-from ._retail import RetailAdapter, _strip_tags
+from ._rendered_cards import first, parse, spaced
+from ._retail import RetailAdapter
+from .parker import _AS568_RE
 
 SITE = "marcorubber"
 BASE_URL = "https://www.marcorubber.com"
-SEARCH_URL_TMPL = BASE_URL + "/search-results?search={query}"
+SEARCH_URL_TMPL = BASE_URL + "/store?searchQuery={query}"
 LICENSE_NOTE = (
     "Marco Rubber product data: reference-only, link-out commerce data. This "
     "adapter never stores or redistributes Marco Rubber's page content — only a "
@@ -43,17 +38,10 @@ LICENSE_NOTE = (
 _LOGIN_WALL_MARKERS: tuple[str, ...] = ()
 _CHALLENGE_MARKERS = ("Access Denied", "Pardon Our Interruption")
 
-# SPA search results: each hit is an `<a class="search-header" href="…">Title</a>`.
-_CARD_RE = re.compile(
-    r'<a[^>]*class="[^"]*search-header[^"]*"[^>]*href="(?P<href>[^"]+)"[^>]*>'
-    r'(?P<title>.*?)</a>',
-    re.IGNORECASE | re.DOTALL)
-
-
 class MarcoRubberAdapter(RetailAdapter):
     key = SITE
     hosts = ("www.marcorubber.com",)
-    result_kinds = ("page",)
+    result_kinds = ("product",)
     cad_acquisition = False
     login_required = False
     api = False
@@ -63,18 +51,41 @@ class MarcoRubberAdapter(RetailAdapter):
     login_wall_markers = _LOGIN_WALL_MARKERS
     challenge_markers = _CHALLENGE_MARKERS
 
+    def search_url(self, query: str) -> str:
+        return super().search_url(_AS568_RE.sub(r"\1", query))
+
     def parse_search(self, content: str) -> list[dict]:
-        hits: list[dict] = []
-        seen: set[str] = set()
-        for m in _CARD_RE.finditer(content):
-            url = urljoin(self.base_url, m.group("href"))
-            if url in seen:
+        hits = []
+        for card in parse(content).find_all(lambda n: n.has_class("product-results-card")):
+            link = first(card, lambda n: n.tag == "a" and (n.attrs.get("href") or "").startswith("/product/"))
+            image = first(card, lambda n: n.tag == "img" and n.has_class("product-thumbnail"))
+            if not link or not link.text():
                 continue
-            title = html.unescape(_strip_tags(m.group("title"))).strip()
-            if not title:
-                continue
-            seen.add(url)
-            hits.append({"ok": True, "title": title, "url": url, "site": SITE, "kind": "page"})
+            number = link.text()
+            # Each fact follows its label in bold; the two temperatures follow an icon instead.
+            facts = {}
+            for bold in card.find_all(lambda n: n.tag == "b"):
+                facts[bold.text().strip(": ")] = ""
+            text, labels = spaced(card), list(facts)
+            for label, after in zip(labels, [*labels[1:], None]):
+                value = text.partition(label)[2].lstrip(": ")
+                facts[label] = (value.partition(f" {after}")[0] if after else value).strip()
+            inside, section = (re.match(r"[\d.]+\s?mm", facts.get(name, "")) for name in ("ID", "CS"))
+            limits = re.findall(r"-?\d+ \u00b0C", text)
+            hardness = re.match(r"\d+", facts.get("Hardness", ""))
+            size = re.search(r"-(\d{3})$", number)
+            material = facts.get("Material Type") or None
+            hits.append({
+                "title": f"{number} O-Ring, {material}" if material else f"{number} O-Ring",
+                "url": link.attrs["href"], "sku": number, "manufacturer": "Marco Rubber", "material": material,
+                "thumbnail": image.attrs.get("src") if image else None,
+                "description": ", ".join(filter(None, (
+                    f"Size AS568-{size.group(1)}" if size else None,
+                    f"ID {inside.group()}" if inside else None, f"CS {section.group()}" if section else None,
+                    facts.get("Color"), f"hardness {hardness.group()}" if hardness else None,
+                    f"{limits[1]} to {limits[0]}" if len(limits) == 2 else None,
+                    facts.get("Properties", "").removesuffix("More").strip(),
+                    "In stock" if "In Stock" in text else None)))})
         return hits
 
 

@@ -362,6 +362,7 @@ static PartsItem itemFromJson(const nlohmann::json& it) {
     item.shippingStatus  = it.value("shipping_status", "");
     item.shipFromCountry = it.value("ship_from_country", "");
     item.kind        = it.value("kind",        "");
+    item.listsParts  = it.value("lists_parts", false);
     item.mpn         = it.value("mpn",         "");
     item.manufacturer = it.value("manufacturer", "");
     item.family      = it.value("family",      "");

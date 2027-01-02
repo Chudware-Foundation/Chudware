@@ -583,6 +583,8 @@ def project_part_row(rec: Mapping[str, Any]) -> dict:
         row["thumbnail_url"] = thumbnail
     if "preview" in rec:
         row["preview"] = rec["preview"]
+    if params.get("lists_parts"):
+        row["kind"], row["address"] = params.get("kind"), params.get("url")
     return row
 
 
