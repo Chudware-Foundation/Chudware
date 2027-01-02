@@ -2077,9 +2077,31 @@ above the start in a fresh process:
 | 930,000 (0.15 mm) | 1,951 MB | 1,431 MB |
 | `ecad_run_pdn` at its own 0.1 mm | 4,621 MB | 3,457 MB |
 
-The rest is the factors of the solver, which keep growing faster than the board. Another order of elimination
-would take a fifth less, but changes the last digits of the result. The reports for 60 nets of a 100-part
-board and 80 nets of the 400-part board are the same as before.
+The reports for 60 nets of a 100-part board and 80 nets of the 400-part board are the same as before.
+
+The rest was the factors of the direct solver, which grow faster than the board. The network is now
+solved with conjugate gradients on a series of coarser networks (`_solve_spd` in `services/ecad/pdn.py`):
+each level joins 3 × 3 cells of copper that touch, apart for each layer, until 2,000 nodes are left for the
+direct solver. Joining the layers as well took three times as many steps. The copper is also sampled one
+layer at a time, and node numbers take 32 bits. Same board and net:
+
+| Cells of copper | Peak before | Peak after | After the step | CPU before | CPU after |
+|---:|---:|---:|---:|---:|---:|
+| 343,000 (0.25 mm) | 454 MB | 122 MB | 27 MB | 1.7 s | 1.1 s |
+| 930,000 (0.15 mm) | 1,400 MB | 305 MB | 73 MB | 5.3 s | 2.4 s |
+| 2,058,000 (0.1 mm, its own) | 3,407 MB | 642 MB | 20 MB | 15.2 s | 4.8 s |
+
+The whole call of `ecad_run_pdn` at 0.1 mm went from 3,463 to 715 MB and from 16.0 to 6.1 s. What is left after
+the step is free memory that glibc holds; `malloc_trim(0)` returns all of it.
+
+443 random boards (2 to 8 layers, islands, open pads, blind vias, arcs, up to 1.1 million cells) were also
+solved with a direct solver that is refined in 80 bits. Voltages, drops and current densities are the
+same in all three; the current of a few plated holes rounds the other way in its fourth decimal. The heat of a net was up to 3.4 × 10⁻⁷ W away from the refined solution before, and is
+at most 6 × 10⁻⁹ W away now. Where cells, vias or parts carry equal values, another one can come first in a list.
+None of them fell back to the direct solver (`MAX_ITERATIONS`).
+
+A net that does not fit in memory used to end in `SUPERLU_MALLOC fails for buf` with the advice to
+check the routing. The reply now says that memory ran out and to pass a coarser `resolution_mm`.
 
 ### Filling copper pours
 
