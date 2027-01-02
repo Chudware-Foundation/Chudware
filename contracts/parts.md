@@ -626,3 +626,7 @@ Some vendors answer a search with series or catalog sections before parts. Such 
 `params.lists_parts: true`; GUI items carry `lists_parts`, and compact `part_search` rows carry
 `kind` and `address`. A query that is that `https` address asks only that vendor and returns what
 is on the page, in the page's order. An address no adapter can open asks nobody.
+
+`part_acquire` on a page without a CAD file returns `{ok: false, reason: "datasheet_only", hint, url,
+datasheet_path}`. A model taken out of a ZIP keeps its own file name, in a `.cad-member-*` folder of its own.
+Thumbnails are PNG, JPEG or GIF; a vendor's WebP or AVIF is converted.

@@ -54,6 +54,6 @@ def test_no_results_beats_the_sign_in_dialog(monkeypatch):
 
 
 def test_the_check_on_the_cad_form_is_left_to_the_person(monkeypatch):
-    monkeypatch.setattr(session, "browser_fetch", lambda *_: {"ok": False, "reason": "captcha"})
+    monkeypatch.setattr(session, "browser_fetch", lambda *_: {"ok": True, "content": "<h1>1010</h1>"})
     out = adapter_module.ADAPTER.acquire({"url": "https://8020.net/1010.html"})
-    assert out["reason"] == "captcha" and "download the file there" in out["hint"]
+    assert out["reason"] == "not_found" and "download the file there" in out["hint"]

@@ -618,7 +618,8 @@ void drawPartDetails(AppState& st) {
     if (part.source == "live" && !part.placeable && !part.listsParts && part.kind != "model") {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(palette.textDim[0], palette.textDim[1],
                                                     palette.textDim[2], 1.0f));
-        ImGui::TextWrapped("The source has not confirmed an insertable CAD model.");
+        ImGui::TextWrapped("%s", part.modelFormats.empty() ? "The source has not confirmed an insertable CAD model."
+                                                           : "The vendor offers its 3D model.");
         ImGui::PopStyleColor();
     }
     auto op = S().itemOperations.find(part.id);
