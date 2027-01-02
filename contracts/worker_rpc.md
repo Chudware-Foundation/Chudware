@@ -5967,3 +5967,6 @@ a support to pull on, and where the warning comes alone.
 The fields of the section above also come with a temperature, and with the part anywhere below its buckling load. Then `large_movement:` comes beside `near_buckling:`.
 
 For a part that moves further than in the linear result, `bolts` is then that of the part as it stands: `bolt_force_n`, `side_force_n`, `bending_moment_nmm` and what the faces press.
+
+In a vibration study with a steady load that stretches or bends the part so far, `shaking.*.peak_parts_mpa`, the stress fields and `supports[].steady_force_n` are then those of the part as it
+really stands, and what swings counts that it vibrates about that position. Not with bolts.

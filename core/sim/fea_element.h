@@ -26,9 +26,11 @@ Eigen::Matrix<double, 10, 10> tet10_mass(double rho, const std::array<Eigen::Vec
 // yz, xz in MPa. Empty when an element is folded. `materials`, when not empty, replaces E and nu.
 // `scatter` gets for every node how much the elements around it differ (FeaResult::stress_scatter).
 // The stress of materials.held_heat_mpa, when given, is taken off.
+// `about`, when given: a movement so large that what comes on top stretches the part in another way. `u` holds it `share` times, and the
+// rest of `u` is small.
 std::vector<Eigen::Matrix<double, 6, 1>> fea_nodal_stress(const std::vector<double>& points, const std::vector<int>& tets,
                                                           double E_mpa, double nu, const FeaMaterials& materials,
-                                                          const double* u, std::vector<double>* scatter = nullptr);
+                                                          const double* u, std::vector<double>* scatter = nullptr, const double* about = nullptr, double share = 0.0);
 
 // Von Mises stress of xx, yy, zz and three shears.
 inline double von_mises_of(const Eigen::Matrix<double, 6, 1>& s) {
