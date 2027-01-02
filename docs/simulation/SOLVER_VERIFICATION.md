@@ -1784,6 +1784,23 @@ own. A line carries no load, so nothing passes between them until you declare a 
 element fits in the last of it. The mesh stops there at a fiftieth of the element size, and its note says
 where. A part whose faces close in on each other over a large area still uses the grid, with the warning.
 
+**One element through a thin wall.** A linear element cannot bend there, a quadratic one can. Cantilevers 120 mm long and 30 mm wide, loaded at the end, against beam
+theory, and a strip with a hole of 8 mm pulled lengthwise:
+
+| Part | Elements | Movement, share of theory | Highest stress, share of theory |
+|---|---|---|---|
+| Plate of 2 mm | 2 mm | 1.000 | 1.00 |
+| Plate of 2 mm | 15 mm | 0.996 | 1.02 |
+| Plate of 1 mm | 8 mm | 0.998 | 1.02 |
+| 1 mm with a hole | 0.7 to 8 mm | the same within 0.2 % | the same within 0.8 % |
+
+Until January 2, 2027 the results of such plates said that a single element across a wall cannot bend, and below half an element across that they do not establish safety in
+bending. Flat plates no longer get either, with bores or without. Parts with curved thin walls or sharp inner corners that no special mesh fits keep the second one. They bend almost as they
+should: half a shell of radius 30 and 1 mm moves 6 % too little with elements of 8 mm, a bent bracket of 1 mm moves 2 % too little. But the stress at their sharp inner corners
+comes out at about half of that with elements of 0.9 mm, and the note on the mesh now says that.
+
+**Checked by.** `services/mcp/test_end_to_end_theory_live.py::test_one_element_through_a_thin_plate_bends_as_it_should`.
+
 **Small holes in a plate** keep a round wall. Until December 2026 the clean-up of thin elements could pull
 nodes of the wall into the plate, by 0.24 mm for a 2 mm hole and 0.12 mm for a 1 mm hole. The `mesh_shape`
 warning looks for such dents. A 100 × 50 × 5 mm steel plate with one hole, pulled with 10 MPa, at the

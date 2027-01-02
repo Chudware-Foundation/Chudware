@@ -168,7 +168,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /137: in bolted studies an edge that the load bends a part over is found beside the push of the bolts, and the mesh error of a stress at a
 // fixed face comes from the nodes it was read from.
 // /138: parts that touch only once a gap closes are also checked for buckling as they stand before that.
-constexpr const char* kCacheSchema = "chudware-simcache/138";
+// /139: a flat wall with one quadratic element through it is no longer called underresolved.
+constexpr const char* kCacheSchema = "chudware-simcache/139";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

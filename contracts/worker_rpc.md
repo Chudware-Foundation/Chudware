@@ -5900,3 +5900,8 @@ tenth of the peak.
 In a contact study without bolts `summary.buckling_load_factor` is that of the parts as they stand before the first
 gap closes, where they buckle at a lower load than the one that closes it. The warning `buckles_under_this_load:`
 then says "before it gets help from what it touches later".
+
+## Thin flat plates (append-only, 2027-01-02)
+
+`mesh_quality.underresolved_wall` and `resolution_caveat` are left out for a flat plate with bores and for a part with
+flat faces alone and no sharp inner corners, both in quadratic elements: one element through them bends as the wall does. `thin_wall_ratio` is given as before.

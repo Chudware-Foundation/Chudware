@@ -875,6 +875,20 @@ def test_a_small_hole_in_a_thin_tube_triples_the_stress(tools):
         assert "resolution_caveat" not in out["summary"]
 
 
+@pytest.mark.parametrize("thick, size", [(2, 15), (1, 8)])
+def test_one_element_through_a_thin_plate_bends_as_it_should(tools, thick, size):
+    """A cantilever with elements 8 times as large as it is thick, against beam theory. Its result said that it cannot bend."""
+    length, width, bent = 120, 30, 50
+    force = width * thick**2 / 6 * bent / length
+    out = _run(tools, "run_fea_static", doc_id=_part(tools, f"thin cantilever {thick}", _box("Plate", (length, width, thick), (0, 0, 0))),
+               material={"E_mpa": 2e5, "nu": 0.0, "yield_mpa": 400}, fixtures=["-x"], loads=[{"face": "+x", "force": [0, 0, -force]}], mesh_size_mm=size)
+    assert out["mesh_quality"]["thin_wall_ratio"] < 0.6
+    assert out["summary"]["max_disp_mm"] == pytest.approx(4 * force * length**3 / (2e5 * width * thick**3), rel=0.01)
+    assert out["summary"]["max_von_mises_mpa"] == pytest.approx(bent, rel=0.03)
+    assert "resolution_caveat" not in out["summary"]
+    assert "cannot bend" not in json.dumps(out)
+
+
 def test_a_hole_in_a_very_thin_tube_hardly_changes_where_its_rim_buckles(tools):
     """A wall of 1/400 of the radius with a hole through it had no mesh within ten minutes. The free rim above buckles first, far from the hole."""
     radius, wall, height = 100.0, 0.25, 36.0
