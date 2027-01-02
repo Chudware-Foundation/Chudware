@@ -858,61 +858,6 @@ def _scene_caption(doc_id: str, views: list) -> str:
 # ================================================================ narration helpers (geometry)
 
 
-def _gcode_digest(nc_text: str) -> dict:
-    """Parse G-code text for bounds (from G0/G1 moves), feed range, tool-change count.
-    Modal G-code interpretation — deterministic subset only. Never computes toolpath semantics."""
-    import re as _re
-    lines = nc_text.splitlines()
-
-    xs, ys, zs, feeds = [], [], [], []
-    tool_changes = 0
-    x_cur = y_cur = z_cur = None  # track modal position so we detect motion-line X/Y/Z words
-
-    for line in lines:
-        line = line.split(";")[0].split("(")[0].strip().upper()
-        # Tool changes: T<n> M6 pattern
-        if _re.search(r'\bM0*6\b', line):
-            tool_changes += 1
-        # Feed value
-        fm = _re.search(r'F([\d.]+)', line)
-        if fm:
-            try:
-                feeds.append(float(fm.group(1)))
-            except ValueError:
-                pass
-        # Coordinate words on G0/G1 lines (or modal continuation)
-        if _re.search(r'\bG0*[01]\b', line) or (x_cur is not None and _re.search(r'[XYZ][+-]?[\d.]', line)):
-            xm = _re.search(r'X([+-]?[\d.]+)', line)
-            ym = _re.search(r'Y([+-]?[\d.]+)', line)
-            zm = _re.search(r'Z([+-]?[\d.]+)', line)
-            if xm:
-                try:
-                    v = float(xm.group(1)); xs.append(v); x_cur = v
-                except ValueError:
-                    pass
-            if ym:
-                try:
-                    v = float(ym.group(1)); ys.append(v); y_cur = v
-                except ValueError:
-                    pass
-            if zm:
-                try:
-                    v = float(zm.group(1)); zs.append(v); z_cur = v
-                except ValueError:
-                    pass
-
-    def _rng(vals):
-        return [min(vals), max(vals)] if vals else [0.0, 0.0]
-
-    return {
-        "lines": len(lines),
-        "bounds": {"x": _rng(xs), "y": _rng(ys), "z": _rng(zs)},
-        "feed_min": min(feeds) if feeds else 0.0,
-        "feed_max": max(feeds) if feeds else 0.0,
-        "tool_changes": tool_changes,
-    }
-
-
 def _face_label(f: dict) -> str:
     """'face <sid> (<surf> on <side>)' — the same sid namespace describe_part hands out."""
     sid = f.get("sid", "?")
@@ -996,14 +941,14 @@ def _describe_toolpaths_text(job_id: Optional[str] = None, audit: bool = True) -
 
     # 3. G-code digest (best-effort). cam_post returns {ok, gcode, line_count, tool_changes,
     # est_time_s, warnings} (core/cam/post.cpp PostResult::to_json) — line/tool-change counts
-    # come from the post itself; only bounds + feed range are parsed from the emitted text.
+    # come from the post itself; the engine reads bounds + feed range from the emitted text.
     post_r = None
-    gcode_text = None
+    digest = None
     try:
-        post_r = cb.call("cam_post", {"doc_id": jid,
+        post_r = cb.call("cam_post", {"doc_id": jid, "include_gcode": False,
                                       "options": {"program_name": "Chudware",
                                                   "program_number": 1000}})
-        gcode_text = post_r.get("gcode")
+        digest = post_r.get("gcode_digest")
     except Exception:  # noqa: BLE001
         pass
 
@@ -1070,8 +1015,7 @@ def _describe_toolpaths_text(job_id: Optional[str] = None, audit: bool = True) -
             lines.append('  Simulation: no data for this setup')
 
     # G-code digest — one per posted program (cam_post posts the whole job).
-    if gcode_text:
-        digest = _gcode_digest(gcode_text)
+    if digest and digest["lines"]:
         b = digest["bounds"]
         n_lines = post_r.get("line_count", digest["lines"])
         n_tc = post_r.get("tool_changes", digest["tool_changes"])

@@ -964,6 +964,19 @@ json cam_post(const std::string& doc_id, const json& params) {
     std::string dialect = params.value("dialect", s.job.post);
     std::string setup_id = params.value("setup_id", std::string());
     PostOptions po = post_options_for(s.job, dialect, params);
+    const auto reply = [&](PostResult r) {
+        json digest;
+        if (!params.value("include_gcode", true)) {
+            digest = gcode_digest(r.gcode);
+            r.gcode = std::string();
+        }
+        json result = std::move(r).to_json();
+        if (!digest.is_null()) {
+            result.erase("gcode");
+            result["gcode_digest"] = std::move(digest);
+        }
+        return result;
+    };
     // Keep diagnostics paired with cached toolpaths even after an earlier generate/simulate.
     for (Setup& su : s.job.setups) ensure_setup(s, su);
     s.stale = false;
@@ -971,7 +984,7 @@ json cam_post(const std::string& doc_id, const json& params) {
     if (!setup_id.empty()) {
         Setup* su = find_setup(s.job, setup_id);
         if (!su) throw OpError("unknown_setup", "no such setup", params);
-        json result = post_setup(*su, s.job.tools, dialect, s.cache.at(su->id), po).to_json();
+        json result = reply(post_setup(*su, s.job.tools, dialect, s.cache.at(su->id), po));
         result["incomplete"] = append_generation_warnings(result["warnings"],
                                                             s.generation_warnings.at(su->id));
         return result;
@@ -985,7 +998,7 @@ json cam_post(const std::string& doc_id, const json& params) {
     // a copy whose default dialect is the requested one.
     Job jd = s.job;
     jd.post = dialect;
-    json result = post_job(jd, per, po).to_json();
+    json result = reply(post_job(jd, per, po));
     result["incomplete"] = append_generation_warnings(result["warnings"], generated);
     return result;
 }

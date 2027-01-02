@@ -235,6 +235,11 @@ using SetupPaths = std::vector<std::reference_wrapper<const std::vector<Toolpath
 PostResult post_job(const Job&, const SetupPaths& per_setup,
                     const PostOptions& = {});
 
+// What a program does, read from its text: {lines, bounds: {x, y, z: [min, max]}, feed_min,
+// feed_max, tool_changes}. Bounds cover the X/Y/Z words of G0/G1 lines, and of every line once one
+// of those had an X.
+json gcode_digest(const std::string& program);
+
 // ── setup sheet / tool list (HTML + plain text) ──────────────────────────────
 struct SheetResult {
     std::string html;

@@ -2117,6 +2117,22 @@ TEST_CASE("model: copies of a job share the geometry of its operations until one
     CHECK(theirs["contours"] == json::array({3}));
 }
 
+TEST_CASE("session: a digest stands in for the program") {
+    std::string doc = make_frames_job();
+    const json posted = cam_post(doc, json::object());
+    json brief = cam_post(doc, json{{"include_gcode", false}});
+    CHECK_FALSE(brief.contains("gcode"));
+    CHECK(brief["gcode_digest"]["lines"] == posted["line_count"]);
+    brief.erase("gcode_digest");
+    brief["gcode"] = posted["gcode"];
+    CHECK(brief == posted);
+    cam_close(doc);
+
+    const json digest = gcode_digest("T1 M06 (X999 F9)\nX5\ng00 x-1.5 Y+2 ; Z9\nG1 Z-.5 F300\nX4 F120.5\nM60 G10 X1.2.3");
+    CHECK(digest == json{{"lines", 6}, {"tool_changes", 1}, {"feed_min", 120.5}, {"feed_max", 300.0},
+                         {"bounds", {{"x", {-1.5, 4.0}}, {"y", {2.0, 2.0}}, {"z", {-0.5, -0.5}}}}});
+}
+
 TEST_CASE("sim: frames=0 emits no frames key (back-compat)") {
     std::string doc = make_frames_job();
     json sim = cam_simulate(doc, json::object());

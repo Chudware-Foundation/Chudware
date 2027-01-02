@@ -1722,6 +1722,74 @@ PostResult post_job(const Job& job, const SetupPaths& per_setup,
     return res;
 }
 
+json gcode_digest(const std::string& program) {
+    struct Range {
+        double low = 0, high = 0;
+        bool any = false;
+        void add(double v) {
+            low = any ? std::min(low, v) : v;
+            high = any ? std::max(high, v) : v;
+            any = true;
+        }
+    };
+    Range axes[3], feed;
+    int lines = 0, tool_changes = 0;
+    std::string line;
+    const auto digit = [](char ch) { return ch >= '0' && ch <= '9'; };
+    const auto in_word = [&](size_t i) {
+        return i < line.size() && (digit(line[i]) || (line[i] >= 'A' && line[i] <= 'Z') || line[i] == '_');
+    };
+    // The end of the digits and points at i.
+    const auto number_end = [&](size_t i) {
+        while (i < line.size() && (digit(line[i]) || line[i] == '.')) ++i;
+        return i;
+    };
+    // The first `letter` with a number after it: whether there is one, and its value if it reads as one.
+    const auto value = [&](char letter, bool sign, Range& range) {
+        for (size_t i = line.find(letter); i != std::string::npos; i = line.find(letter, i + 1)) {
+            size_t from = i + 1;
+            if (sign && from < line.size() && (line[from] == '+' || line[from] == '-')) ++from;
+            const size_t end = number_end(from);
+            if (end == from) continue;
+            if (line[from - 1] == '-') --from;
+            double v = 0;
+            const auto read = std::from_chars(line.data() + from, line.data() + end, v);
+            if (read.ec == std::errc() && read.ptr == line.data() + end) range.add(v);
+            return true;
+        }
+        return false;
+    };
+    // A whole word of `letter`, any zeros and `last`, as M06 or G1; with `zero` also zeros alone.
+    const auto code = [&](char letter, bool zero, char last) {
+        for (size_t i = line.find(letter); i != std::string::npos; i = line.find(letter, i + 1)) {
+            if (i > 0 && in_word(i - 1)) continue;
+            size_t end = i + 1;
+            while (end < line.size() && line[end] == '0') ++end;
+            const bool zeros = end > i + 1;
+            if (end < line.size() && line[end] == last) ++end;
+            else if (!zero || !zeros) continue;
+            if (!in_word(end)) return true;
+        }
+        return false;
+    };
+    for (size_t at = 0; at < program.size(); ++lines) {
+        const size_t end = std::min(program.find('\n', at), program.size());
+        line.assign(program, at, std::min(program.find_first_of(";(\n", at), end) - at);
+        at = end + 1;
+        for (char& ch : line)
+            if (ch >= 'a' && ch <= 'z') ch -= 'a' - 'A';
+        tool_changes += code('M', false, '6');
+        value('F', false, feed);
+        Range next[3] = {axes[0], axes[1], axes[2]};
+        const bool words[3] = {value('X', true, next[0]), value('Y', true, next[1]), value('Z', true, next[2])};
+        if (code('G', true, '1') || (axes[0].any && (words[0] || words[1] || words[2])))
+            std::copy(next, next + 3, axes);
+    }
+    const auto pair = [](const Range& r) { return json::array({r.low, r.high}); };
+    return json{{"lines", lines}, {"tool_changes", tool_changes}, {"feed_min", feed.low}, {"feed_max", feed.high},
+                {"bounds", {{"x", pair(axes[0])}, {"y", pair(axes[1])}, {"z", pair(axes[2])}}}};
+}
+
 // ──────────────────────────────────────────────────────── setup sheet ──
 SheetResult setup_sheet(const Job& job, const SetupPaths& per_setup,
                         const std::string& dialect_id) {
