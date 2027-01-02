@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "sim/directional_material.h"
+#include "sim/fea_bolts.h"
 #include "sim/fea_run.h"
 #include "sim/fea_welds.h"
 #include "sim/heat_load.h"
@@ -112,6 +113,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
     // its own nested fea_static study with the finer split), "damage", "overlay".
     chudware::prof::phases::StudyScope _study("fea_fatigue");
     FatigueJobScope post_job(study);
+    const SameJoint same_joint;
     try {
         if (!study.is_object())
             return json{{"ok", false},

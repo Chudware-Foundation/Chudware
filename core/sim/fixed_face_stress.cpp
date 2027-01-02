@@ -116,6 +116,35 @@ bool clamp_force_stress(const StressField& field, const ClampPatch& patch, const
 
 }  // namespace
 
+double peak_error_percent(const std::vector<double>& points, const std::function<bool(std::size_t)>& counts,
+                          const std::function<double(std::size_t)>& stress, const std::function<double(std::size_t)>& scatter,
+                          const HeldPeak& held) {
+    const std::size_t n = points.size() / 3;
+    double peak = 0.0, squares = 0.0;
+    std::size_t high = 0;
+    for (std::size_t i = 0; i < n; ++i)
+        if (counts(i)) peak = std::max(peak, stress(i));
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!counts(i) || stress(i) < 0.9 * peak) continue;
+        if (const double s = scatter(i); std::isfinite(s)) squares += s * s, ++high;
+    }
+    if (high == 0 || !(peak > 0.0)) return std::nan("");
+    const double error = 100.0 * std::sqrt(squares / static_cast<double>(high)) / peak;
+    if (!(held.mpa > peak)) return error;
+    // The scatter in the two rows beside the face is that of the clamp.
+    double read = error, all = 0.0, often = 0.0, there = 0.0;
+    for (const auto& [node, times] : held.from) {
+        const auto i = static_cast<std::size_t>(node);
+        all += times;
+        if (const double s = scatter(i); counts(i) && std::isfinite(s)) often += times, there += times * s * s;
+    }
+    if (often > 0.0) read = 100.0 * all * std::sqrt(there / often) / held.mpa;
+    constexpr double kReadingAtFace = 5.0;
+    // Half of what the curve added counts as uncertain.
+    const double at_face = read + kReadingAtFace + 50.0 * (held.curve - 1.0) + held.forces_error_percent;
+    return std::max(at_face, 100.0 * (peak * (1.0 + 0.01 * error) / held.mpa - 1.0));  // the peak elsewhere can be the higher one
+}
+
 FixedFaceStress fixed_face_stress(const std::vector<double>& points, const std::vector<int>& tets,
                                   const std::vector<int>& fixed_nodes,
                                   const std::array<const std::vector<double>*, 6>& stress,
@@ -268,7 +297,15 @@ FixedFaceStress fixed_face_stress(const std::vector<double>& points, const std::
                     out.von_mises_mpa = here;
                     out.node = n;
                     out.astray = astray;
-                    out.error_gain = 1.0 + 2.0 * near / (far - near);
+                    out.from.clear();
+                    Vec::Map(out.nearer.data()) = from + near * along;
+                    for (const auto& [depth, counts] : {std::pair{near, far / (far - near)}, std::pair{far, near / (far - near)}}) {
+                        NodeShares shares;
+                        field.read(from + depth * along, n, shares);
+                        double all = 0.0;
+                        for (const auto& [at, share] : shares) all += std::abs(share);
+                        for (const auto& [at, share] : shares) out.from.emplace_back(at, counts * std::abs(share) / all);
+                    }
                     out.too_coarse = wall > 0.0 && h > wall;
                     const double third = 2.0 * far;
                     Tensor third_stress;

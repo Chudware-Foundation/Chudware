@@ -5886,3 +5886,11 @@ A static study with `plasticity` on ten-node elements gives `summary.buckling_lo
 does not yield. Below 15 a warning starts with `near_buckling:` or `buckles_under_this_load:`. With the
 collapse factor known it also says where yielding and buckling together bring the part down, and
 `min_fos` is null when that is at or below this load.
+
+## Clamps beside bolts (append-only, 2027-01-01)
+
+`summary.peak_stress_mesh_error_percent` is null, with a warning that starts with `clamp_beside_bolt:`, where the
+highest stress is read at a fixed face from metal that a tight bolt presses together. In a bolted study
+`contact_edge_peak:`, `contact_edge_stress:` and `summary.contact_edges` also name an edge with a small share of
+the whole contact force: one that takes more than three quarters of the force near it, with a stress within a
+tenth of the peak.
