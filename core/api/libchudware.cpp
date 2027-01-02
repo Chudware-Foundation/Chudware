@@ -195,7 +195,9 @@ int emit_text(std::string text, char** out_json, int rc) {
 }
 
 int emit(json&& j, char** out_json, int rc) {
-    return emit_text(out_json ? j.dump() : std::string(), out_json, rc);
+    std::string text = out_json ? j.dump() : std::string();
+    j = nullptr;  // emit_text copies the text, and a large reply need not be held three times
+    return emit_text(std::move(text), out_json, rc);
 }
 
 int emit_error(const std::string& msg, char** out_json) {
@@ -1005,7 +1007,7 @@ static json cam_program_from_part(const std::string& part_doc_id, const json& op
     // --- generate, simulate, post --------------------------------------------------
     json gen, sim, post;
     try {
-        gen = chudware::cam::cam_generate(cam_id, json::object());
+        gen = chudware::cam::cam_generate(cam_id, {{"include_moves", false}});
     } catch (const std::exception& e) {
         return json{{"ok", false}, {"error", std::string("generate: ") + e.what()}};
     }

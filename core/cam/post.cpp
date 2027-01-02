@@ -461,8 +461,8 @@ json post_dialects_json() {
     return a;
 }
 
-json PostResult::to_json() const {
-    return json{{"ok", ok}, {"error", error}, {"gcode", gcode}, {"line_count", line_count},
+json PostResult::to_json() && {
+    return json{{"ok", ok}, {"error", error}, {"gcode", std::move(gcode)}, {"line_count", line_count},
                 {"tool_changes", tool_changes}, {"est_time_s", est_time_s}, {"warnings", warnings}};
 }
 json SheetResult::to_json() const { return json{{"html", html}, {"text", text}}; }
@@ -478,7 +478,7 @@ namespace {
 struct NcGen {
     PostConfig c;
     PostOptions opt;
-    std::ostringstream out;
+    std::string out;
     int seq;
     int lines = 0;
     int tool_changes = 0;
@@ -505,7 +505,7 @@ struct NcGen {
         diameter = c.diameter_mode;
     }
 
-    void raw(const std::string& s) { out << s << "\n"; ++lines; }
+    void raw(const std::string& s) { (out += s) += '\n'; ++lines; }
     void blk(const std::string& s) {
         if (s.empty()) return;
         const size_t nl = s.find('\n');
@@ -515,11 +515,10 @@ struct NcGen {
             return;
         }
         if (c.sequence_numbers || opt.sequence_numbers) {
-            out << "N" << seq << " " << s << "\n";
+            ((out += 'N') += std::to_string(seq)) += ' ';
             seq += c.seq_inc;
-        } else {
-            out << s << "\n";
         }
+        (out += s) += '\n';
         ++lines;
     }
     void comment(const std::string& s) {
@@ -1128,14 +1127,14 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
     // ── per operation ──
     int last_tool = -999;
     // index operations by id for canned-cycle metadata
-    for (const Toolpath& part_tp : toolpaths) {
+    for (const Toolpath& tp : toolpaths) {
         const Operation* op = nullptr;
-        for (auto& o : setup.operations) if (o.id == part_tp.op_id) { op = &o; break; }
+        for (auto& o : setup.operations) if (o.id == tp.op_id) { op = &o; break; }
         const WCS& frame = op && op->wcs ? *op->wcs : setup.wcs;
-        const bool multi = !g.lathe && path_is_multiaxis(part_tp, op);
+        const bool multi = !g.lathe && path_is_multiaxis(tp, op);
         if (multi && !has_rotary(kin)) {
             res.ok = false;
-            res.error = "operation " + part_tp.op_id + ": the toolpath tilts the tool axis, but the "
+            res.error = "operation " + tp.op_id + ": the toolpath tilts the tool axis, but the "
                         "machine has no rotary axes; use a mill4/mill5 machine or turn the part";
             return res;
         }
@@ -1145,17 +1144,16 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
         };
         if (!g.lathe && (multi ? tilted(setup.wcs) : tilted(frame))) {
             res.ok = false;
-            res.error = "operation " + part_tp.op_id + ": the work coordinate system tilts the "
+            res.error = "operation " + tp.op_id + ": the work coordinate system tilts the "
                         "tool axis; keep the setup's +Z up and tilt the operation's work plane on "
                         "a 4/5-axis machine";
             return res;
         }
-        Toolpath tp = part_tp;
-        if (!multi)
-            for (Move& m : tp.moves) {
-                m.to = to_program(setup, op, m.to);
-                m.center = to_program(setup, op, m.center);
-            }
+        auto in_program = [&](Move m) {
+            m.to = to_program(setup, op, m.to);
+            m.center = to_program(setup, op, m.center);
+            return m;
+        };
         int rpm; double cutF, plungeF;
         path_speeds(tp, rpm, cutF, plungeF);
         // A hand-dialled router runs at its dial setting: post that speed, not the request.
@@ -1274,8 +1272,8 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
         // The previous XY may belong to another tool or work offset.
         if (!g.lathe && !head && op && !tp.moves.empty() &&
             tp.moves.front().kind == MoveKind::Rapid &&
-            std::fabs(tp.moves.front().to.z - (op->heights.clearance - frame.origin.z)) < 1e-7) {
-            const double z = tp.moves.front().to.z;
+            std::fabs(in_program(tp.moves.front()).to.z - (op->heights.clearance - frame.origin.z)) < 1e-7) {
+            const double z = in_program(tp.moves.front()).to.z;
             g.blk(c.rapid + " " + g.axis("Z", z, c.xyz));
             g.last_motion = c.rapid;
             g.pos = {1e9, 1e9, z};
@@ -1358,7 +1356,8 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
                 if (op->cycle != "longhand")
                     res.warnings.push_back("operation " + tp.op_id + ": " + c.name +
                                            " has no canned cycle for this thread; posted long-hand");
-                for (const Move& m : tp.moves) {
+                for (const Move& part_move : tp.moves) {
+                    const Move m = in_program(part_move);
                     if (m.kind == MoveKind::Cut) sync_move(m.to, plan.lead);
                     else emit_plain(m);
                 }
@@ -1414,7 +1413,8 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
             const Tool* tt = tools.find(tp.tool_number);
             const double pitch = tt && tt->thread_pitch > 0 ? tt->thread_pitch : op->thread_pitch;
             int cuts = 0;
-            for (const Move& m : tp.moves) {
+            for (const Move& part_move : tp.moves) {
+                const Move m = in_program(part_move);
                 if (m.kind != MoveKind::Cut) { emit_plain(m); continue; }
                 if (!c.rigid_tap.empty()) {
                     if (cuts++ == 0) {
@@ -1541,7 +1541,8 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
                 return true;
             };
             MoveKind prev = MoveKind::Rapid;
-            for (const Move& m : tp.moves) {
+            for (const Move& part_move : tp.moves) {
+                const Move m = in_program(part_move);
                 switch (m.kind) {
                     case MoveKind::Rapid:
                     case MoveKind::Retract:
@@ -1603,7 +1604,8 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
             const bool lathe_comp = g.lathe && op && op->comp_in_control && op->type == OpType::TurnFinish;
             const std::string& comp_code = op && op->back_turn != op->id_op ? c.comp_left : c.comp_right;
             bool comp_on = false;
-            for (const Move& m : tp.moves) {
+            for (const Move& part_move : tp.moves) {
+                const Move m = in_program(part_move);
                 if (lathe_comp && m.kind == MoveKind::Lead) {
                     g.blk(comp_on ? c.comp_off : comp_code);
                     comp_on = !comp_on;
@@ -1679,7 +1681,7 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
                                "' has no " + (mode == "mist" ? "mist" : "flood") +
                                " coolant (set has_coolant on the machine to enable it)");
 
-    res.gcode = g.out.str();
+    res.gcode = std::move(g.out);
     if (c.max_line > 0) {
         std::istringstream in(res.gcode);
         std::string line;
@@ -1702,27 +1704,26 @@ PostResult post_setup(const Setup& setup, const ToolLibrary& tools, const std::s
     return res;
 }
 
-PostResult post_job(const Job& job, const std::vector<std::vector<Toolpath>>& per_setup,
+PostResult post_job(const Job& job, const SetupPaths& per_setup,
                     const PostOptions& opt) {
     PostResult res;
-    std::ostringstream all;
     double est = 0;
     int lines = 0, tc = 0;
     for (size_t i = 0; i < job.setups.size() && i < per_setup.size(); ++i) {
         PostResult r = post_setup(job.setups[i], job.tools, job.post, per_setup[i], opt);
         if (!r.ok) return r;
-        all << r.gcode;
-        if (i + 1 < job.setups.size()) all << "\n";
+        if (i == 0) res.gcode = std::move(r.gcode);
+        else res.gcode += r.gcode;
+        if (i + 1 < job.setups.size()) res.gcode += '\n';
         est += r.est_time_s; lines += r.line_count; tc += r.tool_changes;
         for (auto& w : r.warnings) res.warnings.push_back(w);
     }
-    res.gcode = all.str();
     res.est_time_s = est; res.line_count = lines; res.tool_changes = tc;
     return res;
 }
 
 // ──────────────────────────────────────────────────────── setup sheet ──
-SheetResult setup_sheet(const Job& job, const std::vector<std::vector<Toolpath>>& per_setup,
+SheetResult setup_sheet(const Job& job, const SetupPaths& per_setup,
                         const std::string& dialect_id) {
     SheetResult s;
     std::ostringstream h, t;
@@ -1757,7 +1758,7 @@ SheetResult setup_sheet(const Job& job, const std::vector<std::vector<Toolpath>>
              "<th>Feed (mm/min)</th><th>Plunge (mm/min)</th><th>Cut len (mm)</th><th>Time</th></tr>";
         t << "\n" << su.name << " — " << su.machine.name << "\n";
         t << "  #  Operation          Type          T#  RPM     Feed    Plunge  CutLen   Time\n";
-        const std::vector<Toolpath>* tps = (i < per_setup.size()) ? &per_setup[i] : nullptr;
+        const std::vector<Toolpath>* tps = (i < per_setup.size()) ? &per_setup[i].get() : nullptr;
         int idx = 1;
         for (const Operation& op : su.operations) {
             double clen = 0, tsec = 0, cutF = 0, plungeF = 0;

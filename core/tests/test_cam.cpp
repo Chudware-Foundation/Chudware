@@ -2106,6 +2106,17 @@ TEST_CASE("sim: frames snapshots are equal-interval and end at the remnant (wave
     cam_close(doc);
 }
 
+TEST_CASE("model: copies of a job share the geometry of its operations until one changes it") {
+    Job job;
+    job.setups.emplace_back().operations.emplace_back().geometry["contours"] = json::array({1, 2});
+    Job copy = job;
+    const OpGeometry &ours = job.setups[0].operations[0].geometry, &theirs = copy.setups[0].operations[0].geometry;
+    CHECK(&*ours == &*theirs);  // a mesh can take tens of megabytes, and an undo step is such a copy
+    copy.setups[0].operations[0].geometry["contours"] = json::array({3});
+    CHECK(ours["contours"] == json::array({1, 2}));
+    CHECK(theirs["contours"] == json::array({3}));
+}
+
 TEST_CASE("sim: frames=0 emits no frames key (back-compat)") {
     std::string doc = make_frames_job();
     json sim = cam_simulate(doc, json::object());
