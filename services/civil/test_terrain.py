@@ -12,9 +12,10 @@ import time
 import pytest
 from scipy.spatial import Delaunay
 
+from . import terrain
 from .errors import CivilError
 from .terrain import (
-    build_tin, contours, grade_pad, profile_along, slope_aspect,
+    build_tin, contour_summary, contours, grade_pad, profile_along, slope_aspect,
     stage_storage, surface_sampler, volume_between, volume_to_elevation,
 )
 
@@ -177,6 +178,27 @@ def test_a_long_contour_is_joined_in_linear_time():
     [line] = result["contours"][0]["polylines"]
     assert [p[0] for p in line] == [i / 2 for i in range(2 * n - 1)]
     assert all(p[1:] == [0.5, 0] for p in line)
+
+
+@pytest.mark.parametrize("batch", [1, 9, 50_000])
+def test_contours_through_vertices_branches_a_plateau_and_a_hole(monkeypatch, batch):
+    """Lines run from branch to branch, then around the plateau, however many levels are cut at once."""
+    monkeypatch.setattr(terrain, "_CONTOUR_BATCH", batch)
+    heights = [[0, 1, 2, 2], [1, 2, 1, 2], [2, 1, 0, 1], [0, 2, 1, 3]]
+    points = [[i, j, heights[j][i]] for j in range(4) for i in range(4)]
+    triangles = [t for j in range(3) for a in range(4 * j, 4 * j + 3) for t in ([a, a + 1, a + 5], [a, a + 5, a + 4])]
+    del triangles[6]
+    tin = {"kind": "tin", "points": points, "triangles": triangles}
+    rows = contours(tin, 1)["contours"]
+    assert [row["level_m"] for row in rows] == [1, 2]
+    assert all(p[2] == row["level_m"] for row in rows for line in row["polylines"] for p in line)
+    assert [[p[:2] for p in line] for row in rows for line in row["polylines"]] == [
+        [[0, 2.5], [0.5, 3]], [[2, 1], [1.5, 1.5], [1, 2]], [[2, 1], [1, 0], [0.5, 0.5], [0, 1], [1, 2]],
+        [[2, 1], [3, 2], [2 + 1 / 3, 2 + 1 / 3], [2, 3], [1, 2]],
+        [[3, 2.5], [3 - 1 / 3, 3 - 1 / 3], [2.5, 3]], [[0, 2], [1, 3]], [[2, 0], [3, 0], [3, 1], [2, 0]]]
+    counts = contour_summary(tin, 1)
+    assert [counts[f"contour_{k}"] for k in ("level_count", "polyline_count", "vertex_count", "elevation_range_m")] \
+        == [2, 7, 24, [1, 2]]
 
 
 def test_slope_aspect_is_downhill_ccw_math_angle_not_compass_bearing():

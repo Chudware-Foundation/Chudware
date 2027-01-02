@@ -319,30 +319,57 @@ def test_pour_board_solves_inside_budget():
     assert all(d["within_tolerance"] for d in r["drops"] if d["v_min"] is not None)
 
 
-def test_only_the_solvers_own_matrix_is_held_while_it_solves(monkeypatch):
-    """The solver takes gigabytes for a large plane, so the arrays that built the matrix must
-    be gone by then. What stays is a few numbers per node and edge for the report."""
+def _stitched_planes() -> tuple[dict, dict]:
+    """Four layers with planes on three, joined by vias, loaded in a row of pads."""
     b = _board()
-    poly = [[0, 0], [50, 0], [50, 50], [0, 50]]
-    b["zones"].append({"id": "z1", "layer": "F.Cu", "net": "+5V",
-                       "polygon": poly, "filled_polys": [poly], "fill": "solid"})
-    b["footprints"] = [_fp("J1", 2.0, 2.0, "+5V"), _fp("U1", 40.0, 25.0, "+5V", eng=_rail_eng(1.0))]
-    held = []
-    solve = pdn.spla.spsolve
+    b["stackup"]["copper_layers"] = 4
+    poly = [[0, 0], [50, 0], [50, 40], [0, 40]]
+    for k, layer in enumerate(("F.Cu", "In1.Cu", "B.Cu")):
+        b["zones"].append({"id": f"z{k}", "layer": layer, "net": "+5V", "polygon": poly,
+                           "filled_polys": [poly], "fill": "solid"})
+    for k in range(40):
+        b["vias"].append({"id": f"v{k}", "at": [1.3 + 6 * (k % 8), 3.1 + 8 * (k // 8)], "drill": 0.3,
+                          "diameter": 0.6, "layers": ["F.Cu", "B.Cu"], "net": "+5V"})
+    b["footprints"] = [_fp("J1", 2.0, 2.0, "+5V")]
+    b["footprints"] += [_fp(f"U{k}", 8.0 + 6 * k, 31.0, "+5V") for k in range(7)]
+    return b, dict(vsrc=5.0, source_refs=["J1"], sink_overrides={f"U{k}": 0.3 * (k + 1) for k in range(7)})
 
-    def measured(matrix, rhs):
-        own = matrix.data.nbytes + matrix.indices.nbytes + matrix.indptr.nbytes
-        held.append(tracemalloc.get_traced_memory()[0] / own)
-        return solve(matrix, rhs)
 
-    pdn.solve_pdn(b, "+5V", vsrc=5.0, source_refs=["J1"], resolution_mm=1.0)    # its imports
-    monkeypatch.setattr(pdn.spla, "spsolve", measured)
+def test_a_large_plane_is_solved_without_the_factors_of_its_matrix(monkeypatch):
+    """A direct solver takes 1.5 kB and more per node, which no Python counter sees."""
+    b, kw = _stitched_planes()
+    factored = []
+    splu = pdn.spla.splu
+    monkeypatch.setattr(pdn.spla, "splu", lambda A: factored.append(A.shape[0]) or splu(A))
+    monkeypatch.setattr(pdn.spla, "spsolve", lambda A, b: pytest.fail(f"factors of {A.shape[0]} nodes"))
+    pdn.solve_pdn(b, "+5V", resolution_mm=1.0, **kw)    # its imports
+    factored.clear()
     tracemalloc.start()
     try:
-        assert pdn.solve_pdn(b, "+5V", vsrc=5.0, source_refs=["J1"], resolution_mm=0.2)["ok"]
+        r = pdn.solve_pdn(b, "+5V", resolution_mm=0.2, **kw)
+        peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert len(held) == 1 and held[0] < 6.0, held     # 13.7 with the arrays of the assembly
+    assert r["ok"] and r["n_nodes"] > 150_000, r
+    assert len(factored) == 1 and factored[0] <= pdn.COARSEST_NODES, factored
+    assert peak < 370 * r["n_nodes"], peak / r["n_nodes"]
+
+
+@pytest.mark.parametrize("constant, value", [("COARSEST_NODES", 10 ** 9), ("MAX_ITERATIONS", 3)])
+def test_the_coarse_grids_give_what_a_direct_solver_gives(monkeypatch, constant, value):
+    """Everything at once by the direct solver, and by it after conjugate gradients gave up."""
+    b, kw = _stitched_planes()
+    b["tracks"].append(_track("t1", (20, 45), (30, 45), 1.0, "+5V"))    # an island
+    seen = []
+    solve = pdn._solve_spd
+    monkeypatch.setattr(pdn, "_solve_spd", lambda *a: seen.append(solve(*a)) or seen[-1])
+    reports = [pdn.solve_pdn(b, "+5V", resolution_mm=0.5, **kw)]
+    monkeypatch.setattr(pdn, constant, value)
+    reports.append(pdn.solve_pdn(b, "+5V", resolution_mm=0.5, **kw))
+    assert seen[0].size > pdn.COARSEST_NODES or constant == "COARSEST_NODES"
+    assert np.abs(seen[0] - seen[1]).max() < 1e-11 * seen[1].max()
+    for key in ("drops", "worst_drop", "max_j_a_mm2", "hotspots", "worst_via", "hot_vias", "load_a"):
+        assert reports[0][key] == reports[1][key], key
 
 
 def test_a_pour_with_thousands_of_corners_is_solved_in_seconds():

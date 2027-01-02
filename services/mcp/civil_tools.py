@@ -108,13 +108,6 @@ def _compact(result, detail=False):
         if key in out:
             values = out.pop(key)
             out[key + "_count"] = len(values) if values is not None else 0
-    if "contours" in out:
-        rows = out.pop("contours")
-        out["contour_level_count"] = len(rows)
-        out["contour_polyline_count"] = sum(len(r["polylines"]) for r in rows)
-        out["contour_vertex_count"] = sum(len(p) for r in rows for p in r["polylines"])
-        if rows:
-            out["contour_elevation_range_m"] = [rows[0]["level_m"], rows[-1]["level_m"]]
     if "surface" in out:
         out["surface"] = _surface_summary(out["surface"])
     if "diagnostics" in out:
@@ -517,7 +510,7 @@ def register_civil_tools(mcp):
             entry = cc.resolve_site(site, doc)
             surface = schema.find(entry["model"], "surfaces", surface_id)
             if kind == "contours":
-                result = terrain.contours(surface, interval, base)
+                result = (terrain.contours if detail else terrain.contour_summary)(surface, interval, base)
             elif kind == "slope":
                 result = terrain.slope_aspect(surface)
             elif kind == "profile":
