@@ -24,6 +24,7 @@
 #include <nlohmann/json.hpp>
 #include <TopoDS_Shape.hxx>
 #include "doc/native_policy.h"
+#include "util/byte_pieces.h"
 
 namespace chudware::doc {
 
@@ -39,6 +40,10 @@ struct StepPlusDoc {
 };
 struct NativeFileStamp;
 
+// Members of a save that are held in pieces beside its `extra` entries: a part's cache.aicm, which
+// the live document owns, and cache.ckpt. They are written stored, in the order of their names.
+using LargeMembers = std::map<std::string, util::BytePieces>;
+
 // Write `doc` to `path` as a .step+ container. `extra` carries unknown entries to
 // preserve verbatim (forward-compat). Atomic: private exclusive staging, then replacement.
 // Returns the final path. Throws OpError("io_error", ...) on any failure. A display
@@ -48,15 +53,19 @@ std::string stepplus_save(const nlohmann::json& doc, const std::string& path,
                           const std::map<std::string, std::string>& extra,
                           std::vector<std::string>* dropped = nullptr,
                           NativeFileStamp* published_stamp = nullptr,
-                          const NativeFileStamp* expected_stamp = nullptr);
+                          const NativeFileStamp* expected_stamp = nullptr,
+                          const LargeMembers& large = {});
 // Expanded bytes stepplus_save(doc, ..., extra) leaves for the optional display cache
 // once every other entry of `extra` (and document/meta/thumbnail) is reserved.
 std::size_t stepplus_optional_cache_budget(const nlohmann::json& doc,
-                                           const std::map<std::string, std::string>& extra);
+                                           const std::map<std::string, std::string>& extra,
+                                           const LargeMembers& large = {});
 
 // Read a .step+ container at `path`. Validates the container version (major == 1).
 // Throws OpError("io_error", ...) if the file is missing/corrupt or not a .step+ .
-StepPlusDoc stepplus_open(const std::string& path);
+// With `part_mesh`, the cache.aicm of a part goes there and not into `extra`: the session keeps
+// those bytes, and a copy would hold the largest member twice.
+StepPlusDoc stepplus_open(const std::string& path, std::vector<std::uint8_t>* part_mesh = nullptr);
 
 // Read-only component/dependency consumers never resave the returned payload.
 // These retain normal-open archive admission checks but skip unrelated payload I/O.
@@ -120,7 +129,8 @@ void configure_native_policy(const std::string& root, const std::string& state_d
 // members they consume, without allocating unrelated mesh/checkpoint payloads.
 bool stepplus_cache_verified(const nlohmann::json& doc,
                             const std::map<std::string, std::string>& entries,
-                            bool component_only = false);
+                            bool component_only = false,
+                            const std::vector<std::uint8_t>* part_mesh = nullptr);
 
 // --- build-state write-back (contracts/stepplus.md §17) -------------------------------
 // Identity of a container file on disk, including modification time in Unix nanoseconds.
@@ -160,7 +170,8 @@ struct BuildStateWriteback {
 BuildStateWriteback stepplus_write_build_state(const std::string& path,
                                                const NativeFileStamp& expected,
                                                const std::string& doc_hash,
-                                               const std::map<std::string, std::string>& entries);
+                                               const std::map<std::string, std::string>& entries,
+                                               const LargeMembers& large = {});
 
 // --- studies/<id>/results.npz (durable FEA solve-state cache) -------------------------
 // Contract: contracts/stepplus.md §1 `studies/<id>/results.npz`, cap 20 MB/study.
@@ -198,7 +209,8 @@ std::string brep_cache_encode(const std::vector<TopoDS_Shape>& bodies);
 std::vector<TopoDS_Shape> brep_cache_decode(const std::string& blob);
 
 // SHA-256 (hex) of a cache member or an embedded geometry blob, as the signed manifest lists it.
-std::string cache_member_sha256(const std::string& bytes);
+std::string cache_member_sha256(const std::vector<std::string_view>& pieces);
+std::string cache_member_sha256(std::string_view bytes);
 
 // --- geometry.step (contracts/stepplus.md §1) ---------------------------------------
 // AP214 (AUTOMOTIVE_DESIGN, millimetre) STEP bytes for `bodies` — the container member any
@@ -222,6 +234,7 @@ struct SavedBuildMember {
     std::size_t bytes = 0;
     std::string sha256;
     void remember(const std::string& data);
+    void remember(const util::BytePieces& data);
     std::string read_matching(const std::string& path, const char* name) const;
 };
 

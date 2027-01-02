@@ -1631,7 +1631,7 @@ namespace {
 constexpr int kDisplayMesh = 2;
 
 // Whether the chunks in [pos, end) hold a face without triangles, or are malformed.
-bool aicm_has_empty_face(const std::string& blob, std::size_t pos, std::size_t end) {
+bool aicm_has_empty_face(std::string_view blob, std::size_t pos, std::size_t end) {
     auto le = [&](std::size_t at, int bytes) -> uint64_t {
         uint64_t v = 0;
         for (int i = 0; i < bytes; ++i)
@@ -1656,7 +1656,7 @@ bool aicm_has_empty_face(const std::string& blob, std::size_t pos, std::size_t e
     return false;
 }
 
-bool saved_mesh_complete(const json& header, const std::string& aicm) {
+bool saved_mesh_complete(const json& header, std::string_view aicm) {
     return header.value("display_mesh", 1) >= kDisplayMesh ||
            (aicm.size() >= 12 && !aicm_has_empty_face(aicm, 12, aicm.size()));
 }
@@ -1782,7 +1782,7 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                 cache_diag["skipped_reason"] = cr.ok ? "empty_mesh" : "feature_failed";
                 if (!failed.empty()) cache_diag["failed_features"] = failed;
             }
-            budget = stepplus_optional_cache_budget(s.doc, s.extra_entries);
+            budget = stepplus_optional_cache_budget(s.doc, s.extra_entries, s.large_entries);
             // Build checkpoints (cache.ckpt): the incremental-rebuild state that makes the
             // first edit after reopen execute only the affected tail.
             json ckpt_report;
@@ -1793,10 +1793,10 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                 ckpt_report = {{"written", false}, {"reason", "inc_rebuild_disabled"}};
             } else {
                 const uint64_t stamp = compile_cache_stamp(*s.compile_cache);
-                std::string blob;
+                util::BytePieces blob;
                 if (same_file && s.ckpt_memo.bytes && s.ckpt_memo_stamp == stamp &&
                     s.ckpt_memo_doc_hash == doc_hash && s.ckpt_memo.bytes <= budget)
-                    blob = s.ckpt_memo.read_matching(s.path, "cache.ckpt");
+                    blob = util::BytePieces::of(s.ckpt_memo.read_matching(s.path, "cache.ckpt"));
                 if (!blob.empty()) {
                     ckpt_report = s.ckpt_memo_report;
                 } else {
@@ -1812,7 +1812,7 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                         s.ckpt_memo_doc_hash = doc_hash;
                     }
                 }
-                if (!blob.empty()) s.extra_entries["cache.ckpt"] = std::move(blob);
+                if (!blob.empty()) s.large_entries["cache.ckpt"] = std::move(blob);
             }
             cache_diag["checkpoints"] = std::move(ckpt_report);
             if (cache_policy == "none") {
@@ -1820,10 +1820,11 @@ static json persist_build_state(Session& s, const std::string& target, const jso
             } else if (cr.ok && failed.empty() && !cr.aicm.empty()) {
                 // Allocate the remaining budget to display only after checkpoint
                 // encoding has reserved the solved incremental state.
-                budget = stepplus_optional_cache_budget(s.doc, s.extra_entries);
+                budget = stepplus_optional_cache_budget(s.doc, s.extra_entries, s.large_entries);
                 if (cr.aicm.size() <= budget) {
-                    s.extra_entries["cache.aicm"] = std::string(
-                        reinterpret_cast<const char*>(cr.aicm.data()), cr.aicm.size());
+                    const auto mesh = cr.aicm.shared();
+                    s.large_entries["cache.aicm"] = util::BytePieces::lent(
+                        {reinterpret_cast<const char*>(mesh->data()), mesh->size()}, mesh);
                 } else {
                     json header = json::parse(s.extra_entries["cache.json"]);
                     header["aicm"] = "budget";
@@ -2242,9 +2243,11 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
                       {{"cache", cache_diag}});
 
     std::vector<std::string> dropped;
-    std::string out = stepplus_save(saved_doc, target, snapshot.extra_entries, &dropped);
+    std::string out = stepplus_save(saved_doc, target, snapshot.extra_entries, &dropped, nullptr,
+                                    nullptr, snapshot.large_entries);
     for (const auto& name : dropped) {
         snapshot.extra_entries.erase(name);
+        snapshot.large_entries.erase(name);
         if (!cache_diag.contains("dropped")) cache_diag["dropped"] = json::array();
         cache_diag["dropped"].push_back({{"entry", name}, {"reason", "budget"}});
         if (name == "cache.aicm" && !cache_diag.contains("skipped_reason"))
@@ -2255,7 +2258,7 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
         }
     }
     for (const char* name : kBuildStateCaches) {
-        if (!snapshot.extra_entries.count(name)) continue;
+        if (!snapshot.extra_entries.count(name) && !snapshot.large_entries.count(name)) continue;
         cache_diag["entries"].push_back(name);
         if (std::string(name) == "cache.json") cache_diag["written"] = true;
     }
@@ -2432,7 +2435,8 @@ json doc_save(const std::string& doc_id, const std::string& path, bool preserve_
     std::string out;
     try {
         out = stepplus_save(s.is_assembly() ? saved_doc : s.doc, target, s.extra_entries,
-                            &dropped, &published_stamp, same_path ? &expected_stamp : nullptr);
+                            &dropped, &published_stamp, same_path ? &expected_stamp : nullptr,
+                            s.large_entries);
     } catch (const OpError& error) {
         if (error.code != "disk_changed") throw;
         return {{"ok", false}, {"code", "disk_changed"}, {"doc_id", doc_id}, {"path", target},
@@ -2447,6 +2451,7 @@ json doc_save(const std::string& doc_id, const std::string& path, bool preserve_
     s.saved_step_bodies = std::move(step_bodies);
     for (const std::string& name : dropped) {
         s.extra_entries.erase(name);
+        s.large_entries.erase(name);
         if (!cache_diag.contains("dropped")) cache_diag["dropped"] = json::array();
         cache_diag["dropped"].push_back({{"entry", name}, {"reason", "budget"}});
         if (name == "cache.aicm" && !cache_diag.contains("skipped_reason"))
@@ -2469,7 +2474,7 @@ json doc_save(const std::string& doc_id, const std::string& path, bool preserve_
         }
     }
     for (const char* name : kBuildStateCaches) {
-        if (!s.extra_entries.count(name)) continue;
+        if (!s.extra_entries.count(name) && !s.large_entries.count(name)) continue;
         cache_diag["entries"].push_back(name);
         if (std::string(name) == "cache.json") cache_diag["written"] = true;
     }
@@ -2505,7 +2510,7 @@ json doc_save(const std::string& doc_id, const std::string& path, bool preserve_
 // Body names (AICM BODY chunks, in body order) of a persisted cache.aicm. A part's body
 // name is its surviving solid id — the one piece of compile state a pre-checkpoint display
 // cache records nowhere else. False on a malformed blob.
-static bool aicm_body_names(const std::string& blob, std::vector<std::string>& out) {
+static bool aicm_body_names(std::string_view blob, std::vector<std::string>& out) {
     auto le = [&](std::size_t pos, int bytes) -> uint64_t {
         uint64_t v = 0;
         for (int i = 0; i < bytes; ++i)
@@ -2524,11 +2529,15 @@ static bool aicm_body_names(const std::string& blob, std::vector<std::string>& o
             if (len < 6) return false;
             const std::size_t name_len = static_cast<std::size_t>(le(payload + 4, 2));
             if (6 + name_len > len) return false;
-            out.push_back(blob.substr(payload + 6, name_len));
+            out.emplace_back(blob.substr(payload + 6, name_len));
         }
         pos = payload + static_cast<std::size_t>(len);
     }
     return true;
+}
+
+static std::string_view mesh_bytes(const ::aicm::CowVec<uint8_t>& mesh) {
+    return {reinterpret_cast<const char*>(mesh.data()), mesh.size()};
 }
 
 // Rebuild the session's read-cache compile from a display cache written before build
@@ -2540,13 +2549,13 @@ static bool aicm_body_names(const std::string& blob, std::vector<std::string>& o
 static std::shared_ptr<CompileResult> hydrate_from_display_cache(const Session& s,
                                                                  const json& response,
                                                                  const std::string& brep,
-                                                                 const std::string& aicm,
+                                                                 const ::aicm::CowVec<uint8_t>& aicm,
                                                                  bool retessellate) {
     auto r = std::make_shared<CompileResult>();
     r->shapes = read_saved_bodies(brep, s.cache_trust == "verified");
     std::vector<std::string> names;
     if (!aicm.empty()) {
-        if (!aicm_body_names(aicm, names) || names.size() != r->shapes.size())
+        if (!aicm_body_names(mesh_bytes(aicm), names) || names.size() != r->shapes.size())
             throw OpError("io_error", "cache.aicm: body names do not match cache.brep");
     } else {
         if (!retessellate || !response.contains("cache_body_names") ||
@@ -2594,7 +2603,7 @@ static std::shared_ptr<CompileResult> hydrate_from_display_cache(const Session& 
     r->features_executed = 0;
     tessellate_solved_bodies(s.doc, *r, s.display_quality, retessellate);
     if (!retessellate) {
-        r->aicm = std::vector<uint8_t>(aicm.begin(), aicm.end());
+        r->aicm = aicm;
         r->volume = response.value("volume", r->volume);
     }
     return r;
@@ -2656,12 +2665,12 @@ static bool solved_part_response(const json& response) {
 // A saved mesh can remain useful as a labelled stale display even when its
 // exact B-rep was omitted. This object is never used by geometry consumers.
 static std::shared_ptr<CompileResult> saved_display_only(const json& response,
-                                                         const std::string& aicm) {
+                                                         const ::aicm::CowVec<uint8_t>& aicm) {
     if (!solved_part_response(response))
         throw OpError("io_error", "cache.json: not a complete solved display");
     std::vector<std::string> names;
     const auto& bodies = response.at("tess").at("bodies");
-    if (!aicm_body_names(aicm, names) || names.empty() ||
+    if (!aicm_body_names(mesh_bytes(aicm), names) || names.empty() ||
         !bodies.is_array() || names.size() != bodies.size())
         throw OpError("io_error", "cache.aicm: body names do not match saved display");
     auto display = std::make_shared<CompileResult>();
@@ -2673,7 +2682,7 @@ static std::shared_ptr<CompileResult> saved_display_only(const json& response,
         body.kind = bodies[i].value("kind", std::string("solid"));
         display->bodies_info.push_back(std::move(body));
     }
-    display->aicm = std::vector<uint8_t>(aicm.begin(), aicm.end());
+    display->aicm = aicm;
     display->owner_map = response.value("owner_map", json::object());
     display->datums = response.value("datums", json::array());
     display->volume = response.value("volume", 0.0);
@@ -2693,7 +2702,7 @@ struct PartCacheOpen {
 
 static PartCacheOpen open_part_from_caches(Session& s,
                                            const std::map<std::string, std::string>& skipped,
-                                           bool with_exact) {
+                                           const ::aicm::CowVec<uint8_t>& mesh, bool with_exact) {
     PartCacheOpen out;
     auto entry = [&](const char* name) -> const std::string* {
         auto it = s.extra_entries.find(name);
@@ -2705,13 +2714,13 @@ static PartCacheOpen open_part_from_caches(Session& s,
     json entries = json::object();
     for (const char* name : {"cache.json", "cache.aicm", "cache.brep", "cache.ckpt"}) {
         auto sk = skipped.find(name);
-        entries[name] = sk != skipped.end() ? "skipped:" + sk->second
-                                            : (entry(name) ? "present" : "absent");
+        const bool found = std::string(name) == "cache.aicm" ? !mesh.empty() : entry(name) != nullptr;
+        entries[name] = sk != skipped.end() ? "skipped:" + sk->second : found ? "present" : "absent";
     }
     out.diag["entries"] = std::move(entries);
 
     const std::string* cj = entry("cache.json");
-    const std::string* ca = entry("cache.aicm");
+    const ::aicm::CowVec<uint8_t>* ca = mesh.empty() ? nullptr : &mesh;
     const std::string* cb = entry("cache.brep");
     const std::string* ck = entry("cache.ckpt");
     const std::string engine = stepplus_cache_engine_key();
@@ -2760,7 +2769,7 @@ static PartCacheOpen open_part_from_caches(Session& s,
     if (miss.empty() && header.value("display_quality", std::string()) !=
                             ::geom::display_quality_name(s.display_quality))
         miss = "display_quality";
-    const bool mesh_ok = !ca || !geometry_ok || saved_mesh_complete(header, *ca);
+    const bool mesh_ok = !ca || !geometry_ok || saved_mesh_complete(header, mesh_bytes(*ca));
     if (miss.empty() && !mesh_ok) miss = "mesh_incomplete";
     if (miss.empty() && !ca)
         miss = header.value("aicm", std::string()) == "budget" ? std::string("budget")
@@ -2803,10 +2812,7 @@ static PartCacheOpen open_part_from_caches(Session& s,
         // A full checkpoint already validated the size and hash of cache.aicm.
         std::shared_ptr<const CompileResult> full =
             restored ? compile_cache_full_result(*restored) : nullptr;
-        std::string ap = full && full->ok
-            ? publish_doc_aicm(s.doc_id, s.revision, full->aicm.shared())
-            : publish_doc_aicm(s.doc_id, s.revision,
-                               reinterpret_cast<const uint8_t*>(ca->data()), ca->size());
+        std::string ap = publish_doc_aicm(s.doc_id, s.revision, ca->shared());
         if (!ap.empty()) {
             if (!out.resp.contains("tess") || !out.resp["tess"].is_object())
                 out.resp["tess"] = json::object();
@@ -2892,7 +2898,7 @@ static PartCacheOpen open_part_from_caches(Session& s,
         if (geometry_ok && cb && (ca || header["response"].contains("cache_body_names"))) {
             try {
                 auto c = hydrate_from_display_cache(s, header["response"], *cb,
-                                                    ca ? *ca : std::string(),
+                                                    ca ? *ca : ::aicm::CowVec<uint8_t>(),
                                                     /*retessellate=*/true);
                 out.resp = ops_response(s, *c, json::object(), /*with_tess=*/true, nullptr,
                                         with_exact);
@@ -3057,7 +3063,9 @@ json session_detail::write_back_build_state(Session& s, const std::string& path,
         report["reason"] = built.value("skipped_reason", std::string("empty_mesh"));
         return report;
     }
-    const BuildStateWriteback wb = stepplus_write_build_state(path, stamp, doc_hash, entries);
+    const LargeMembers large = std::move(s.large_entries);
+    s.large_entries.clear();
+    const BuildStateWriteback wb = stepplus_write_build_state(path, stamp, doc_hash, entries, large);
     if (wb.written) s.file_stamp = wb.stamp;
     report["written"] = wb.written;
     if (!wb.written) report["reason"] = wb.reason;
@@ -3449,7 +3457,8 @@ void schedule_cache_verification(Session& live) {
                 const std::string& disk_hash = scratch->source_doc_hash.empty()
                     ? hash : scratch->source_doc_hash;
                 PathLocks paths({scratch->path});
-                const auto wb = stepplus_write_build_state(scratch->path, stamp, disk_hash, entries);
+                const auto wb = stepplus_write_build_state(scratch->path, stamp, disk_hash,
+                                                          entries, scratch->large_entries);
                 if (wb.written) acknowledge_cache_writeback(scratch->path, stamp, wb.stamp);
                 DocLock lock;
                 Session* target = lock.acquire_refresh(id);
@@ -3564,7 +3573,8 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
     // Taken before the read: a write that lands after it makes a later write-back refuse.
     const NativeFileStamp opened_stamp =
         detach_path ? NativeFileStamp{} : stepplus_file_stamp(path);
-    StepPlusDoc loaded = stepplus_open(path);  // throws OpError on a bad file
+    std::vector<uint8_t> part_mesh;
+    StepPlusDoc loaded = stepplus_open(path, &part_mesh);  // throws OpError on a bad file
 
     // PART and ASSEMBLY containers both open in the C++ core (parts compile via
     // compile_session, assemblies via rebuild_assembly below — see the is_assembly branch).
@@ -3577,7 +3587,7 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
                       "doc_open: the C++ core handles only part/assembly documents (got schema '" +
                           schema + "')",
                       {{"schema", schema}, {"reason", "unsupported document kind"}});
-    const bool cache_verified = stepplus_cache_verified(loaded.doc, loaded.extra);
+    const bool cache_verified = stepplus_cache_verified(loaded.doc, loaded.extra, false, &part_mesh);
 
     auto sp = std::make_shared<Session>();
     if (display_quality) sp->display_quality = *display_quality;
@@ -3747,7 +3757,8 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
         // the session its compile (checkpoints / solved bodies), so neither the open nor the
         // first activate/pick/measure/save runs the feature tree, and the first edit executes
         // only the edited tail (document.json stays authoritative: every entry is keyed).
-        PartCacheOpen po = open_part_from_caches(stored, loaded.skipped, with_exact);
+        PartCacheOpen po = open_part_from_caches(
+            stored, loaded.skipped, ::aicm::CowVec<uint8_t>(std::move(part_mesh)), with_exact);
         resp = std::move(po.resp);
         cache_hit = po.hit;
         warm = po.warm;

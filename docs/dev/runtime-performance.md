@@ -2675,6 +2675,44 @@ Apart from the time and the numbers in names the kernel makes up, the STEP files
 the byte: 440 generated parts, half of them with loops that share a corner, 372 documents, and 16
 real models.
 
+### Memory while saving and opening a part
+
+With hundreds of hole features, the build checkpoints (`cache.ckpt`) are most of a file: each one
+repeats the tables of all features before it. The engine keeps those tables in blocks of 32 rows that
+checkpoints share. The encoder now encodes a block once and lists it in every checkpoint that has it,
+and does not join them: for a history of 257 features it holds a third of the bytes it writes.
+`util/byte_pieces.h` has the run of pieces. `LargeMembers` takes such runs to the archive writer, which puts one piece after another
+into the file. The display mesh goes there from the bytes the document already has.
+
+`geometry.step` is joined only after the kernel's model of the file is gone. On opening, the mesh of a
+part is read into the bytes the document keeps, and the shapes in the checkpoints are read where they
+are, without three copies. The owner tables are no longer built as JSON first.
+
+Peak of a daemon with tcmalloc, in MB (24 MB when it starts), middle of three to five runs. Most of what stays after a step is free
+memory that the allocator keeps for a while; four seconds after an open both hold the same.
+
+| | 400 hole features | 900 hole features | one pattern of 1,600 |
+|---|---:|---:|---:|
+| Save, before | 152 | 507 | 270 |
+| after | 130 | 361 | 227 |
+| Autosave after an edit, before | 212 | 724 | 353 |
+| after | 185 | 547 | 309 |
+| Open, before | 175 | 590 | 193 |
+| after | 128 | 376 | 148 |
+
+Saves take as long as before. An open of the plate with 900 features takes 1.6 s of processor time
+instead of 2.0 s. What is left of a save of the patterned plate is mostly the kernel's model of
+`geometry.step`. What is left of an open is mostly the bodies of all checkpoints, which the document keeps
+for the next edit.
+
+The files are the same to the byte, apart from times and the hashes of members that hold times: 150
+generated parts with their edits and autosaves, 15 assemblies and 16 real models. Both engines opened,
+edited and saved the files of the other with the same replies and meshes.
+
+The display mesh (`cache.aicm`, 34 MB of the 39 MB file of the patterned plate) is stored
+uncompressed, as the contract says. Deflate would make it 7.8 MB for 0.10 s a save and 0.04 s an
+open.
+
 ### 3D models of circuit boards
 
 `ecad_to_3d` drills the board, writes it to STEP with a box for each component and imports that file.
@@ -2898,6 +2936,21 @@ The peak of the export at 1,600 holes is 60 MB above the start instead of 98.
 left out, doubled, reversed or moved, corners and edges shifted, and all of that after a round trip
 through IGES. 429 IGES exports and imports of generated parts, real models and damaged files gave the
 same files, bodies and errors as before.
+
+The solid health check, the geometry analysis, the model integrity check, `refine` and the clearance for
+taking a part out also ran the full check only for a yes or no, and now ask `geom::brep_valid`. Elapsed
+seconds for a plate with 1,600 holes, and peak above the start in a daemon with tcmalloc:
+
+| | before | after |
+|---|---:|---:|
+| `eval_solid_health` | 7.2 s, 39 MB | 1.5 s, 15 MB |
+| `eval_geometry_analysis` | 5.6 s | 0.3 s |
+| `eval_model_integrity` | 5.5 s | 0.2 s |
+
+With 400 holes, `eval_removal_clearance` runs a third fewer instructions and `refine` an eighth fewer.
+`eval_check` lists what is wrong, and keeps the full check for a body that is not valid. Shelling,
+threads, splits, fillets, `heal`, imports, exports, interference and comparisons gained nothing or under
+4% from the same change, so they keep the kernel's check.
 
 ### SAT files with many solids
 
