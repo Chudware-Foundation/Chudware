@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .fulfillment import dispatch_rank, shipment
 from .query_norm import canonical_names, singular, strip_bearing_suffix
+from .vendor_names import without_vendor
 
 _WORD = re.compile(r"[a-z0-9]+")
 _NEMA = re.compile(r"(?<![a-z0-9])nema\s*[- ]?\s*(\d+)(?![a-z0-9])", re.I)
@@ -73,6 +74,19 @@ def identifiers_match(text: str, query: str) -> bool:
     """True only if the query contains identifiers and all match as tokens."""
     identifiers, _ = _query_parts(query)
     return bool(identifiers) and all(pattern.search(text) for pattern in identifiers)
+
+
+def _asked_of(rec: dict, query: str) -> str:
+    """What ``query`` asks of this live result: the name of its own vendor is met by where it comes from."""
+    return without_vendor(query, _site(rec)) if rec.get("source") == "live" and _site(rec) else query
+
+
+def _site(rec: dict) -> str:
+    params = rec.get("params") if isinstance(rec.get("params"), dict) else {}
+    site = str(params.get("site") or "")
+    if not site and str(rec.get("part_id") or "").startswith("catalog:"):
+        site = str(rec["part_id"])[len("catalog:"):].split("::", 1)[0]
+    return site
 
 
 def has_identifiers(query: str) -> bool:
@@ -204,9 +218,9 @@ def unmatched_words(records: list[dict], query: str) -> list[str]:
         return []
     sizes, rest = _query_sizes(canonical_names(query))
     words = _query_parts(rest if sizes else canonical_names(query))[1]
-    texts = [_identity_text(rec) for rec in records]
     words = [word for word in dict.fromkeys(words) if len(word) > 1]
-    missing = [[word for word in words if not _word_matches(word, text)] for text in texts]
+    missing = [[word for word in words if word in _WORD.findall(canonical_names(_asked_of(rec, query)).casefold())
+                and not _word_matches(word, _identity_text(rec))] for rec in records]
     return min(missing, key=len, default=words)
 
 
@@ -242,15 +256,12 @@ def live_relevant(rec: dict, query: str) -> bool:
     """
     if not query.strip() or "://" in query:  # an address asks for everything on its page
         return True
+    query = _asked_of(rec, query)
     identifiers, words = _query_parts(query)
     text = _identity_text(rec)
     if not all(pattern.search(text) for pattern in identifiers):
         return False
-    params = rec.get("params") if isinstance(rec.get("params"), dict) else {}
-    site = str(params.get("site") or "")
-    if not site and str(rec.get("part_id") or "").startswith("catalog:"):
-        site = str(rec["part_id"])[len("catalog:"):].split("::", 1)[0]
-    if identifiers and words and site in {"grabcad", "printables", "makerworld", "3dcontentcentral"}:
+    if identifiers and words and _site(rec) in {"grabcad", "printables", "makerworld", "3dcontentcentral"}:
         title_words = set(_WORD.findall(str(rec.get("title") or "").casefold()))
         if (_ACCESSORY_WORDS & title_words) - set(_WORD.findall(query.casefold())):
             return False
@@ -271,6 +282,7 @@ def live_relevant(rec: dict, query: str) -> bool:
 
 def score_record(rec: dict, query: str) -> int:
     """Rank exact identities ahead of neighboring sizes, preserving GUI scoring."""
+    query = _asked_of(rec, query)
     if rec.get("source") != "live":
         query = canonical_names(query)
         error = _size_error(rec, query)

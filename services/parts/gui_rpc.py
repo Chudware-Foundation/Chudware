@@ -46,69 +46,6 @@ _DOMAIN_LABELS: dict[str, str] = {
     "electromech": "Electro-Mechanical",
 }
 
-# Friendly labels for browser-catalog sites; adapters may also carry a ``label``
-# attribute which wins over this map.
-_SITE_LABELS: dict[str, str] = {
-    "mcmaster":         "McMaster-Carr",
-    "grabcad":          "GrabCAD",
-    "traceparts":       "TraceParts",
-    "amazon":           "Amazon Business",
-    "jlcpcb":           "JLCPCB",
-    "pcbway":           "PCBWay",
-    "misumi":           "MISUMI",
-    "lcsc":             "LCSC",
-    "digikey":          "DigiKey",
-    "snapeda":          "SnapEDA",
-    "content3d":        "3D ContentCentral",
-    "3dcontentcentral": "3D ContentCentral",
-    "homedepot":        "Home Depot",
-    "lowes":            "Lowe's",
-    "acehardware":      "Ace Hardware",
-    "grainger":         "Grainger",
-    "fastenal":         "Fastenal",
-    "harborfreight":    "Harbor Freight",
-    "tractorsupply":    "Tractor Supply",
-    "onlinemetals":     "OnlineMetals",
-    "metalsdepot":      "Metals Depot",
-    "printables":       "Printables",
-    "makerworld":       "MakerWorld",
-    "8020":             "80/20",
-    "acpcomposites":    "ACP Composites",
-    "anaheimautomation": "Anaheim Automation",
-    "applerubber":      "Apple Rubber",
-    "baileyhydraulics": "Bailey Hydraulics",
-    "batteryspace":     "BatterySpace",
-    "boschrexroth":     "Bosch Rexroth",
-    "cadenas":          "3Dfindit (CADENAS)",
-    "componentsearchengine": "Component Search Engine",
-    "coremarkmetals":   "Coremark Metals",
-    "cui":              "Same Sky (CUI)",
-    "datasheet4u":      "Datasheet4U",
-    "dfrobot":          "DFRobot",
-    "fibreglast":       "Fibre Glast",
-    "freecadlibrary":   "FreeCAD Library",
-    "futureelectronics": "Future Electronics",
-    "gbstandards":      "GB Standards",
-    "globaloring":      "Global O-Ring",
-    "hdsc":             "HDSC",
-    "hiwin":            "HIWIN",
-    "hydraforce":       "HydraForce",
-    "igus":             "igus",
-    "marcorubber":      "Marco Rubber",
-    "maxon":            "maxon",
-    "meanwell":         "MEAN WELL",
-    "orientalmotor":    "Oriental Motor",
-    "professionalplastics": "Professional Plastics",
-    "rockwest":         "Rock West Composites",
-    "seeedstudio":      "Seeed Studio",
-    "servocity":        "ServoCity",
-    "speedymetals":     "Speedy Metals",
-    "surpluscenter":    "Surplus Center",
-    "thk":              "THK",
-    "ultralibrarian":   "Ultra Librarian",
-    "wch":              "WCH",
-}
-
 # API pricing providers (the engine_oracle/parts_providers.py chain was deleted —
 # the C++ sourcing RPC owns pricing; this pane still shows/configures the
 # credential slots) and the credential fields each needs. Shown in the vendor pane as
@@ -289,7 +226,10 @@ def _record_to_item(rec: dict) -> dict:
     part_id = str(rec.get("part_id") or "")
     part_number = rec.get("designation") or ""
     if not part_number and part_id.startswith("catalog:") and "::" in part_id:
-        leaf = urllib.parse.urlsplit(part_id.split("::", 1)[1]).path.rstrip("/").rsplit("/", 1)[-1]
+        address = urllib.parse.urlsplit(part_id.split("::", 1)[1])
+        leaf = address.path.rstrip("/").rsplit("/", 1)[-1]
+        if address.query and re.search(r"\.(?:aspx?|php)$", leaf, re.I):
+            leaf = title  # "search.aspx?prod=LRS-50" names no part
         part_number = str(params.get("sku") or params.get("mpn") or params.get("part_number") or "") or re.sub(
             r"\.(?:html?|aspx?|php)$", "", urllib.parse.unquote(leaf), flags=re.I)
     if not part_number:
@@ -414,6 +354,7 @@ from .fabrication import prepare_packet
 from . import live_quotes
 from .fulfillment import dispatch_rank, US_DISTRIBUTION
 from .taxonomy import sites_for_query as _routed_sites
+from .vendor_names import SITE_LABELS as _SITE_LABELS, named_vendors as _named_vendors, without_vendor as _without_vendor
 
 
 def _family_size_options(records: list[dict]) -> None:
@@ -654,6 +595,9 @@ def _compute_routing(p: dict) -> dict:
     if len(route_sites) > 1:
         # GrabCAD holds the most solid models: behind every shop it ran out of time.
         route_sites = sorted(route_sites, key=lambda key: (key != "grabcad", key not in US_DISTRIBUTION))
+    if query and "://" not in query and not site and not category_id and domain != "reference":
+        # "LRS-50 mean well": whoever names a vendor wants that vendor asked, and first.
+        route_sites = list(dict.fromkeys([*_named_vendors(query), *route_sites]))
 
     vendor_query = query or (_browse_query(category_id) if category_id else "")
     return {"query": query, "category_id": category_id, "domain": domain, "site": site,
@@ -1246,6 +1190,7 @@ def _own_search_page(site: str, query: str) -> str:
         return ""
     if "://" in query:
         return query.strip() if query.startswith("https://") and site_of(query) == site else ""
+    query = _without_vendor(query, site)
     template = getattr(sys.modules[type(adapter).__module__], "SEARCH_URL_TMPL", "")
     if hasattr(adapter, "search_url"):
         url = str(adapter.search_url(query))

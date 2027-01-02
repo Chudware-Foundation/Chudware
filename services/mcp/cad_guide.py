@@ -3748,6 +3748,7 @@ def cad_guide_text(topic: str = "") -> str:
             "  vendors, in_stock), inspect facet_summary, then part_get(part_id).\n"
             "  A row with kind 'series' or 'category' and an address is not one part:\n"
             "  part_search(query=<address>) lists the part numbers in it.\n"
+            "  A vendor named in the query ('LRS-50 mean well') is asked first.\n"
             "  The part_search preview sheet labels match JSON row indices; use\n"
             "  the previews to select candidates, then confirm identity and\n"
             "  dimensions with part_get before acquiring.\n"

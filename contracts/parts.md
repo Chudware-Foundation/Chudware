@@ -630,3 +630,6 @@ is on the page, in the page's order. An address no adapter can open asks nobody.
 `part_acquire` on a page without a CAD file returns `{ok: false, reason: "datasheet_only", hint, url,
 datasheet_path}`. A model taken out of a ZIP keeps its own file name, in a `.cad-member-*` folder of its own.
 Thumbnails are PNG, JPEG or GIF; a vendor's WebP or AVIF is converted.
+
+A vendor named in an unscoped query ("LRS-50 mean well") is asked first, with the query less its name, and
+its results are scored without that name.

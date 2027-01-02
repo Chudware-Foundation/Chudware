@@ -31,6 +31,7 @@ from services.agent.request_context import owner_key
 from .registry import ProviderRegistry
 from .index import PartsIndex
 from .search_relevance import has_sizes, live_relevant, sort_key
+from .vendor_names import without_vendor
 
 log = logging.getLogger(__name__)
 
@@ -506,7 +507,7 @@ class PartsHub:
                     if not acquired or time.monotonic() >= deadline:
                         return
                 hits = provider.search(  # type: ignore[attr-defined]
-                    query, domain=domain, filters=filters)
+                    without_vendor(query, candidates[index][1]), domain=domain, filters=filters)
                 if not isinstance(hits, list):
                     out_q.put(("done", index, [], f"search returned {type(hits).__name__}"))
                 else:
