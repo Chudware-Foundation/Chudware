@@ -10,6 +10,7 @@
 #include <memory>
 #include <stdexcept>
 #include <unordered_map>
+#include <variant>
 
 #include <BRep_Builder.hxx>
 #include <BRepAdaptor_Curve.hxx>
@@ -66,6 +67,7 @@
 #include <gp_Trsf.hxx>
 #include <gp_XYZ.hxx>
 
+#include "doc/hlr_pairs.h"
 #include "doc/picks.h"
 #include "util/thread_pool.h"
 
@@ -255,15 +257,23 @@ bool edge_arc(const TopoDS_Edge& edge, double scale, std::array<double, 2> posit
 
 }  // namespace
 
-// One edge an HLR extraction pass drew, with the HLRBRep_Data edge index it was drawn from.
+// One edge an HLR extraction pass drew, with the HLRBRep_Data edge index it was drawn from. An
+// open drawing keeps all those of its views, and an edge of the kernel takes a kilobyte.
 struct HlrPiece {
-    TopoDS_Edge edge;
+    std::variant<std::array<std::array<double, 2>, 2>, TopoDS_Edge> line;  // the ends of a straight one
     int ie = 0;
+};
+
+// What source_json writes as the provenance record of a line.
+struct LineSource {
+    enum Kind { none, edge, outline, section } kind = none;
+    int body = 0;
+    int id = 0;  // of the face, unless the kind is `edge`
 };
 
 struct ViewLines {
     std::vector<HlrPiece> sharp, outline, smooth, hidden_sharp, hidden_outline;
-    std::vector<json> src;  // [HlrPiece::ie] -> provenance record
+    std::vector<LineSource> src;  // [HlrPiece::ie]
 };
 
 namespace {
@@ -288,6 +298,15 @@ void hlr_pieces(const Handle(HLRBRep_Data)& ds, int typ, bool visible,
             ed.Used(Standard_True);
         }
     }
+    const auto add = [&](const TopoDS_Edge& edge, int ie) {
+        if (edge.IsNull()) return;
+        if (BRepAdaptor_Curve(edge).GetType() != GeomAbs_Line) {
+            out.push_back({edge, ie});
+            return;
+        }
+        const auto ends = edge_to_polyline(edge, 0.0, 0.0);
+        out.push_back({std::array<std::array<double, 2>, 2>{ends[0], ends[1]}, ie});
+    };
     auto draw = [&](HLRBRep_EdgeData& ed, int ie, bool in_face) {
         bool todraw = in_face;
         if (!in_face) {
@@ -302,14 +321,12 @@ void hlr_pieces(const Handle(HLRBRep_Data)& ds, int typ, bool visible,
         if (visible) {
             for (it.InitVisible(ed.Status()); it.MoreVisible(); it.NextVisible()) {
                 it.Visible(sta, tolsta, end, tolend);
-                TopoDS_Edge e = HLRBRep::MakeEdge(ed.Geometry(), sta, end);
-                if (!e.IsNull()) out.push_back({e, ie});
+                add(HLRBRep::MakeEdge(ed.Geometry(), sta, end), ie);
             }
         } else {
             for (it.InitHidden(ed.Status()); it.MoreHidden(); it.NextHidden()) {
                 it.Hidden(sta, tolsta, end, tolend);
-                TopoDS_Edge e = HLRBRep::MakeEdge(ed.Geometry(), sta, end);
-                if (!e.IsNull()) out.push_back({e, ie});
+                add(HLRBRep::MakeEdge(ed.Geometry(), sta, end), ie);
             }
         }
     };
@@ -386,10 +403,15 @@ json sid_at(const std::vector<std::string>& sids, int id) {
 }
 
 // The provenance record documented on project_view (drawing.h).
-json source_ref(bool is_edge, int body, int id, const SourceTopology* topo) {
-    json src = {{"kind", is_edge ? "edge" : "outline"}, {"body", body},
-                {is_edge ? "edge_id" : "face_id", id}};
-    if (!topo) return src;
+json source_json(const LineSource& line, const std::vector<SourceTopology>* topology) {
+    if (line.kind == LineSource::none) return json(nullptr);
+    const bool is_edge = line.kind == LineSource::edge;
+    const int id = line.id;
+    json src = {{"kind", is_edge ? "edge" : line.kind == LineSource::section ? "section" : "outline"},
+                {"body", line.body}, {is_edge ? "edge_id" : "face_id", id}};
+    const auto index = static_cast<std::size_t>(line.body - 1);
+    if (!topology || index >= topology->size()) return src;
+    const SourceTopology* topo = &(*topology)[index];
     src["sid"] = sid_at(is_edge ? topo->edge_sids : topo->face_sids, id);
     json face_ids = json::array();
     if (!is_edge)
@@ -403,35 +425,31 @@ json source_ref(bool is_edge, int body, int id, const SourceTopology* topo) {
     return src;
 }
 
-// The source face a section cut-plane edge lies on, as a "section" provenance record. Null when
-// `e` is not one of the cut's generated edges.
-json cut_face_ref(const TopoDS_Shape& e, const BodyTrace& tr, const SourceTopology* topo) {
-    if (e.IsNull() || !tr.cut_face.IsBound(e)) return json(nullptr);
+// The source face a section cut-plane edge lies on. None when `e` is not one of the cut's
+// generated edges.
+LineSource cut_face_ref(const TopoDS_Shape& e, const BodyTrace& tr) {
+    if (e.IsNull() || !tr.cut_face.IsBound(e)) return {};
     const int id = tr.faces.FindIndex(tr.cut_face.Find(e));
-    if (id == 0) return json(nullptr);
-    json src = source_ref(false, tr.body, id, topo);
-    src["kind"] = "section";
-    return src;
+    return id == 0 ? LineSource{} : LineSource{LineSource::section, tr.body, id};
 }
 
 // Source of one HLR outliner edge. The outliner keeps every source edge it did not split (same
 // TShape) and records the rest in its NewSOldS history: a split piece -> its source edge, a
-// silhouette / internal outline -> the source face it lies on. Null when neither leads to the
+// silhouette / internal outline -> the source face it lies on. None when neither leads to the
 // source (an edge the section cut generated on its plane).
-json trace_edge(const TopoDS_Shape& e, const HLRTopoBRep_Data& tds, const BodyTrace& tr,
-                const SourceTopology* topo) {
-    if (const int id = traced_id(e, tr.edges, tr)) return source_ref(true, tr.body, id, topo);
-    json cut = cut_face_ref(e, tr, topo);
-    if (!cut.is_null()) return cut;
+LineSource trace_edge(const TopoDS_Shape& e, const HLRTopoBRep_Data& tds, const BodyTrace& tr) {
+    if (const int id = traced_id(e, tr.edges, tr)) return {LineSource::edge, tr.body, id};
+    const LineSource cut = cut_face_ref(e, tr);
+    if (cut.kind != LineSource::none) return cut;
     const TopoDS_Shape old = tds.NewSOldS(e);
-    if (old.IsNull() || old.IsSame(e)) return json(nullptr);
+    if (old.IsNull() || old.IsSame(e)) return {};
     if (old.ShapeType() == TopAbs_EDGE) {
-        if (const int id = traced_id(old, tr.edges, tr)) return source_ref(true, tr.body, id, topo);
-        return cut_face_ref(old, tr, topo);
+        if (const int id = traced_id(old, tr.edges, tr)) return {LineSource::edge, tr.body, id};
+        return cut_face_ref(old, tr);
     } else if (old.ShapeType() == TopAbs_FACE) {
-        if (const int id = traced_id(old, tr.faces, tr)) return source_ref(false, tr.body, id, topo);
+        if (const int id = traced_id(old, tr.faces, tr)) return {LineSource::outline, tr.body, id};
     }
-    return json(nullptr);
+    return {};
 }
 
 struct HlrLayers {
@@ -447,6 +465,9 @@ struct LoadedView {
     bool outlined = true;                 // every shape has its outlines
     std::vector<int> front;               // see find_fronts
     std::vector<int> bodies;              // the body of each shape in `algo`
+    std::unique_ptr<EdgePairs> pairs;     // once updated; null when the kernel keeps them
+
+    void update() { pairs = EdgePairs::update(*algo); }
 };
 
 // For each body, another of the same part that stands exactly in front of it along the line of
@@ -647,10 +668,13 @@ void hide(LoadedView& view) {
         if (ds->FDataArray().ChangeValue(order[k]).Hiding())
             hiding[owner[order[k]]].push_back(order[k]);
 
+    const auto meet = [&](int i, int j) { return may_hide(shape[i]->MinMax(), shape[j]->MinMax()); };
     const auto hide_behind = [&](int i, int j) {
-        int v1, v2, e1, e2, f1, f2;
+        int v1, v2, e1, e2, f1, f2, e3, e4;
+        shape[j]->Bounds(v1, v2, e3, e4, f1, f2);
         shape[i]->Bounds(v1, v2, e1, e2, f1, f2);
         if (e2 < e1) return;
+        bool opened = false;
         ds->InitBoundSort(shape[i]->MinMax(), e1, e2);
         HLRBRep_Hider hider(ds);
         for (const int f : hiding[j]) {
@@ -660,25 +684,29 @@ void hide(LoadedView& view) {
             for (int e = e1; e <= e2; ++e) {
                 HLRBRep_EdgeData& edge = ds->EDataArray().ChangeValue(e);
                 if (edge.Status().AllHidden() || !may_hide(edge.MinMax(), front)) continue;
+                if (view.pairs && !opened) view.pairs->open({e1, e2}, {e3, e4});
+                opened = true;
+                if (view.pairs) view.pairs->open_face(ds->FDataArray().ChangeValue(f));
                 hider.Hide(f, view.tools);
+                if (view.pairs) view.pairs->close_face();
                 break;
             }
         }
+        if (view.pairs && opened) view.pairs->close(i < j && meet(j, i));
     };
     algo.Select();
     algo.InitEdgeStatus();
     for (int i = 1; i <= n; ++i) hide_behind(i, i);
     for (int i = 1; i <= n; ++i)
         for (int j = 1; j <= n; ++j)
-            if (i != j && may_hide(shape[i]->MinMax(), shape[j]->MinMax()))
-                hide_behind(i, j);
+            if (i != j && meet(i, j)) hide_behind(i, j);
+    view.pairs.reset();
 }
 
 // Gives every body with another in front of it (find_fronts) that one's lines, as its own edges.
 // first[b] and last[b] are the data edges of body b.
 void add_lines_behind(ViewLines& out, const std::vector<int>& front, const std::vector<int>& first,
-                      const std::vector<int>& last, const std::vector<BodyTrace>& traces,
-                      const std::vector<SourceTopology>* topology) {
+                      const std::vector<int>& last, const std::vector<BodyTrace>& traces) {
     std::vector<std::vector<int>> behind(front.size());
     std::vector<int> shift(front.size(), 0), owner(out.src.size(), 0);
     for (std::size_t b = 0; b < front.size(); ++b)
@@ -688,17 +716,10 @@ void add_lines_behind(ViewLines& out, const std::vector<int>& front, const std::
         if (f < 0 || last[f] < first[f]) continue;
         behind[f].push_back(static_cast<int>(b));
         shift[b] = static_cast<int>(out.src.size()) - first[f];
-        const SourceTopology* topo = topology && b < topology->size() ? &(*topology)[b] : nullptr;
         for (int e = first[f]; e <= last[f]; ++e) {
-            json src = out.src[e];
-            if (!src.is_null()) {
-                const bool is_edge = src.contains("edge_id");
-                const json kind = src["kind"];
-                src = source_ref(is_edge, traces[b].body,
-                                 src[is_edge ? "edge_id" : "face_id"].get<int>(), topo);
-                src["kind"] = kind;
-            }
-            out.src.push_back(std::move(src));
+            LineSource src = out.src[e];
+            if (src.kind != LineSource::none) src.body = traces[b].body;
+            out.src.push_back(src);
             owner.push_back(static_cast<int>(b));
         }
     }
@@ -707,7 +728,7 @@ void add_lines_behind(ViewLines& out, const std::vector<int>& front, const std::
         for (std::size_t k = 0, n = pieces->size(); k < n; ++k) {
             const HlrPiece piece = (*pieces)[k];
             for (const int b : behind[owner[piece.ie]])
-                pieces->push_back({piece.edge, piece.ie + shift[b]});
+                pieces->push_back({piece.line, piece.ie + shift[b]});
         }
         std::stable_sort(pieces->begin(), pieces->end(), [&](const HlrPiece& a, const HlrPiece& b) {
             return owner[a.ie] < owner[b.ie];
@@ -717,14 +738,13 @@ void add_lines_behind(ViewLines& out, const std::vector<int>& front, const std::
 
 // The lines a finished HLR left, each with its source (traces[b] routes body b back to its
 // source).
-ViewLines collect_lines(const LoadedView& view, const std::vector<BodyTrace>& traces,
-                        const std::vector<SourceTopology>* topology) {
+ViewLines collect_lines(const LoadedView& view, const std::vector<BodyTrace>& traces) {
     const Handle(HLRBRep_Algo)& algo = view.algo;
     ViewLines out;
     Handle(HLRBRep_Data) ds = algo->DataStructure();
     if (ds.IsNull()) return out;
 
-    out.src.assign(static_cast<std::size_t>(ds->NbEdges()) + 1, json(nullptr));
+    out.src.resize(static_cast<std::size_t>(ds->NbEdges()) + 1);
     std::vector<int> first(traces.size(), 1), last(traces.size(), 0);
     const int nshapes = std::min(algo->NbShapes(), static_cast<int>(view.bodies.size()));
     for (int i = 1; i <= nshapes; ++i) {
@@ -739,10 +759,9 @@ ViewLines collect_lines(const LoadedView& view, const std::vector<BodyTrace>& tr
         // offset by the shape's first edge index.
         TopTools_IndexedMapOfShape local;
         TopExp::MapShapes(outliner->OutLinedShape(), TopAbs_EDGE, local);
-        const SourceTopology* topo = topology && body < topology->size() ? &(*topology)[body] : nullptr;
         for (int k = 1; k <= local.Extent() && e1 + k - 1 <= e2; ++k)
             out.src[static_cast<std::size_t>(e1 + k - 1)] =
-                trace_edge(local(k), outliner->DataStructure(), traces[body], topo);
+                trace_edge(local(k), outliner->DataStructure(), traces[body]);
     }
 
     hlr_pieces(ds, 5, true, out.sharp);
@@ -751,23 +770,23 @@ ViewLines collect_lines(const LoadedView& view, const std::vector<BodyTrace>& tr
     hlr_pieces(ds, 5, false, out.hidden_sharp);
     hlr_pieces(ds, 2, false, out.hidden_outline);
     if (std::any_of(view.front.begin(), view.front.end(), [](int f) { return f >= 0; }))
-        add_lines_behind(out, view.front, first, last, traces, topology);
+        add_lines_behind(out, view.front, first, last, traces);
     return out;
 }
 
 // The lines of a view whose outlines are known; `updated` when its algo has been updated.
-ViewLines finish_view(LoadedView& view, bool updated, const std::vector<BodyTrace>& traces,
-                      const std::vector<SourceTopology>* topology) {
-    if (!updated) view.algo->Update();
+ViewLines finish_view(LoadedView& view, bool updated, const std::vector<BodyTrace>& traces) {
+    if (!updated) view.update();
     hide(view);
-    return collect_lines(view, traces, topology);
+    return collect_lines(view, traces);
 }
 
 // `lines` as sheet-mm polylines + analytic arcs, each carrying its source. Draws the sets
 // project_view has always drawn: visible = sharp + outline + smooth-G1, hidden = sharp +
 // outline; arcs from the sharp and outline sets of both layers.
-void draw_lines(const ViewLines& lines, double scale, std::array<double, 2> position,
-                double lin_defl, double ang_defl, bool show_hidden, HlrLayers& out) {
+void draw_lines(const ViewLines& lines, const std::vector<SourceTopology>* topology, double scale,
+                std::array<double, 2> position, double lin_defl, double ang_defl, bool show_hidden,
+                HlrLayers& out) {
     const double s = scale > 1e-6 ? scale : 1e-6;
     auto emit = [&](const std::vector<HlrPiece>& pieces, bool visible, bool with_arcs) {
         auto& pls = visible ? out.visible : out.hidden;
@@ -777,12 +796,16 @@ void draw_lines(const ViewLines& lines, double scale, std::array<double, 2> posi
         chudware::pool::shared().parallel_for(
             static_cast<int>((pieces.size() + block - 1) / block), [&](int b) {
                 const std::size_t end = std::min(pieces.size(), (b + 1) * block);
-                for (std::size_t i = b * block; i < end; ++i)
-                    points[i] = edge_to_polyline(pieces[i].edge, lin_defl / s, ang_defl);
+                for (std::size_t i = b * block; i < end; ++i) {
+                    if (const auto* ends = std::get_if<0>(&pieces[i].line))
+                        points[i].assign(ends->begin(), ends->end());
+                    else
+                        points[i] = edge_to_polyline(std::get<1>(pieces[i].line), lin_defl / s, ang_defl);
+                }
             });
         for (std::size_t i = 0; i < pieces.size(); ++i) {
             const HlrPiece& p = pieces[i];
-            const json& src = lines.src[static_cast<std::size_t>(p.ie)];
+            json src = source_json(lines.src[static_cast<std::size_t>(p.ie)], topology);
             auto& pl = points[i];
             if (pl.size() >= 2) {
                 for (auto& q : pl) q = {q[0] * scale + position[0], q[1] * scale + position[1]};
@@ -790,8 +813,9 @@ void draw_lines(const ViewLines& lines, double scale, std::array<double, 2> posi
                 srcs.push_back(src);
             }
             json arc;
-            if (with_arcs && edge_arc(p.edge, scale, position, visible ? "visible" : "hidden", arc)) {
-                arc["src"] = src;
+            const auto* curve = with_arcs ? std::get_if<1>(&p.line) : nullptr;
+            if (curve && edge_arc(*curve, scale, position, visible ? "visible" : "hidden", arc)) {
+                arc["src"] = std::move(src);
                 out.arcs.push_back(std::move(arc));
             }
         }
@@ -1004,10 +1028,10 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
         ViewLines own;
         if (!lines) {
             LoadedView hlr = load_outlines(search_outlines(shapes, ax));
-            own = finish_view(hlr, false, traces_of(shapes), topology);
+            own = finish_view(hlr, false, traces_of(shapes));
             lines = &own;
         }
-        draw_lines(*lines, scale, position, lin_defl, ang_defl, show_hidden, layers);
+        draw_lines(*lines, topology, scale, position, lin_defl, ang_defl, show_hidden, layers);
         std::vector<std::vector<std::array<double, 2>>>& visible = layers.visible;
         std::vector<std::vector<std::array<double, 2>>>& hidden = layers.hidden;
 
@@ -1040,8 +1064,7 @@ json project_view(const std::vector<TopoDS_Shape>& shapes,
 }
 
 std::vector<std::shared_ptr<const ViewLines>> hide_lines(
-    const std::vector<TopoDS_Shape>& shapes, const std::vector<std::string>& orientations,
-    const std::vector<SourceTopology>* topology) {
+    const std::vector<TopoDS_Shape>& shapes, const std::vector<std::string>& orientations) {
     // The outlines that can share the pool come first, for every view. Then each view is finished
     // on a worker while the rest of the next one's outlines are searched here, a view at an angle
     // first: most bodies overlap in it, so it takes longest. The tasks own what they use, so one
@@ -1050,14 +1073,11 @@ std::vector<std::shared_ptr<const ViewLines>> hide_lines(
         std::vector<LoadedView> hlr;
         std::vector<BodyTrace> traces;
         std::vector<std::shared_ptr<const ViewLines>> out;
-        std::vector<SourceTopology> topology;
     };
     const auto work = std::make_shared<Work>();
     work->hlr.resize(orientations.size());
     work->out.resize(orientations.size());
     work->traces = traces_of(shapes);
-    if (topology) work->topology = *topology;
-    const bool traced = topology != nullptr;
     std::vector<std::pair<std::size_t, gp_Ax2>> views;
     for (std::size_t i = 0; i < orientations.size(); ++i) {
         Vec3 view_dir, screen_x;
@@ -1078,13 +1098,13 @@ std::vector<std::shared_ptr<const ViewLines>> hide_lines(
         try {
             work->hlr[i] = load_outlines(std::move(searches[i]));
             if (!work->hlr[i].outlined) {  // searches contours again, so not beside this loop
-                work->hlr[i].algo->Update();
+                work->hlr[i].update();
                 updated = true;
             }
         } catch (...) { continue; /* left out; project_view reports it */ }
-        tasks.push_back(chudware::pool::shared().submit([work, i = i, updated, traced] {
+        tasks.push_back(chudware::pool::shared().submit([work, i = i, updated] {
             work->out[i] = std::make_shared<const ViewLines>(finish_view(
-                work->hlr[i], updated, work->traces, traced ? &work->topology : nullptr));
+                work->hlr[i], updated, work->traces));
             work->hlr[i] = LoadedView{};
         }));
     }
@@ -1432,7 +1452,7 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
                 }
             });
             LoadedView hlr = load_outlines(search_outlines(made->bodies, ax));
-            made->lines = finish_view(hlr, false, traces, topology);
+            made->lines = finish_view(hlr, false, traces);
             cut = made;
             if (kept) *kept = cut;
         }
@@ -1471,7 +1491,7 @@ json project_section(const std::vector<TopoDS_Shape>& shapes, const json& plane,
 
         const double lin_defl = 0.05, ang_defl = 0.35;
         HlrLayers layers;
-        draw_lines(cut->lines, scale, position, lin_defl, ang_defl, show_hidden, layers);
+        draw_lines(cut->lines, topology, scale, position, lin_defl, ang_defl, show_hidden, layers);
         std::vector<std::vector<std::array<double, 2>>>& visible = layers.visible;
         std::vector<std::vector<std::array<double, 2>>>& hidden = layers.hidden;
 

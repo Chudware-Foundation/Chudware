@@ -643,12 +643,41 @@ four times. Four views, MB above the start, with tcmalloc as in the releases:
 | Peak in the engine service | 484 | 319 | 1,046 | 1,046 |
 | Kept by the open drawing, free memory released | 331 | 194 | 609 | 351 |
 
-The peak at 600 components is set while the kernel projects the last view: it keeps two bits for every pair of
-edges, 500 MB there, and this part grows with the square of the edges.
+The peak at 600 components was set while the kernel projected the last view. The next section removes that.
 
 The time is the same within 4% for reading a sheet and 5% shorter for adding the views. 140 random parts and assemblies, real parts and plates with many holes,
 in 1 to 4 views with sections, details, other scales and positions, gave the same replies and the same
 SVG, DXF and PDF files.
+
+#### The kernel's table of edge pairs
+
+While the kernel hides lines it keeps two bits for every pair of edges of a view: 400 MB for the 40,000 edges of 600
+small parts, four times that for twice the parts, and `drawing_make` works out its views side by side. But `hide` only
+compares two bodies at a time, and the kernel then reads and writes nothing but their pairs and those within the body
+in front. `EdgePairs` (`core/doc/hlr_pairs.h`) gives the kernel a table with just those rows, and keeps the bits of two
+bodies that come back the other way round. The table is a private part of the kernel, so this holds for the version
+that is pinned. With any other one, or a debug build of it on Windows, the kernel keeps its own.
+
+An open drawing also kept every line of its views as an edge of the kernel, about a kilobyte each, and the source of
+every line as JSON, 600 bytes. A straight line is now its two ends, and a source three numbers. An export frees the
+JSON of the sheet before it writes the file.
+
+Anonymous and shared memory of a daemon with tcmalloc in MB, 24 at the start, for `drawing_make` with four views:
+
+| | 300 components before | after | 600 before | after | 1,000 before | after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Peak | 581-599 | 232-239 | 1,720-1,758 | 425-429 | 4,443 | 673 |
+| Open and idle | 202-207 | 143-145 | 332-334 | 207-223 | 502 | 302 |
+| Drawing and assembly closed | 87-89 | 93-94 | 97-100 | 99-100 | 103 | 108 |
+
+The assembly alone takes about 55. Four views of 600 components with hidden lines, added one at a time, reached 955
+and now 384. Reading that sheet went from 1,053-1,112 to 745-748, a DXF of it from 1,002-1,014 to 670. What is left of
+the peak is the kernel's own data for the four views. The time is the same within the noise, and shorter with 1,000
+components (19.7 s of CPU time instead of 22.9).
+
+The sheets and their SVG, DXF and PDF files are the same to the last byte for 156 random assemblies with 1 to 24
+tilted, touching and overlapping parts (1,716 views, sections and details, 254,000 lines), for 16 real parts, and for
+plates with up to 200 holes and pins in them.
 
 ### Exporting a drawing of a large assembly
 
@@ -2858,7 +2887,7 @@ can evict a cache or stop an ongoing study at its next checkpoint.
 | Modeling and selection | A solved document owns measurements. Changing the solve invalidates them. Material, density, requested filters, ambiguity and ownership are evaluated for the current request. The faces that measurements look up are kept for up to 65,536 faces in all, and the descriptions of up to 64 planes. |
 | Undo | Each stack targets 256 MiB. Local edits can share the unchanged ends of an immutable JSON snapshot with one full copy. Older mechanical entries can spill to an ephemeral journal. The latest stays in RAM. Electronics keeps at least the most recent ten entries, subject to availability. |
 | Assembly displays | The previous result pins the local meshes and identifies byte ranges for unchanged components. Changed chunks are encoded separately. A save still needs a contiguous archive entry. Idle loaded components, parsed documents and local meshes each use at most 128 MiB or 1/16 of the engine budget, whichever is smaller, by estimate. Trimming under pressure discards idle entries, and so does having no document open for two minutes. |
-| Drawings | Up to 48 projected views, for the current state of each open source. An edit or the close of the source drops the older ones. |
+| Drawings | Projected views in up to 128 MiB, for the current state of each open source. The ones last used longest ago go first. An edit or the close of the source drops the older ones. An open drawing also keeps the lines of its views, packed, and the cut bodies of up to eight sections. |
 | KiCad | Cached tables, symbol summaries and footprint lists have separate estimated budgets of 2, 32 and 16 MiB. A file stamp change invalidates a lookup. Active readers hold immutable entries. Symbol resolution loads the selected definition and its ancestors. |
 | Local IPC | Readers scan only new bytes and release excess input capacity after consuming large frames. Ordinary buffers can keep 64 KiB. A partial line or queued replies can still require more space. The Windows worker pipe uses 64 KiB buffers. |
 | Incremental builds | Adjacent checkpoints share unchanged blocks of up to 32 entries, individual entries and tool records. The ordered lists of bodies, statuses and tools share their unchanged blocks too. A face or edge owner table takes eight bytes a row, and there is one for each state of a body. Current writers emit one snapshot at a time. The reader decodes integer columns directly into arrays. For older files it locates the snapshot array first, then restores it once the referenced tables are available. |

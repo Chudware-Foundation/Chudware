@@ -1072,7 +1072,10 @@ std::string build_dxf(const DxfDocument& doc, int* entity_count) {
     const bool other_units = doc.insunits > 0 && doc.insunits <= 20 && doc.insunits != 4;
     if (!doc.acis.empty() || other_units) return r2000::Writer(doc).build(entity_count);
     Out o;
-    o.s.reserve(1 << 16);
+    // About the length of the lines' text, which would otherwise be copied each time it has doubled.
+    std::size_t length = 1 << 16;
+    for (const auto& pl : doc.polylines) length += 150 + 70 * pl.pts.size();
+    o.s.reserve(length);
     header(o, doc);
     tables(o, doc);
     const int n = entities(o, doc);
