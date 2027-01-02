@@ -5948,3 +5948,9 @@ movement differs by more than 2 % from the linear one it also gives `steady_load
 
 Bolted studies give the fields of "The pull of a bolted cover" and "Pull of bolted covers with friction" also where joints had gaps that the bolts
 closed. They are left out where gaps that the load closes take up more than 5 % of the movement.
+
+## Sheets that come to rest on a stop (append-only, 2027-01-02)
+
+Contact studies without heat, with bolts or without, give `summary.max_disp_large_movement_mm`, `stretch_force_n` and the warning `large_movement:` also where gaps
+that the load closes take up more than 5 % of the movement. They give them too where the movement changes by less than 2 % but the supports carry more than a tenth
+of the load besides. Where that could not be worked out the warning comes alone. A clamped face is one that the bolts press together before the load comes.

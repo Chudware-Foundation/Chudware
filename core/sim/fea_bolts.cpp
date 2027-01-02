@@ -625,6 +625,12 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
         std::map<int, Eigen::Vector3d> held;  // with solved friction: by each face, the whole
         for (std::size_t p = 0; p < contact_springs.size(); ++p) {
             const ContactSpring& s = contact_springs[p];
+            if (!(tight.clamp.at(s.group) > 0.0)) continue;  // it slides where only the load presses it on
+            if (!last.large->grip_n.empty()) {  // the whole of it, so without what the tightening left there
+                pulled.grip[p] = last.large->grip_n[p];
+                held.try_emplace(s.group, Eigen::Vector3d::Zero()).first->second += pulled.grip[p] - tight.grip[p];
+                continue;
+            }
             if (!(service.press[p] > 0.0) || (!solved_friction && p < loaded.slides.size() && loaded.slides[p])) continue;
             Eigen::Vector3d more = Eigen::Vector3d::Zero();
             for (const std::vector<double>* moved : {&last.large->more_mm, &last.large->linear_mm}) {

@@ -150,6 +150,7 @@ struct FeaStaticResult {
     bool buckles_before_touching = false;  // buckles_at is that of the parts as they stand before the first gap closes, and they get there first
     // With `pressed`: what the movement of the part does to how it carries the load. Empty when it was not found.
     std::optional<LargeMovement> large;
+    bool large_unknown = false;  // a gap closes or opens under the load, and the balance of the part that moves did not settle
     std::vector<double> displacement;    // n*3, row-major (node i -> [3i,3i+1,3i+2]) mm
     std::vector<double> disp_magnitude;  // n,  ||u|| per node, mm
     std::vector<double> von_mises;       // n,  node-averaged von Mises stress, MPa
