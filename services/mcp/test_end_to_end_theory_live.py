@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -718,6 +719,26 @@ def test_a_post_buckles_before_its_sleeve_takes_the_load(tools, gap, helped):
     assert out["summary"]["buckling_load_factor"] == pytest.approx(alone, rel=0.02)
     assert out["summary"]["min_fos"] is None
     assert any(text.startswith("buckles_under_this_load") and "before it gets help" in text for text in out["warnings"])
+
+
+@pytest.mark.parametrize("pull, cycle, times", [(-1, "reversed", 1), (1, "reversed", 1), (1, "zero_based", None), (1, {"load_type": "ratio", "load_ratio": -0.4}, 0.4)])
+def test_a_load_cycle_says_when_either_end_buckles_the_part(tools, pull, cycle, times):
+    """Euler for a post that is pulled and pushed. A load that only pulls never buckles it."""
+    side, length, load = 10, 300, 7000
+    euler = math.pi**2 * 2e5 * side**4 / 12 / (4 * length**2)
+    cycle = cycle if isinstance(cycle, dict) else {"load_type": cycle}
+    out = _run(tools, "run_fea_fatigue", doc_id=_part(tools, f"pulled and pushed {pull} {cycle}", _box("Post", (side, side, length), (0, 0, 0))), fixtures=["-z"],
+               material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 250, "ultimate_mpa": 400, "endurance_mpa": 200},
+               loads=[{"face": "+z", "force": [0, 0, pull * load]}], kf=1.0, **cycle)
+    said = [text for text in out.get("warnings", []) if "buckl" in text.split(":")[0]]
+    if times is None:
+        assert not said and out["regime"] != "not_valid"
+        return
+    factor = euler / (times * load)
+    warning, = said
+    assert float(re.search(r"at ([\d.]+) times", warning).group(1)) == pytest.approx(factor, rel=0.01)
+    assert warning.startswith("buckles_under_this_load" if factor <= 1 else "near_buckling")
+    assert (out["regime"] == "not_valid") == (factor <= 1)
 
 
 @pytest.mark.parametrize("length", [200, 300, 500])

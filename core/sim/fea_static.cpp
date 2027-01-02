@@ -2653,6 +2653,15 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             res.large = large_movement(points, tets, free, n_free, pressed->nodal_forces, stiffness, moved, solve, nthreads);
         prof.mark("large-movement check");
         if (cancelled()) return;
+        if (pressed->reverses && pressed->held_heat_mpa.empty()) {
+            SteadyLoad back = *pressed;
+            for (double& f : back.nodal_forces) f = -f;
+            for (FeaPressureFacet& facet : back.pressure) facet.mpa = -facet.mpa;
+            for (LeverArm& arm : back.arms) arm.stiffness = -arm.stiffness;
+            std::vector<double> other_way = moved;
+            for (double& u : other_way) u = -u;
+            res.buckles_reversed = PressedPart(points, tets, free, n_free, back, stiffness, other_way, nthreads).buckles_at(by..., cancelled);
+        }
         const PressedPart part(points, tets, std::move(free), n_free, *pressed, stiffness, moved, nthreads);
         res.buckles_at = part.buckles_at(by..., cancelled);
         prof.mark("buckling check");

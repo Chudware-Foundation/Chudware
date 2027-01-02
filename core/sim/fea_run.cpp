@@ -6697,7 +6697,8 @@ static nlohmann::json fea_run_static_impl(
     json bolt_report;
     chudware::sim::FeaPlasticReport plastic_report;
     // The stress is that of the part as it stands unloaded. One that is pressed hard gives way sideways first, and the stress does not show it.
-    const SteadyLoad pressed{solved_forces, pressure_report.facets, pressure_report.arms, Eigen::Vector3d::Zero(), element_materials.held_heat_mpa};
+    const SteadyLoad pressed{solved_forces,   pressure_report.facets,        pressure_report.arms, Eigen::Vector3d::Zero(),
+                             element_materials.held_heat_mpa, study.value("reverses", false)};
     contact_solver_opts.pressed = &pressed;
     // Three routes, ONE kernel: the plastic one subsumes contact (its active-set loop
     // runs inside each load increment), so an elastic-plastic contact study is a
@@ -8230,6 +8231,7 @@ static nlohmann::json fea_run_static_impl(
         withhold_safety_factor(out, "Not valid: the parts touch at too few points of the mesh");
     if (!loose_at.no_verdict.empty()) withhold_safety_factor(out, loose_at.no_verdict);
     if (buckles_at) out["summary"]["buckling_load_factor"] = *buckles_at < 100.0 ? json(round_nd(*buckles_at, 3)) : json();
+    if (r.buckles_reversed) out["summary"]["buckling_load_factor_reversed"] = *r.buckles_reversed < 100.0 ? json(round_nd(*r.buckles_reversed, 3)) : json();
     if (buckles_at && *buckles_at < kFarFromBuckling && !movement.no_margin()) {
         char text[640];
         if (plastic_enabled) {

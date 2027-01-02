@@ -373,6 +373,21 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
         const auto range_from_zero = [&](std::size_t zero, std::size_t to) {
             ranges.push_back({zero, to, states[to].von_mises});
         };
+        const bool reverses = lmin < 0.0 && lmax > 0.0;
+        // The warning about buckling of the load that comes closest to it. Each solve warns about its own.
+        double buckles = std::numeric_limits<double>::infinity();  // at how many times that load
+        const auto buckling_warning = [](const json& w) {
+            const std::string text = w.is_string() ? w.get<std::string>() : "";
+            return text.rfind("near_buckling:", 0) == 0 || text.rfind("buckles_under_this_load:", 0) == 0;
+        };
+        const auto forget_buckling = [&] {
+            if (st.contains("warnings") && st["warnings"].is_array())
+                st["warnings"].erase(std::remove_if(st["warnings"].begin(), st["warnings"].end(), buckling_warning), st["warnings"].end());
+        };
+        const auto factor_in = [](const json& result, const char* name) {
+            const auto at = result["summary"].find(name);
+            return at != result["summary"].end() && at->is_number() ? at->get<double>() : std::numeric_limits<double>::infinity();
+        };
         if (solve_ends) {
             const bool high_first = std::abs(lmax) >= std::abs(lmin);
             // The larger end first: its loads are never zero.
@@ -397,6 +412,7 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                 const double applied = factor == 0.0 ? 1e-6 * std::max(std::abs(lmin), std::abs(lmax)) : factor;
                 json at = at_load(study, applied), more;
                 at["stress_rate"] = true;
+                if (reverses) at["reverses"] = true;
                 at["bolt_rims"] = false;  // they serve the pressure between the parts, which no life comes from
                 at["inside_cycle"] = factor != lmin && factor != lmax;
                 if (!states.empty()) {
@@ -431,19 +447,22 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
                 }
                 for (const SolvedLoad& none : loads)
                     if (none.factor == 0.0 && !bolted) range_from_zero(none.state, states.size() - 1);
+                const double closest = buckles, here = factor_in(result, "buckling_load_factor");
+                buckles = std::min(buckles, here);
                 moved.push_back(result["displacement"]);
                 moved_states.push_back(states.size() - 1);
                 if (states.size() == 1) return true;
                 // A warning that only this state has. The code before the colon tells them apart.
                 if (more.contains("warnings") && more["warnings"].is_array()) {
                     if (!st.contains("warnings") || !st["warnings"].is_array()) st["warnings"] = json::array();
+                    if (here < closest) forget_buckling();
                     const auto code = [](const json& w) {
                         const std::string text = w.is_string() ? w.get<std::string>() : w.dump();
                         return text.substr(0, text.find(':'));
                     };
                     for (const json& w : more["warnings"])
                         if (std::none_of(st["warnings"].begin(), st["warnings"].end(),
-                                         [&](const json& have) { return code(have) == code(w); }))
+                                         [&](const json& have) { return code(have) == code(w) || (buckling_warning(have) && buckling_warning(w)); }))
                             st["warnings"].push_back(w);
                 }
                 for (const char* name : kMarkBlocks)
@@ -478,12 +497,33 @@ nlohmann::json fea_run_fatigue(const nlohmann::json& study) {
             double factor = 1.0;
             if (states.empty()) {
                 states.emplace_back();
-                if (json failed = solve(study, "", st, states[0]); !failed.is_null()) return failed;
+                json at = study;
+                if (reverses) at["reverses"] = true;
+                if (json failed = solve(at, "", st, states[0]); !failed.is_null()) return failed;
                 ease(st, states[0], nullptr);
             } else {
                 factor = std::abs(lmax) >= std::abs(lmin) ? lmax : lmin;
             }
             if (welded) weld_states = {{weld_states[0].sites, lmin / factor}, {weld_states[0].sites, lmax / factor}};
+            // The load that was solved warns about itself. The other end of the cycle can be closer to buckling.
+            buckles = factor_in(st, "buckling_load_factor");
+            for (const double end : {lmin / factor, lmax / factor}) {
+                const double at = end > 0.0 ? factor_in(st, "buckling_load_factor") / end : end < 0.0 ? factor_in(st, "buckling_load_factor_reversed") / -end : buckles;
+                if (!(at < 0.999 * buckles)) continue;
+                buckles = at;
+                if (at >= 10.0) continue;
+                forget_buckling();
+                char text[420];
+                std::snprintf(text, sizeof text,
+                              at <= 1.0 ? "buckles_under_this_load: the part gives way sideways at %.3g times the load at %s of this cycle, so no life is given. Make it "
+                                          "stiffer or shorter, or hold it in more places. A buckling study with that load shows how it gives way."
+                                        : "near_buckling: a perfect part buckles at %.3g times the load at %s of this cycle, and a real one sooner. The life does not "
+                                          "count that. Judge it by design_load_factor and yield_load_factor of a buckling study with that load.",
+                              at, end == lmin / factor ? "the lower end" : "the upper end");
+                if (!st.contains("warnings") || !st["warnings"].is_array()) st["warnings"] = json::array();
+                st["warnings"].push_back(text);
+                if (at <= 1.0 && no_life.empty()) no_life = "Not valid: the part buckles at one end of this load cycle";
+            }
             const LoadState full = std::move(states[0]);
             states = {full.times(lmin / factor), full.times(lmax / factor)};
             ranges.push_back({0, 1, full.von_mises});

@@ -5911,3 +5911,9 @@ flat faces alone and no sharp inner corners, both in quadratic elements: one ele
 A contact study with friction gives `summary.buckling_load_factor` too. Without bolts it also gives
 `summary.buckling_load_factor_without_friction`, for parts that slide freely where they touch (null at 100 and above).
 Where that is more than a tenth lower and below 10, a warning starts with `held_by_friction:`.
+
+## Buckling in load cycles (append-only, 2027-01-02)
+
+A static study with `reverses: true` and without contact gives `summary.buckling_load_factor_reversed`, for the load the
+other way round. A fatigue study asks for it when its cycle changes sign. Its `near_buckling:` and
+`buckles_under_this_load:` warnings are those of the end of the cycle that comes closest to buckling.

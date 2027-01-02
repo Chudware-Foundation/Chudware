@@ -876,6 +876,11 @@ A version between two releases said 2.46 for the last row. A post of 20 x 20 x 3
 33,000 unknowns, and 2.48 and 9.57 on 711,000. There the check takes 18 s of 37, and 52 s of 147 with friction. The loose post of 300 mm from the table above gives 3.49 to 3.50 with friction from 0.02 to 0.3, and 3.49 without. Checked by
 `services/mcp/test_end_to_end_theory_live.py::test_friction_decides_how_a_loose_post_buckles`.
 
+**In a load cycle** each end counts. A load that pulls a post and then reverses pushes it as hard, and `K x = −λ G x` has the factor for that with the same matrix. The warning names the
+end that comes closest, and where it reaches 1 no life is given. A post of 10 x 10 x 300 mm under 7 kN, pulled first and then pushed, says 0.653 (Euler 0.653), and with a push of 0.4 times
+the pull 1.63. Until January 2, 2027 it got a life and no warning. Checked by
+`services/mcp/test_end_to_end_theory_live.py::test_a_load_cycle_says_when_either_end_buckles_the_part`.
+
 **Before a gap closes** a part stands without the help of what it touches later. The same solve gives the movement of the parts as they stand then, and with it the load at which
 the first gap closes. Where they buckle at a lower load than that, this factor counts. A post of 8 x 8 x 200 mm with a cap of 10 mm, which comes to rest on a sleeve around the post
 after 0.1 mm, under 10 kN: it gives way at 0.383 times the load, by theory for a load 10 mm above the end of the post at 0.382 times, and the gap would close at 0.64 times. Until
