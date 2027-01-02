@@ -376,6 +376,8 @@ bool gather_planar_face(const TopoDS_Face& face,
     out.to_local = to_world.Inverted();
 
     TopTools_MapOfShape seen;
+    NCollection_DataMap<TopoDS_Shape, int, TopTools_ShapeMapHasher> at_vertex;
+    std::vector<std::pair<int, int>> shared;  // a node, and the one its vertex already had
     for (TopoDS_Iterator wi(face); wi.More(); wi.Next()) {
         if (wi.Value().ShapeType() != TopAbs_WIRE) return false;
         const TopAbs_Orientation wo = wi.Value().Orientation();
@@ -423,6 +425,7 @@ bool gather_planar_face(const TopoDS_Face& face,
             le.edge = edge;
             le.nodes.assign(m, 0);
             le.prm = en.prm;
+            const TopoDS_Vertex start = we.CurrentVertex();
             // Walk the edge in wire direction; its first node is the previous edge's last.
             for (std::size_t k = 0; k < m; ++k) {
                 const std::size_t src = reversed ? m - 1 - k : k;
@@ -430,7 +433,7 @@ bool gather_planar_face(const TopoDS_Face& face,
                 if (k == 0 && !loop.empty()) {
                     idx = loop.back();
                     const double tol =
-                        BRep_Tool::Tolerance(we.CurrentVertex()) + Precision::Confusion();
+                        BRep_Tool::Tolerance(start) + Precision::Confusion();
                     if (out.nodes[static_cast<std::size_t>(idx)].Distance(en.pts[src]) > 2.0 * tol)
                         return false;
                 } else {
@@ -439,6 +442,9 @@ bool gather_planar_face(const TopoDS_Face& face,
                     loop.push_back(idx);
                 }
                 le.nodes[src] = idx;
+                if (k > 0) continue;
+                if (const int* node = at_vertex.Seek(start)) shared.emplace_back(idx, *node);
+                else at_vertex.Bind(start, idx);
             }
             out.edges.push_back(std::move(le));
         }
@@ -455,6 +461,23 @@ bool gather_planar_face(const TopoDS_Face& face,
             for (int& idx : out.edges[k].nodes)
                 if (idx == last) idx = first;
         out.loops.push_back(std::move(loop));
+    }
+    if (!shared.empty()) {  // wires that touch have one node there, as in the kernel's meshes
+        std::vector<int> number(out.nodes.size(), 0);
+        for (const auto& [node, first] : shared) number[static_cast<std::size_t>(node)] = -1;
+        std::vector<gp_Pnt> kept;
+        for (std::size_t i = 0; i < number.size(); ++i) {
+            if (number[i] < 0) continue;
+            number[i] = static_cast<int>(kept.size());
+            kept.push_back(out.nodes[i]);
+        }
+        for (const auto& [node, first] : shared)
+            number[static_cast<std::size_t>(node)] = number[static_cast<std::size_t>(first)];
+        out.nodes = std::move(kept);
+        for (std::vector<int>& loop : out.loops)
+            for (int& idx : loop) idx = number[static_cast<std::size_t>(idx)];
+        for (PlanarFace::LoopEdge& le : out.edges)
+            for (int& idx : le.nodes) idx = number[static_cast<std::size_t>(idx)];
     }
     return !out.loops.empty();
 }
@@ -573,7 +596,6 @@ void even_out(std::vector<uint32_t>& corners, const std::vector<int>& ring_node,
 // Triangulate the gathered boundary, with well-shaped triangles if `even`. False (no triangulation) when the result does not
 // cover the face exactly with every node used: BRepMesh then meshes the face.
 bool triangulate_planar_face(PlanarFace& pf, const IMeshTools_Parameters& params, bool even) {
-    const std::size_t n = pf.nodes.size();
     const std::vector<gp_Pnt2d> uv = planar_uv(pf);
     // The wire enclosing the largest area is the outer boundary.
     std::vector<double> areas(pf.loops.size());
@@ -597,7 +619,9 @@ bool triangulate_planar_face(PlanarFace& pf, const IMeshTools_Parameters& params
     // earcut numbers the rings' points consecutively, outer ring first.
     std::vector<std::vector<std::array<double, 2>>> rings;
     std::vector<int> ring_node;
-    ring_node.reserve(n);
+    ring_node.reserve(uv.size());
+    std::vector<char> used(uv.size(), 0);
+    std::size_t touching = 0;  // holes meeting another wire at a node
     auto add_ring = [&](const std::vector<int>& loop) {
         std::vector<std::array<double, 2>> ring;
         ring.reserve(loop.size());
@@ -605,17 +629,20 @@ bool triangulate_planar_face(PlanarFace& pf, const IMeshTools_Parameters& params
             const gp_Pnt2d& p = uv[static_cast<std::size_t>(idx)];
             ring.push_back({p.X(), p.Y()});
             ring_node.push_back(idx);
+            if (used[static_cast<std::size_t>(idx)] && !rings.empty()) ++touching;
+            used[static_cast<std::size_t>(idx)] = 1;
         }
         rings.push_back(std::move(ring));
     };
     add_ring(pf.loops[outer]);
     for (std::size_t k = 0; k < pf.loops.size(); ++k)
         if (k != outer) add_ring(pf.loops[k]);
-    // A polygon with h holes has exactly n - 2 + 2h triangles over all of its n nodes.
-    const std::size_t n_tris = n - 2 + 2 * (pf.loops.size() - 1);
+    // A polygon with h holes has exactly n - 2 + 2h triangles over all of its n corners, and two
+    // fewer for every corner at which a hole touches.
+    const std::size_t n_tris = ring_node.size() - 2 + 2 * (pf.loops.size() - 1) - 2 * touching;
     // Ear clipping took seconds on a circuit board's thousand drill holes.
     constexpr std::size_t kManyLoops = 65;
-    if (pf.loops.size() >= kManyLoops) {
+    if (pf.loops.size() >= kManyLoops || touching > 0) {
         std::vector<uint32_t> swept = sweep_triangulate(rings);
         if (even) even_out(swept, ring_node, uv);
         if (swept.size() == 3 * n_tris &&

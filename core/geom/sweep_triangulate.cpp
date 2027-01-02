@@ -1,6 +1,7 @@
 #include "geom/sweep_triangulate.h"
 
 #include <algorithm>
+#include <cmath>
 #include <deque>
 #include <iterator>
 #include <list>
@@ -46,6 +47,15 @@ public:
         std::vector<int> order(n);
         std::iota(order.begin(), order.end(), 0);
         std::sort(order.begin(), order.end(), [&](int a, int b) { return below(a, b); });
+        for (auto at = order.begin(); at != order.end();) {
+            const auto end = std::find_if(at, order.end(), [&](int p) { return pts_[p] != pts_[*at]; });
+            if (end - at > 1 && !part({at, end})) return {};
+            at = end;
+        }
+        // Where corners meet, what ends there comes before what starts there.
+        std::sort(order.begin(), order.end(), [&](int a, int b) {
+            return pts_[a] == pts_[b] ? rank(a) < rank(b) : below(a, b);
+        });
         left_of_.assign(n, intervals_.end());
         right_of_.assign(n, intervals_.end());
         tris_.reserve(3 * static_cast<std::size_t>(n));
@@ -72,9 +82,14 @@ private:
             return cross(pts[sweep->next_[in->left]], pts[in->left], pts[p]);
         }
         bool operator()(const Ref& a, const Ref& b) const {
-            // compare where the later of the two edges starts
+            // compare where the later of the two edges starts, or where it leads from there
             const int a_low = sweep->next_[a->left], b_low = sweep->next_[b->left];
-            return sweep->below(a_low, b_low) ? left_of(a, b_low) < 0.0 : left_of(b, a_low) > 0.0;
+            const auto side = [&](const Ref& edge, int low, int high) {
+                const double at_low = left_of(edge, low);
+                return at_low != 0.0 ? at_low : left_of(edge, high);
+            };
+            return sweep->below(a_low, b_low) ? side(a, b_low, b->left) < 0.0
+                                              : side(b, a_low, a->left) > 0.0;
         }
         bool operator()(const Ref& a, int p) const { return left_of(a, p) < 0.0; }
         bool operator()(int p, const Ref& b) const { return left_of(b, p) > 0.0; }
@@ -85,6 +100,44 @@ private:
         if (p[1] != q[1]) return p[1] < q[1];
         if (p[0] != q[0]) return p[0] < q[0];
         return a < b;
+    }
+
+    // Rings meet at these corners. Each edge that leaves is paired with the next one around the
+    // point that arrives, so that the region between two edges is one corner.
+    bool part(const std::vector<int>& corners) {
+        const Point& at = pts_[corners[0]];
+        const std::size_t n = corners.size();
+        std::vector<int> from(n), meets(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            from[i] = prev_[corners[i]];
+            if (pts_[from[i]] == at || pts_[next_[corners[i]]] == at) return false;
+        }
+        const auto turn = [&](const Point& out, const Point& in) {
+            const double x = out[0] - at[0], y = out[1] - at[1], u = in[0] - at[0], v = in[1] - at[1];
+            const double angle = std::atan2(x * v - y * u, x * u + y * v);
+            return angle > 0.0 ? angle : angle + 2.0 * 3.14159265358979323846;
+        };
+        std::vector<char> taken(n, 0);
+        for (std::size_t i = 0; i < n; ++i) {
+            const Point& out = pts_[next_[corners[i]]];
+            std::size_t best = 0;
+            for (std::size_t k = 1; k < n; ++k)
+                if (turn(out, pts_[from[k]]) < turn(out, pts_[from[best]])) best = k;
+            if (taken[best]) return false;
+            taken[best] = 1;
+            meets[i] = from[best];
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            prev_[corners[i]] = meets[i];
+            next_[meets[i]] = corners[i];
+        }
+        return true;
+    }
+
+    int rank(int p) const {
+        const bool from_below = below(prev_[p], p), to_below = below(next_[p], p);
+        if (from_below && to_below) return 0;
+        return !from_below && !to_below && cross(pts_[prev_[p]], pts_[p], pts_[next_[p]]) > 0.0 ? 2 : 1;
     }
 
     void emit(int a, int b, int c) {
@@ -152,7 +205,9 @@ private:
                 left->right = right->right;
                 left_of_[left->right] = left;
             }
-            by_left_.erase(right);
+            const auto listed = by_left_.find(right);
+            if (listed == by_left_.end() || *listed != right) return false;  // rings that cross
+            by_left_.erase(listed);
             intervals_.erase(right);
             return true;
         }
