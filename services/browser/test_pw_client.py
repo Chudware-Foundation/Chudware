@@ -600,3 +600,35 @@ def test_installed_browser_uses_private_profile_and_native_defaults(monkeypatch,
     assert factory.playwright.chromium.launch_kwargs == {
         "user_data_dir": str(tmp_path), "channel": "msedge", "headless": True}
     assert not context.init_scripts
+
+
+@pytest.mark.parametrize(("code", "refusals", "starts"), [(21, 2, 3), (21, 99, None), (1, 1, 1)])
+def test_a_browser_waits_for_the_one_before_it_to_let_go_of_the_profile(monkeypatch, tmp_path, code, refusals, starts):
+    """Edge on Windows: the second page of one vendor search failed with exit code 21 (2027-01-02)."""
+    _isolated_profile(monkeypatch, tmp_path)
+    clock = [0.0]
+    monkeypatch.setattr(pw_client.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(pw_client.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    factory, calls = _factory(_Context("<html></html>", 200, "https://example.com/")), []
+    start = factory.playwright.chromium.launch_persistent_context
+
+    def launch(**kwargs):
+        calls.append(kwargs)
+        if len(calls) <= refusals:
+            raise RuntimeError(f"Target page, context or browser has been closed\nCall log:\n  exitCode={code}, signal=null")
+        return start(**kwargs)
+
+    factory.playwright.chromium.launch_persistent_context = launch
+    client = pw_client.PlaywrightClient("example", sync_playwright=factory)
+    if starts and starts > refusals:
+        assert client.fetch("https://example.com/")["ok"]
+    else:
+        with pytest.raises(RuntimeError, match="has been closed"):
+            client.fetch("https://example.com/")
+    assert len(calls) == (starts or 13)
+
+
+def test_a_failure_names_the_error_without_the_browsers_command_line():
+    from services.browser.session import _browser_fail
+    hint = _browser_fail("vendor", "fetch", "transport_failed", "Browser has been closed\nBrowser logs:\n\n<launching> C:\\x.exe --flag\nCall log:\n  - pid", url="https://e.com/")["hint"]
+    assert hint == "Browser has been closed"

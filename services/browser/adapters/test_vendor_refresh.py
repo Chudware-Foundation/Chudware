@@ -27,7 +27,7 @@ from services.browser import session
             '<div class="result-links"><a href="/products/sv07-35/?src=search">View</a></div>',
             "SV07-35",
             "https://www.hydraforce.com/products/sv07-35/",
-            "/search/?q=solenoid+valve",
+            "/search/?q=solenoid%20valve",
         ),
         (
             "boschrexroth",
@@ -51,8 +51,8 @@ from services.browser import session
             '<a onclick="showInfo(\'A1B2C3\');">GB/T 70.1-2008</a>'
             '<td class="mytxt"><a>Hexagon socket head cap screws</a></td>',
             "GB/T 70.1-2008 — Hexagon socket head cap screws",
-            "http://openstd.samr.gov.cn/bzgk/gb/newGbInfo?hcno=A1B2C3",
-            "/std_list?p.p2=GB%2FT+70.1",
+            "https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=A1B2C3",
+            "&p.p2=GB%2FT+70.1",
         ),
         (
             "pcbway",

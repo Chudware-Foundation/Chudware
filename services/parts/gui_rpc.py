@@ -46,34 +46,6 @@ _DOMAIN_LABELS: dict[str, str] = {
     "electromech": "Electro-Mechanical",
 }
 
-# Friendly labels for browser-catalog sites; adapters may also carry a ``label``
-# attribute which wins over this map.
-_SITE_LABELS: dict[str, str] = {
-    "mcmaster":         "McMaster-Carr",
-    "grabcad":          "GrabCAD",
-    "traceparts":       "TraceParts",
-    "amazon":           "Amazon Business",
-    "jlcpcb":           "JLCPCB",
-    "pcbway":           "PCBWay",
-    "misumi":           "MISUMI",
-    "lcsc":             "LCSC",
-    "digikey":          "DigiKey",
-    "snapeda":          "SnapEDA",
-    "content3d":        "3D ContentCentral",
-    "3dcontentcentral": "3D ContentCentral",
-    "homedepot":        "Home Depot",
-    "lowes":            "Lowe's",
-    "acehardware":      "Ace Hardware",
-    "grainger":         "Grainger",
-    "fastenal":         "Fastenal",
-    "harborfreight":    "Harbor Freight",
-    "tractorsupply":    "Tractor Supply",
-    "onlinemetals":     "OnlineMetals",
-    "metalsdepot":      "Metals Depot",
-    "printables":       "Printables",
-    "makerworld":       "MakerWorld",
-}
-
 # API pricing providers (the engine_oracle/parts_providers.py chain was deleted —
 # the C++ sourcing RPC owns pricing; this pane still shows/configures the
 # credential slots) and the credential fields each needs. Shown in the vendor pane as
@@ -226,7 +198,8 @@ def _record_to_item(rec: dict) -> dict:
     price, currency = offer["price"] or 0.0, offer["currency"]
     params = rec.get("params") or {}
     gref = rec.get("geometry_ref") or {}
-    desc = _params_summary(params)
+    # A vendor's result has a field of its own for everything but its description.
+    desc = "" if rec.get("source") == "live" else _params_summary(params)
     description = rec.get("description") or params.get("description")
     if description:
         desc = f"{description}  {desc}".strip()
@@ -253,7 +226,12 @@ def _record_to_item(rec: dict) -> dict:
     part_id = str(rec.get("part_id") or "")
     part_number = rec.get("designation") or ""
     if not part_number and part_id.startswith("catalog:") and "::" in part_id:
-        part_number = urllib.parse.urlsplit(part_id.split("::", 1)[1]).path.rstrip("/").rsplit("/", 1)[-1]
+        address = urllib.parse.urlsplit(part_id.split("::", 1)[1])
+        leaf = address.path.rstrip("/").rsplit("/", 1)[-1]
+        if address.query and re.search(r"\.(?:aspx?|php)$", leaf, re.I):
+            leaf = title  # "search.aspx?prod=LRS-50" names no part
+        part_number = str(params.get("sku") or params.get("mpn") or params.get("part_number") or "") or re.sub(
+            r"\.(?:html?|aspx?|php)$", "", urllib.parse.unquote(leaf), flags=re.I)
     if not part_number:
         part_number = part_id.rsplit(":", 1)[-1]
     if length is not None:
@@ -294,6 +272,7 @@ def _record_to_item(rec: dict) -> dict:
         "family":      family,
         "designation": designation,
         "kind":        "" if rec.get("domain") == "library" else str(params.get("kind") or ""),
+        "lists_parts": bool(params.get("lists_parts")),
         "thumbnail_url": image_url,
         "mpn":         str(params.get("mpn") or ""),
         "manufacturer": str(params.get("manufacturer") or ""),
@@ -375,6 +354,7 @@ from .fabrication import prepare_packet
 from . import live_quotes
 from .fulfillment import dispatch_rank, US_DISTRIBUTION
 from .taxonomy import sites_for_query as _routed_sites
+from .vendor_names import SITE_LABELS as _SITE_LABELS, named_vendors as _named_vendors, without_vendor as _without_vendor
 
 
 def _family_size_options(records: list[dict]) -> None:
@@ -606,9 +586,18 @@ def _compute_routing(p: dict) -> dict:
         elif "://" in query:
             # Do not forward a mismatched or unsupported product URL to other suppliers.
             route_sites = []
+    elif "://" in query:
+        # The address of a series or category: only its own vendor can list the parts in it.
+        from services.browser.adapters import get_adapter, site_of
+        found = site_of(query)
+        site = found if getattr(get_adapter(found), "opens_addresses", False) else None
+        domain, route_sites = "catalog", [site] if site else []
     if len(route_sites) > 1:
         # GrabCAD holds the most solid models: behind every shop it ran out of time.
         route_sites = sorted(route_sites, key=lambda key: (key != "grabcad", key not in US_DISTRIBUTION))
+    if query and "://" not in query and not site and not category_id and domain != "reference":
+        # "LRS-50 mean well": whoever names a vendor wants that vendor asked, and first.
+        route_sites = list(dict.fromkeys([*_named_vendors(query), *route_sites]))
 
     vendor_query = query or (_browse_query(category_id) if category_id else "")
     return {"query": query, "category_id": category_id, "domain": domain, "site": site,
@@ -1195,10 +1184,13 @@ def vendor_cache_purge(site: str | None = None) -> int:
 def _own_search_page(site: str, query: str) -> str:
     """This search on the vendor's own site, for the user to open; "" when it has no such page."""
     import sys
-    from services.browser.adapters import get_adapter, quote_query
+    from services.browser.adapters import get_adapter, quote_query, site_of
     adapter = get_adapter(site)
     if adapter is None or not query.strip():
         return ""
+    if "://" in query:
+        return query.strip() if query.startswith("https://") and site_of(query) == site else ""
+    query = _without_vendor(query, site)
     template = getattr(sys.modules[type(adapter).__module__], "SEARCH_URL_TMPL", "")
     if hasattr(adapter, "search_url"):
         url = str(adapter.search_url(query))

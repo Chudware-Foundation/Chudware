@@ -48,7 +48,7 @@ def test_search_distinguishes_family_category_documents_and_images(monkeypatch):
     monkeypatch.setattr(session, "browser_fetch", lambda url, site: (
         calls.append(url) or {"ok": True, "content": SEARCH}))
     hits = hydraforce.ADAPTER.search("solenoid & 24v/#")
-    assert "?q=solenoid+%26+24v%2F%23" in calls[0]
+    assert "?q=solenoid%20%26%2024v%2F%23" in calls[0]
     assert [hit["kind"] for hit in hits] == ["series", "series", "category", "document"]
     first, second = hits[:2]
     assert first["title"] == "HSV10 28"
@@ -126,3 +126,12 @@ def test_malformed_pdf_and_transport_failure(monkeypatch, destination):
         "ok": False, "reason": "rate_limited", "status": 429, "retry_after_s": 30})
     failure = hydraforce.ADAPTER.acquire(hit)
     assert failure["reason"] == "rate_limited" and failure["status"] == 429 and failure["retry_after_s"] == 30
+
+
+def test_two_words_are_not_joined_with_a_plus(monkeypatch):
+    """Their server answers "check+valve" with /statuscode/500/ and "check%20valve" with valves."""
+    assert hydraforce.ADAPTER.search_url("check  valve").endswith("?q=check%20valve")
+    monkeypatch.setattr(session, "browser_fetch", lambda *_, **__: {
+        "ok": True, "content": "<p>Products</p>", "final_url": "https://www.hydraforce.com/statuscode/500/"})
+    error, = hydraforce.ADAPTER.search("check valve")
+    assert error["reason"] == "transport_failed"

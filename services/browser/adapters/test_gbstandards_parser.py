@@ -13,7 +13,7 @@ def test_search_document_and_encoding(monkeypatch):
     hit = gb.ADAPTER.search("GB/T 70 & 1")[0]
     assert "GB%2FT+70+%26+1" in urls[0]
     assert hit["kind"] == "document" and hit["gb_number"] == "GB/T 70.1-2008"
-    assert hit["transport_warning"] and hit["thumbnail"] is None
+    assert hit["thumbnail"] is None
 
 
 def test_search_failures_and_empty(monkeypatch):
@@ -32,3 +32,24 @@ def test_pdf_is_document(monkeypatch, tmp_path):
     result = gb.ADAPTER.acquire({"url": "http://openstd.samr.gov.cn/bzgk/gb/item"})
     assert result["ok"] and result["artifact_kind"] == "document" and result["format"] == "pdf"
     assert result["transport_warning"]
+
+
+def _row(hcno, number, title):
+    return (f"<tr><td><a onclick=\"showInfo('{hcno}');\">{number}</a></td><td class=\"mytxt\"><a onclick=\"showInfo"
+            f"('{hcno}');\">{title}</a></td><td><button onclick=\"showInfo('{hcno}');\" class=\"detail\">Details"
+            "</button></td></tr>")
+
+
+def test_each_standard_keeps_its_own_link(monkeypatch):
+    """The details button of one row was read as the start of the next (2027-01-02)."""
+    page = _row("A1", "GB 48952-2026", "First") + _row("B2", "GB 21085-2026", "Second")
+    monkeypatch.setattr(gb._session, "browser_fetch", lambda *_: {"ok": True, "content": page})
+    assert [(hit["title"], hit["url"][-2:]) for hit in gb.ADAPTER.search("GB")] == [
+        ("GB 48952-2026 — First", "A1"), ("GB 21085-2026 — Second", "B2")]
+
+
+def test_an_empty_answer_is_an_outage(monkeypatch):
+    monkeypatch.setattr(gb._session, "browser_fetch", lambda *_: {
+        "ok": True, "content": "<html><head></head><body></body></html>"})
+    error, = gb.ADAPTER.search("GB/T 70.1")
+    assert error["reason"] == "transport_failed"

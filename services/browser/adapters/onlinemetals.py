@@ -16,7 +16,8 @@ from ._retail import RetailAdapter, parse_stock_params, stock_material
 
 SITE = "onlinemetals"
 BASE_URL = "https://www.onlinemetals.com"
-SEARCH_URL_TMPL = BASE_URL + "/en/search?q={query}"
+# Without a sort it lists by size: foil first, whatever was asked for.
+SEARCH_URL_TMPL = BASE_URL + "/en/search?q={query}%3Arelevance"
 LICENSE_NOTE = (
     "OnlineMetals product data: reference-only, link-out commerce data. This "
     "adapter never stores or redistributes OnlineMetals' page content — only a "

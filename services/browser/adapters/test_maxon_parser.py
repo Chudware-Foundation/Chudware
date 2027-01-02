@@ -1,15 +1,4 @@
-"""Fixture-based parser test for the maxon search adapter.
-
-MAXON_SEARCH_HTML holds a VERBATIM 2-product slice of the ``__NEXT_DATA__`` JSON
-blob from a real maxon shop search page fetched live 2026-07-10 from
-``/en-us/search?q=dc+motor`` (HTTP 200). The old ``/maxon/view/search?q=`` guess
-404'd; the shop is a Next.js app that embeds its results at
-``props.pageProps.productSearchData.products[].record`` — clean structured
-records (``Name``/``Artikelnummer``/``Deeplink``/``Kategorie1..4``/``Preis``), no
-server-rendered product cards. The public catalog search parses without any login.
-
-Offline style mirrors test_cui_parser.py: session.browser_fetch monkeypatched.
-"""
+"""maxon's shop list search and its downloads, offline."""
 from __future__ import annotations
 
 import io
@@ -19,7 +8,27 @@ import zipfile
 import pytest
 
 
-MAXON_SEARCH_HTML = r"""<script id="__NEXT_DATA__" type="application/json">{"props": {"pageProps": {"productSearchData": {"products": [{"foundWords": [], "id": "303490", "keywords": [], "position": 1, "record": {"ZusatzDisplayAttributes": "", "__ORIG_POSITION__": "2", "ProduktStatusCode": "phaseOut", "FFAutomaticSearchOptimization": "", "ProduktStatus": "NRND", "DQAttributes": "", "FFCheckoutCount": "0", "Name": "DC Motor Cable", "Masterartikelnummer": "mmc Kabel", "Kategorie3": "", "FFAfterSearchReorder": "", "Kategorie4": "", "Kategorie1": "Accessories", "Kategorie2": "Cable", "Zusatzattribute": "|configurable=No|configurableCode=false|", "EUR~~€": "", "Beratungsintensiv": "No", "Deeplink": "/maxon/view/product/accessory/1-mmckabel/303490", "RecommendedProductCode": "false", "Beschreibung": "Length = 3 m For use with 390003", "ProductType": "accessory", "BeratungsintensivCode": "false", "ImageURL": "/medias/sys_master/root/8800509460510/Produktbild-EPOS-KABEL-303490-THUMBNAIL.jpg", "Lieferbarkeit": "2", "Artikelnummer": "303490", "Preis": "|JPY~~JPY=4352.00|EUR~~€=26.95|CHF~~CHF=25.60|USD~~$=34.56|CNY~~RMB=284.42|GBP~~£=24.99|", "FFCliplisterQuality": "", "RecommendedProduct": "No"}, "searchSimilarity": 97.98, "simiMalusAdd": 0}, {"foundWords": [], "id": "403962", "keywords": [], "position": 2, "record": {"ZusatzDisplayAttributes": "", "__ORIG_POSITION__": "1", "ProduktStatusCode": "active", "FFAutomaticSearchOptimization": "", "ProduktStatus": "Active", "DQAttributes": "", "FFCheckoutCount": "0", "Name": "DC Motor Cable", "Masterartikelnummer": "mmc Kabel", "Kategorie3": "", "FFAfterSearchReorder": "", "Kategorie4": "", "Kategorie1": "Accessories", "Kategorie2": "Cable", "Zusatzattribute": "|configurable=No|configurableCode=false|", "EUR~~€": "", "Beratungsintensiv": "No", "Deeplink": "/maxon/view/product/accessory/1-mmckabel/403962", "RecommendedProductCode": "true", "Beschreibung": "Length = 1.5 m For use with 403112", "ProductType": "accessory", "BeratungsintensivCode": "false", "ImageURL": "/medias/sys_master/root/8798223302686/PRODUKTBILD-ESCON-Digital-Kabel-403962-Thumbnail.jpg", "Lieferbarkeit": "2", "Artikelnummer": "403962", "Preis": "|JPY~~JPY=1071.00|EUR~~€=6.63|CHF~~CHF=6.30|USD~~$=8.51|CNY~~RMB=69.99|GBP~~£=6.15|", "FFCliplisterQuality": "", "RecommendedProduct": "Yes"}, "searchSimilarity": 97.98, "simiMalusAdd": 0}]}}}}</script>"""
+def _list_page(*rows, filters=""):
+    """A shop list as rendered on 2027-01-02, with the classes the parser uses."""
+    body = "".join(
+        f'<tr><th scope="row"><a class="Table-module__x__productLink" href="/en-us/shop/product/{sku}">'
+        f'<img src="https://assets.maxongroup.com/{sku}.webp"><div class="Info-module__x__productOverview">'
+        f'<div class="Info-module__x__productInfo"><h3>{name}</h3><div>{note}</div></div></div></a>{price}</th>'
+        f'<td><span>Diameter</span><div>{size} mm</div></td><td><span>Max. feed velocity</span><div>-</div></td></tr>'
+        for sku, name, note, size, price in rows)
+    return f"{filters}<table>{body}</table>"
+
+
+def _boxes(name, *values):
+    return "".join(f'<input type="checkbox" name="{name}" value="{value}">' for value in values)
+
+
+PRICE = "<div>Price per item</div><div>$1,219.78</div>"
+DCX = ("DCX22S01GBKL598", "DC motor DCX 22 S", "\u00d822 mm, graphite brushes", 22, PRICE)
+DCMAX = ("DC-MAX16S01EBSL721", "DC motor DC-max 16 S", "\u00d816 mm", 16, "")
+FILTERS = (_boxes("CC_ProductProgram__c", "DC-max range", "DCX range", "EC range", "ECX SPEED range")
+           + _boxes("CC_OuterDiameterRanged__c", "14 - 19", "19 - 24", "&gt; 100")
+           + _boxes("CC_NominalVoltageRanged__c", "10 - 13", "22 - 25"))
 
 
 @pytest.fixture
@@ -64,73 +73,66 @@ def _zip(files):
     return stream.getvalue()
 
 
-def test_maxon_search_parses_real_next_data(maxon_mod, monkeypatch):
-    calls = _fetch(monkeypatch, maxon_mod, MAXON_SEARCH_HTML)
-    hits = maxon_mod.ADAPTER.search("dc motor & 24V/#")
-    assert calls == [("https://www.maxongroup.com/en-us/search?q=dc+motor+%26+24V%2F%23", "maxon")]
-    assert len(hits) == 2
-    first, second = hits
-    assert first["site"] == "maxon" and first["kind"] == "product"
-    assert "maxongroup.us" in maxon_mod.ADAPTER.hosts
-    assert first["sku"] == first["mpn"] == "303490"
-    assert first["manufacturer"] == "maxon"
-    assert first["title"] == "DC Motor Cable"
-    assert first["url"] == "https://www.maxongroup.us/maxon/view/product/accessory/1-mmckabel/303490"
-    assert first["category"] == "Accessories / Cable"
-    assert first["price"] == 34.56 and first["currency"] == "USD"
-    assert first["thumbnail"] == ("https://www.maxongroup.us/medias/sys_master/root/"
-                                  "8800509460510/Produktbild-EPOS-KABEL-303490-THUMBNAIL.jpg")
-    assert first["model"] == {"available": None, "formats": []}
-    assert second["sku"] == "403962" and second["price"] == 8.51
-    assert second["thumbnail"].endswith("PRODUKTBILD-ESCON-Digital-Kabel-403962-Thumbnail.jpg")
+def test_maxon_search_narrows_the_list_by_what_the_query_names(maxon_mod, monkeypatch):
+    fetched = _fetch(monkeypatch, maxon_mod, _list_page(DCMAX, filters=FILTERS))
+    opened = []
+    monkeypatch.setattr(maxon_mod._session, "browser_interact", lambda url, site, script, **kw: (
+        opened.append(url) or {"ok": True, "content": _list_page(DCMAX, DCX), "final_url": url}))
+    best, other = maxon_mod.ADAPTER.search("DCX22 24 V")
+    assert fetched == [("https://www.maxongroup.com/en-us/shop/products/motor", "maxon")]
+    from urllib.parse import unquote
+    assert json.loads(unquote(unquote(opened[0].split("?fields=")[1]))) == {
+        "CC_ProductProgram__c": {"DCX range": True}, "CC_NominalVoltageRanged__c": {"22 - 25": True},
+        "CC_OuterDiameterRanged__c": {"19 - 24": True}}
+    assert (best["title"], best["sku"], best["price"], best["currency"]) == (
+        "DC motor DCX 22 S (DCX22S01GBKL598)", "DCX22S01GBKL598", 1219.78, "USD")
+    assert best["url"] == "https://www.maxongroup.com/en-us/shop/product/DCX22S01GBKL598"
+    assert best["description"] == "\u00d822 mm, graphite brushes, Diameter 22 mm"
+    assert (other["sku"], other["price"], other["currency"]) == ("DC-MAX16S01EBSL721", None, None)
 
 
-def test_maxon_unknowns_and_zero_price_are_preserved(maxon_mod, monkeypatch):
-    records = [{"record": {"Name": "Motor &amp; gear", "Deeplink": "/p/one",
-                           "Artikelnummer": "A", "ImageURL": "/img/logo.png",
-                           "Preis": "|EUR~~€=1.25|USD~~$=0.00|"}},
-               {"record": {"Name": "Motor B", "Deeplink": "/p/two",
-                           "Preis": "|EUR~~€=22.00|", "ImageURL": "data:image/png,x"}}]
-    data = {"props": {"pageProps": {"productSearchData": {"products": records}}}}
-    _fetch(monkeypatch, maxon_mod, "<script type='application/json' id='__NEXT_DATA__'>"
-           + json.dumps(data) + "</script>")
-    one, two = maxon_mod.ADAPTER.search("gear")
-    assert one["title"] == "Motor & gear" and one["price"] == 0.0 and one["currency"] == "USD"
-    assert one["thumbnail"] is None
-    assert two["price"] is None and two["currency"] is None and two["thumbnail"] is None
-    assert two["sku"] is None and two["mpn"] is None
-
-
-@pytest.mark.parametrize("content", [
-    "<html>unrecognized page</html>",
-    "<script id='__NEXT_DATA__'>{bad json}</script>",
-    "<script id='__NEXT_DATA__'>{\"props\":{}}</script>",
-    "<script id='__NEXT_DATA__'>{\"props\":{\"pageProps\":{\"productSearchData\":{\"products\":[{}]}}}}</script>",
+@pytest.mark.parametrize(("query", "chosen"), [
+    ("ECX SPEED motor", {"CC_ProductProgram__c": {"ECX SPEED range": True}}),
+    ("DC-max 16 S 12V", {"CC_ProductProgram__c": {"DC-max range": True},
+                         "CC_NominalVoltageRanged__c": {"10 - 13": True},
+                         "CC_OuterDiameterRanged__c": {"14 - 19": True}}),
+    ("20 mm motor", {"CC_OuterDiameterRanged__c": {"19 - 24": True}}),
+    ("motor", {}),
 ])
-def test_maxon_invalid_results_are_not_empty(maxon_mod, monkeypatch, content):
+def test_maxon_filters(maxon_mod, query, chosen):
+    assert maxon_mod._filters(FILTERS, query) == chosen
+
+
+@pytest.mark.parametrize(("query", "section"), [
+    ("planetary gearhead", "gear"), ("GPX 22", "gear"), ("ENX 16 encoder", "sensor"), ("EPOS4 24 V", "controller"),
+    ("IDX 56", "compactdrive"), ("motor cable", "accessories"), ("brushless motor", "motor")])
+def test_maxon_section(maxon_mod, query, section):
+    assert maxon_mod._list_url(query).endswith(f"/shop/products/{section}")
+
+
+def test_maxon_keeps_the_whole_list_when_the_filtered_one_fails(maxon_mod, monkeypatch):
+    _fetch(monkeypatch, maxon_mod, _list_page(DCX, filters=FILTERS))
+    monkeypatch.setattr(maxon_mod._session, "browser_interact",
+                        lambda *a, **kw: {"ok": False, "reason": "timeout", "hint": "slow"})
+    assert maxon_mod.ADAPTER.search("DCX 22")[0]["sku"] == "DCX22S01GBKL598"
+
+
+@pytest.mark.parametrize(("content", "reason"), [
+    ("<html>a page without a list</html>", "parse_failed"),
+    ('<form id="loginForm"></form>', "login_required"),
+    ("<h1>Access Denied</h1>", "blocked"),
+])
+def test_maxon_page_without_a_list(maxon_mod, monkeypatch, content, reason):
     _fetch(monkeypatch, maxon_mod, content)
     failure, = maxon_mod.ADAPTER.search("motor")
-    assert failure["site"] == "maxon" and failure["op"] == "search"
-    assert failure["reason"] == "parse_failed"
-
-
-def test_maxon_explicit_empty_and_search_walls(maxon_mod, monkeypatch):
-    _fetch(monkeypatch, maxon_mod,
-           '<script id="__NEXT_DATA__">{"props":{"pageProps":{"productSearchData":{"products":[]}}}}</script>')
-    assert maxon_mod.ADAPTER.search("none") == []
-    _fetch(monkeypatch, maxon_mod, "<h1>Verify you are human</h1>")
-    assert maxon_mod.ADAPTER.search("motor")[0]["reason"] == "captcha"
-    _fetch(monkeypatch, maxon_mod, "<h1>Log in to maxon</h1>")
-    assert maxon_mod.ADAPTER.search("motor")[0]["reason"] == "login_required"
+    assert (failure["site"], failure["op"], failure["reason"]) == ("maxon", "search", reason)
 
 
 def test_maxon_transport_failure_keeps_context(maxon_mod, monkeypatch):
-    monkeypatch.setattr(maxon_mod._session, "browser_fetch", lambda *_: {
-        "ok": False, "reason": "rate_limited", "status": 429, "retry_after_s": 30})
+    monkeypatch.setattr(maxon_mod._session, "browser_fetch",
+                        lambda url, site: {"ok": False, "reason": "timeout", "hint": "slow"})
     failure, = maxon_mod.ADAPTER.search("motor")
-    assert failure["reason"] == "rate_limited" and failure["status"] == 429
-    assert failure["retry_after_s"] == 30 and failure["site"] == "maxon"
-    assert failure["op"] == "search" and failure["url"].endswith("?q=motor")
+    assert (failure["reason"], failure["hint"], failure["op"]) == ("timeout", "slow", "search")
 
 
 def test_maxon_acquire_direct_cad_and_pdf(maxon_mod, monkeypatch):

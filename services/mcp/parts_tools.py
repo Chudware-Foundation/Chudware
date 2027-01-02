@@ -556,17 +556,8 @@ def _cad_site(url: str) -> str:
     host = (parsed.hostname or "").lower().removeprefix("www.")
     if host == "github.com" and parsed.path.startswith("/FreeCAD/FreeCAD-library/"):
         return "freecadlibrary"
-    if host != "github.com":
-        from services.browser.adapters import all_adapters
-        best = ("", "")
-        for adapter in all_adapters():
-            for domain in adapter.hosts:
-                domain = domain.lower().removeprefix("www.")
-                if (host == domain or host.endswith("." + domain)) and len(domain) > len(best[0]):
-                    best = (domain, adapter.key)
-        if best[1]:
-            return best[1]
-    return host or "web"
+    from services.browser.adapters import site_of
+    return (site_of(url) if host != "github.com" else "") or host or "web"
 
 
 def _cad_slug(value: str) -> str:
@@ -1077,7 +1068,8 @@ def search_parts_v2(query: str = "", domain: str = "", limit: int = 20,
                     site_info["hint"] = hint
                 site_details.append(site_info)
             notices.append({"site": "", "reason": "timeout",
-                            "hint": f"{len(timed_out)} live source(s) exceeded the search budget.",
+                            "hint": f"{len(timed_out)} live source(s) exceeded the search budget. "
+                                    "Repeat the same search to get them: their pages are kept once loaded.",
                             "sites": site_details})
         if category_id.startswith("references") or dom == "reference":
             from services.parts.gui_rpc import _matches_category
@@ -1861,7 +1853,8 @@ def register_parts_tools(mcp: FastMCP) -> None:
         Ranking: exact designation match first (e.g. "M3"), then standard prefix,
         then FTS score. Cross-domain: "M3" surfaces fasteners AND ecad footprints.
 
-        query       : free-text, e.g. "M8 socket head", "bearing 6205", "W8x31"
+        query       : free-text, e.g. "M8 socket head", "bearing 6205", "W8x31", or the
+                      address of a series or category row, to list the parts in it
         domain      : optional legacy filter — fastener | bearing | mech_family |
                       section | fitting | hydraulic | ecad | catalog
         limit       : max results (default 20)
@@ -2287,6 +2280,7 @@ def register_parts_tools(mcp: FastMCP) -> None:
                            `files` lists what the model holds.
           candidates     : several files fit. Let the user choose, then call
                            fetch_cad_model(url, selection_field=..., selection=...).
+          datasheet_only : the page has no CAD file; datasheet_path is its PDF.
         """
         from services.parts.worker_rpc import _part_acquire
         return json.dumps(_part_acquire({"part_id": part_id, "offline": offline},

@@ -395,6 +395,16 @@ void productPageButton(AppState& st, const PartsItem& item, float width) {
         st.toast(ui::ToastLevel::Warn, "Could not open product page");
 }
 
+// The address is the search: only its own vendor answers it, whatever was filtered before.
+void showPartsInSeries(AppState& st, const std::string& page) {
+    clearPartFilters();
+    S().selectedCategory.clear();
+    S().filterDirtyAt = 0;
+    S().selectedId.clear();
+    std::snprintf(S().searchBuf, sizeof(S().searchBuf), "%s", page.c_str());
+    doSearch(st);
+}
+
 void detailAction(AppState& st, const PartsItem& item, const char* label, Action action) {
     const char* reason = disabledReason(item, action);
     ImGui::BeginDisabled(reason != nullptr);
@@ -605,10 +615,11 @@ void drawPartDetails(AppState& st) {
         }
     }
     ImGui::TextWrapped("%s", part.name.c_str());
-    if (part.source == "live" && !part.placeable && part.kind != "model") {
+    if (part.source == "live" && !part.placeable && !part.listsParts && part.kind != "model") {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(palette.textDim[0], palette.textDim[1],
                                                     palette.textDim[2], 1.0f));
-        ImGui::TextWrapped("The source has not confirmed an insertable CAD model.");
+        ImGui::TextWrapped("%s", part.modelFormats.empty() ? "The source has not confirmed an insertable CAD model."
+                                                           : "The vendor offers its 3D model.");
         ImGui::PopStyleColor();
     }
     auto op = S().itemOperations.find(part.id);
@@ -671,6 +682,19 @@ void drawPartDetails(AppState& st) {
     if (part.saved && !part.downloaded && ui::haveOsFileManager()) {
         if (ui::kit::primaryButton("Add its CAD file...", true, nullptr, ImVec2(-1.0f, 0.0f)))
             openEditDialog(part);
+    }
+    const std::string page = productUrl(part);
+    if (part.listsParts && page.size() < sizeof(S().searchBuf)) {
+        if (ui::kit::primaryButton("Show its parts", true, nullptr, ImVec2(-1.0f, 0.0f))) {
+            showPartsInSeries(st, page);  // replaces the results, and `part` with them
+            ImGui::PopID();
+            return;
+        }
+        productPageButton(st, part, -1.0f);
+        detailField("Manufacturer / vendor", !part.manufacturer.empty() ? part.manufacturer : part.vendor);
+        if (!part.description.empty()) detailField("Details", part.description);
+        ImGui::PopID();
+        return;
     }
     if (!part.saved) detailAction(st, part, "Download", Action::Download);
     detailAction(st, part, "Insert", Action::Insert);

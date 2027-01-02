@@ -83,6 +83,7 @@ class BrowserCatalogAdapter:
             "stock": _stock(hit.get("stock")),
             "material": hit.get("material"),
             "kind": hit.get("kind"),
+            "lists_parts": hit.get("lists_parts") or None,  # searching its address lists the parts in it
             "description": hit.get("description"),
             "model_formats": hit.get("model_formats") or model.get("formats"),
             "model_available": hit.get("model_available", model.get("available")),

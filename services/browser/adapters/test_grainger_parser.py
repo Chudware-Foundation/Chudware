@@ -31,7 +31,7 @@ def test_jsonld_search_contract(monkeypatch):
 def test_rendered_search_card(monkeypatch):
     html = '''<div data-testid="product-detail-wrapper">
       <a data-testid="product-detail-image-holder" href="/product/Aluminum-Flat-Bar-Stock-6061-2EYV4">
-        <img data-testid="scaled-image" src="https://static.grainger.com/rp/s/is/image/Grainger/2EZA3-R2030-1_v1"></a>
+        <img alt="2EYV4" data-testid="scaled-image" src="https://static.grainger.com/rp/s/is/image/Grainger/2EZA3-R2030-1_v1"></a>
       <a data-testid="product-detail-title" href="/product/Aluminum-Flat-Bar-Stock-6061-2EYV4">Aluminum Flat Bar Stock: 6061</a>
       <span>Web Price</span><span>$9.99</span><span> / each</span></div>
       <div data-testid="product-detail-wrapper">
@@ -45,6 +45,7 @@ def test_rendered_search_card(monkeypatch):
     assert (hit["kind"], hit["title"], hit["url"]) == ("product", "Aluminum Flat Bar Stock: 6061",
         "https://www.grainger.com/product/Aluminum-Flat-Bar-Stock-6061-2EYV4")
     assert hit["thumbnail"] == "https://static.grainger.com/rp/s/is/image/Grainger/2EZA3-R2030-1_v1"
+    assert (hit["sku"], pack["sku"]) == ("2EYV4", None)
     assert (hit["price"], hit["currency"], hit["price_basis"]) == (9.99, "USD", "unit")
     assert (pack["price"], pack["pack_qty"], pack["pack_price"]) == (0.2468, 50, 12.34)
     assert (unknown["price"], unknown["listed_price"]) == (None, 4.10)
@@ -70,6 +71,25 @@ def test_plain_word_opens_a_category_page(monkeypatch):
     tile, = adapter_module.ADAPTER.search("drill bit")
     assert (tile["kind"], tile["title"]) == ("category", "Jobber Drill Bits")
     assert tile["url"] == "https://www.grainger.com/category/jobber"
+
+
+def test_a_column_per_brand_gives_each_item_its_own_price(monkeypatch):
+    """A row kept from "ball bearing 6203": the same size from four brands (2027-01-02)."""
+    def offer(price, item):
+        return (f'<td title="${price} / each"><span>${price}</span><a href="/product/{item}">{item}</a></td>'
+                '<td aria-hidden="true">&nbsp;</td>')
+    spacer = '<th><span>Empty column</span></th>'
+    table = ('<div data-testid="collection-3"><h3 data-testid="collection-title-3">Radial Ball Bearings</h3><table>'
+             f'<tr><th>Bore Diameter</th><th>Ring Material</th><th>DAYTON</th>{spacer}<th>TRITAN</th>{spacer}<th>NTN</th>{spacer}</tr>'
+             '<tr><td>17 mm</td><td>Multiple</td>'
+             '<td><span>\u2014\u2014<span>No product is available in this cell</span></span></td><td>&nbsp;</td>'
+             f'{offer("5.46", "35JA17")}{offer("19.99", "4ZXE9")}</tr></table></div>')
+    monkeypatch.setattr(session, "browser_fetch", lambda url, site: {"ok": True, "content": table})
+    hits = adapter_module.ADAPTER.search("ball bearing 6203")
+    assert [(h["sku"], h["manufacturer"], h["price"]) for h in hits] == [
+        ("35JA17", "TRITAN", 5.46), ("4ZXE9", "NTN", 19.99)]
+    assert hits[0]["title"] == "TRITAN Radial Ball Bearings 35JA17"
+    assert hits[0]["description"] == "Bore Diameter 17 mm"
 
 
 def test_currency_fallback_is_explicit():

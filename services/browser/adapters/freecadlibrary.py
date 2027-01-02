@@ -134,6 +134,28 @@ def _repository_raw_url(result: dict) -> tuple[str | None, bool]:
     return raw, False
 
 
+_WORD_RE = re.compile(r"[a-z0-9.]*[a-z0-9]")
+
+
+def _singular(word: str) -> str:
+    return word.removesuffix("s") if len(word) > 3 and not word.endswith("ss") else word
+
+
+def _words(path: str) -> list[str]:
+    return [_singular(word) for word in _WORD_RE.findall(path.rsplit(".", 1)[0].lower().replace("_", " "))]
+
+
+def _title(path: str) -> str:
+    return path.rsplit("/", 1)[-1].rsplit(".", 1)[0].replace("_", " ")
+
+
+def _said(token: str, words: list[str]) -> bool:
+    """A short token is a whole word, or a thread's size ("m8" in "m8x20"), never part of one ("m80")."""
+    if len(token) > 2:
+        return any(token in word for word in words)
+    return any(re.fullmatch(re.escape(token) + r"(?:x[\d.]+)?", word) for word in words)
+
+
 class FreeCadLibraryAdapter:
     key = SITE
     hosts = ("github.com",)
@@ -148,28 +170,32 @@ class FreeCadLibraryAdapter:
             return [error]
         image_paths = {path.lower(): path for path in paths
                        if Path(path).suffix.lower() in _IMAGE_EXTS}
-        tokens = [t for t in re.split(r"[\s_\-]+", query.lower()) if t]
+        models = {path: fmt for path in paths if (fmt := _CAD_FORMATS.get(Path(path).suffix.lower()))}
+        # Most models are stored twice, and Chudware cannot open FreeCAD's own file.
+        solid = {path.rsplit(".", 1)[0].lower() for path, fmt in models.items() if fmt == "step"}
+        tokens = [_singular(token) for token in _WORD_RE.findall(query.lower())]
+        found = []
+        for path, fmt in models.items():
+            if fmt != "step" and path.rsplit(".", 1)[0].lower() in solid:
+                continue
+            # The folders name the kind of part: "Fasteners/Screws/ISO4762 M8x20.step".
+            words, name = _words(path), _words(path.rsplit("/", 1)[-1])
+            if all(_said(token, words) for token in tokens):
+                # M8x12 before M8x100.
+                natural = [(piece.zfill(6) if piece.isdigit() else piece) for piece in re.split(r"(\d+)", path.lower())]
+                found.append((-sum(_said(token, name) for token in tokens), fmt != "step", natural, path, fmt))
         hits: list[dict] = []
-        seen: set[str] = set()
-        for path in paths:
-            fmt = _CAD_FORMATS.get(Path(path).suffix.lower())
-            if not fmt or path in seen:
-                continue
-            name = path.rsplit("/", 1)[-1]
-            if tokens and not all(token in name.lower() for token in tokens):
-                continue
-            seen.add(path)
+        for *_, path, fmt in sorted(found)[:_MAX_HITS]:
             stem = path.rsplit(".", 1)[0].lower()
             preview = next((image_paths[stem + ext] for ext in _IMAGE_EXTS
                             if stem + ext in image_paths), None)
             hits.append(make_hit(
-                SITE, title=name, url=_blob_url(path), kind="model",
+                SITE, title=_title(path), url=_blob_url(path), kind="model",
                 thumbnail=_raw_url(preview) if preview else None,
                 model_formats=[fmt], model_available=True,
-                extra={"raw_url": _raw_url(path), "path": path},
+                extra={"raw_url": _raw_url(path), "path": path,
+                       "description": path.rpartition("/")[0].replace("/", ", ").replace("_", " ")},
             ))
-            if len(hits) >= _MAX_HITS:
-                break
         return hits
 
     def acquire(self, result: dict) -> dict:
@@ -216,7 +242,7 @@ class FreeCadLibraryAdapter:
             session_profile_used=outcome.get("session_profile_used", SITE),
             license_note=LICENSE_NOTE,
             artifact_path=str(dest), artifact_kind="cad", format=checked["format"],
-            title=result.get("title", leaf),
+            title=result.get("title") or _title(leaf),
             raw_url=raw_url,
         )
 
