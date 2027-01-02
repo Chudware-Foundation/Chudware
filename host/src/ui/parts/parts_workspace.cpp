@@ -388,6 +388,15 @@ static PartsItem itemFromJson(const nlohmann::json& it) {
     item.downloaded  = it.value("downloaded",  false);
     item.downloadable = it.value("downloadable", false);
     item.placeable   = it.value("placeable",   false);
+    item.productUrl  = it.value("product_url", "");
+    if (it.contains("saved") && it["saved"].is_object()) {
+        const auto& saved = it["saved"];
+        item.saved           = true;
+        item.savedFromFolder = saved.value("from_folder", false);
+        item.savedName       = saved.value("name", "");
+        item.savedVendor     = saved.value("supplier", "");
+        item.savedNotes      = saved.value("notes", "");
+    }
     return item;
 }
 
@@ -437,6 +446,7 @@ static void fillSearchParams(nlohmann::json& p) {
     if (S().vendorBuf[0])    p["vendor"]    = S().vendorBuf;
     if (S().sourceFilter == 1) p["source"] = "local";
     if (S().sourceFilter == 2) p["source"] = "live";
+    if (S().sourceFilter == kSourceSaved) p["source"] = "saved";
     // Active facet values: range → {min?,max?}, enum → string list, text → substring.
     if (const TaxNode* node = findTaxNode(S().taxonomyRoot, S().selectedCategory)) {
         nlohmann::json facets = nlohmann::json::object();
@@ -504,7 +514,7 @@ void doSearch(AppState& st) {
         S().localTotal = r.result.value("total", S().localLoaded);
         S().totalExact = r.result.value("total_exact", false);
         S().hasMore = r.result.value("has_more", false);
-        if (S().sourceFilter != 1) startLiveSearch(st);
+        if (S().sourceFilter != 1 && S().sourceFilter != kSourceSaved) startLiveSearch(st);
     });
 }
 
@@ -1835,11 +1845,29 @@ void drawPartsLibraryWorkspace(AppState& st) {
     } else if (S().selectedCategory.rfind("custom_fab", 0) == 0) {
         drawQuickQuote(st);
     } else {
-        if (ui::haveOsFileManager() && chipToggle("##quick_quote", "Quick quote", false)) {
-            S().facetValues.clear();
-            S().selectedId.clear();
-            S().selectedCategory = "custom_fab";
-            doSearch(st);
+        const float chipsRight = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x -
+                                 ui::metrics::px(ui::kChatScrollbarLane);
+        const auto nextChip = [&](const char* label) {
+            ImGui::SameLine();
+            if (ImGui::GetCursorPosX() + chipWidth(label) > chipsRight) ImGui::NewLine();
+        };
+        const bool savedView = S().sourceFilter == kSourceSaved;
+        if (chipToggle("##saved_parts", "Saved parts", savedView)) {
+            if (savedView) { S().sourceFilter = 0; doSearch(st); }
+            else showSavedParts(st);
+        }
+        nextChip("Add a part");
+        if (chipToggle("##add_part", "Add a part", false)) openSaveDialog(st);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Save a part from its product link, a CAD file you downloaded, or both.");
+        if (ui::haveOsFileManager()) {
+            nextChip("Quick quote");
+            if (chipToggle("##quick_quote", "Quick quote", false)) {
+                S().facetValues.clear();
+                S().selectedId.clear();
+                S().selectedCategory = "custom_fab";
+                doSearch(st);
+            }
         }
         // ---- search bar -----------------------------------------------------------
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8 * sc, 5 * sc));
@@ -2058,7 +2086,8 @@ void drawPartsLibraryWorkspace(AppState& st) {
                               ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
             const bool showCount = S().searchDone && S().searchErr.empty() && !S().results.empty();
             const bool sameLine = ImGui::CalcTextSize(countBuf).x + 100.0f * sc < headerW;
-            sectionHeader("Parts", /*firstInPane=*/true, "parts_all",
+            sectionHeader(S().sourceFilter == kSourceSaved ? "Saved parts" : "Parts",
+                          /*firstInPane=*/true, "parts_all",
                           showCount && sameLine ? countBuf : nullptr);
             if (showCount && !sameLine) {
                 ImGui::PushStyleColor(ImGuiCol_Text,
@@ -2183,6 +2212,7 @@ void drawPartsLibraryWorkspace(AppState& st) {
     }
 
     drawVendorsPopup(st);          // floating "Vendor Accounts" window (no-op when closed)
+    drawSavedPartDialogs(st);
 }
 
 }  // namespace ui

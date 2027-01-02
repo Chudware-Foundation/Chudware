@@ -14,7 +14,7 @@ have their own scenarios.
 
 | Workspace | Files | Notes |
 |---|---|---|
-| Parts Library | `host/src/ui/parts/` | Local parametric standards sort first; live CAD search results show file and license. Data: `contracts/parts.md` |
+| Parts Library | `host/src/ui/parts/` | Local parametric standards sort first; live CAD search results show file and license. Saved parts (link and/or CAD file, `parts_saved.cpp`) never contact the vendor. Data: `contracts/parts.md` |
 | Assembly | `host/src/ui/asm_panels.cpp/.h` | Mates, component insertion, BOM, exploded view |
 | CAM | `host/src/ui/cam/cam_panel.cpp/.h`, `cam_mirror.cpp/.h` | Explorer / Job Manager / NC Output rail; all previews render in the native viewport |
 | ECAD | `host/src/ui/ecad/` | KiCad project hub with read-only schematic/PCB preview; edit in desktop KiCad, schemas in `contracts/ecad/` |

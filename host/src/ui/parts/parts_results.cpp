@@ -243,6 +243,8 @@ void drawVendorSitesPopup(AppState& st, const SourceProblems& problems) {
     for (const SiteLink& link : problems.links)
         if (ImGui::MenuItem(link.name.c_str()) && !ui::openExternalHttpUrl(link.url))
             st.toast(ui::ToastLevel::Error, "Could not open " + link.name);
+    ImGui::Separator();
+    if (ImGui::MenuItem("Add a part you found...")) openSaveDialog(st);
     ImGui::EndPopup();
 }
 
@@ -294,6 +296,14 @@ std::string failedCountText(int failed) {
            (total == 1 ? " web source" : " web sources") + " could not be searched";
 }
 
+template <class Run> void centredButton(const char* label, Run&& run) {
+    const float avail = ImGui::GetContentRegionAvail().x;
+    const float w = std::min(avail, ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 4.0f);
+    ImGui::Dummy(ImVec2(0.0f, ui::metrics::px(6.0f)));
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (avail - w) * 0.5f));
+    if (ui::kit::primaryButton(label, true, nullptr, ImVec2(w, 0.0f))) run();
+}
+
 bool resultsPreamble(AppState& st) {
     if (!S().results.empty()) return false;
     if (S().searching || S().liveStarting || S().liveSearching) {
@@ -322,6 +332,18 @@ bool resultsPreamble(AppState& st) {
         emptyState("cancel_x", anyAnswered ? "No matching parts" : "Web sources could not be searched",
                    body.c_str());
         emptyStateActions(st, problems);
+        return true;
+    }
+    if (S().sourceFilter == kSourceSaved && !S().searchBuf[0] && S().selectedCategory.empty() &&
+        activeFilterCount() == 1) {
+        emptyState("parts_all", "No saved parts yet",
+                   "Add a part from its product link or a CAD file you downloaded. You can also drop CAD files here.");
+        centredButton("Add a part", [&] { openSaveDialog(st); });
+        return true;
+    }
+    if (S().sourceFilter == kSourceSaved && S().searchBuf[0]) {
+        emptyState("cancel_x", "No saved part matches", "Only your saved parts were searched.");
+        centredButton("Search everywhere", [&] { clearPartFilters(); doSearch(st); });
         return true;
     }
     if (S().searchBuf[0] || !S().selectedCategory.empty() || activeFilterCount())
@@ -364,6 +386,13 @@ void rowTooltip(const PartsItem& item) {
 void detailField(const char* label, const std::string& value) {
     ImGui::TextDisabled("%s", label);
     ImGui::TextWrapped("%s", value.empty() ? kMissing : value.c_str());
+}
+
+void productPageButton(AppState& st, const PartsItem& item, float width) {
+    const std::string page = productUrl(item);
+    if (!page.empty() && ImGui::Button("Open product page", ImVec2(width, 0.0f)) &&
+        !ui::openExternalHttpUrl(page))
+        st.toast(ui::ToastLevel::Warn, "Could not open product page");
 }
 
 void detailAction(AppState& st, const PartsItem& item, const char* label, Action action) {
@@ -628,9 +657,21 @@ void drawPartDetails(AppState& st) {
         ImGui::PopID();
         return;
     }
-    detailAction(st, part, "Download", Action::Download);
+    if (part.saved && !part.downloaded && ui::haveOsFileManager()) {
+        if (ui::kit::primaryButton("Add its CAD file...", true, nullptr, ImVec2(-1.0f, 0.0f)))
+            openEditDialog(part);
+    }
+    if (!part.saved) detailAction(st, part, "Download", Action::Download);
     detailAction(st, part, "Insert", Action::Insert);
-    detailAction(st, part, "Reverse-engineer", Action::Reverse);
+    if (part.source == "live" && !productUrl(part).empty()) {
+        const bool done = S().savedWebResults.count(part.id) != 0;
+        const bool busy = op != S().itemOperations.end() && op->second.busy;
+        ImGui::BeginDisabled(done || busy);
+        if (ImGui::Button(done ? "Saved to library" : "Save to library", ImVec2(-1.0f, 0.0f)))
+            saveWebResult(st, part);
+        ImGui::EndDisabled();
+    }
+    if (!part.saved) detailAction(st, part, "Reverse-engineer", Action::Reverse);
     detailAction(st, part, "Generate 3D model", Action::Generate);
     if (op != S().itemOperations.end() && !op->second.jobId.empty()) {
         for (const auto& job : S().queue) {
@@ -643,7 +684,15 @@ void drawPartDetails(AppState& st) {
             break;
         }
     }
+    if (part.saved) {
+        productPageButton(st, part, -1.0f);
+        const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+        if (ImGui::Button("Edit", ImVec2(half, 0.0f))) openEditDialog(part);
+        ImGui::SameLine();
+        if (ImGui::Button("Remove", ImVec2(half, 0.0f))) askToRemove(part);
+    }
     ImGui::Separator();
+    if (!part.savedNotes.empty()) detailField("Notes", part.savedNotes);
     detailField("Part ID", part.id);
     detailField("Source", sourceLabel(part));
     detailField("Manufacturer / vendor", !part.manufacturer.empty() ? part.manufacturer : part.vendor);
@@ -680,11 +729,7 @@ void drawPartDetails(AppState& st) {
         for (const auto& size : part.sizes) { if (!sizes.empty()) sizes += ", "; sizes += size; }
         detailField("Available sizes", sizes);
     }
-    const auto urlAt = part.id.find("::http");
-    if (urlAt != std::string::npos && ImGui::Button("Open product page")) {
-        if (!ui::openExternalHttpUrl(part.id.substr(urlAt + 2)))
-            st.toast(ui::ToastLevel::Warn, "Could not open product page");
-    }
+    if (!part.saved) productPageButton(st, part, 0.0f);
     if (!part.datasheet.empty() && ImGui::Button("Open datasheet")) {
         if (!openPartDocument(part.datasheet))
             st.toast(ui::ToastLevel::Warn, "Could not open datasheet");

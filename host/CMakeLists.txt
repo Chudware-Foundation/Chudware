@@ -401,6 +401,7 @@ set(CHUDWARE_CORE_SOURCES
   src/ui/parts/parts_results.cpp
   src/ui/parts/source_problems.cpp
   src/ui/parts/parts_vendors.cpp
+  src/ui/parts/parts_saved.cpp
   src/ui/parts/parts_browser_panel.cpp
   src/ui/web_panel.cpp   # "Web" title-bar chip: full-window in-app browser overlay
   src/ui/plm/plm_workspace.cpp

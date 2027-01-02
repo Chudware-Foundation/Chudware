@@ -576,6 +576,9 @@ the app data vendor cache for local AI workflows.
 | `vendor_part_context` | `{limit?, query?}` → `{count, parts, llm_context, capabilities}` compact enough to inject into local-model prompts. |
 | `vendor_part_insert` | `{supplier, part_number, doc_id?/into?, base_revision?, name?}` → normal doc ops response after adding an `import` feature with vendor metadata preserved in feature params. |
 
+`parts_saved_describe`, `parts_saved_save` and `parts_saved_remove` keep the user's own saved parts
+in the same registry: see `contracts/parts.md` §15.
+
 ### Recognition & overlap (appended)
 
 | method | params → result |
