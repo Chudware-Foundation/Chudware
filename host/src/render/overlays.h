@@ -148,12 +148,13 @@ private:
     void bindCommon(const Renderer::CameraXform& cam);
 
     struct FaceBuf { size_t body = 0, firstIndex = 0; int idxCount = 0; };
-    struct EdgeBuf { size_t body = 0; int firstVertex = 0, vertCount = 0; };
+    struct EdgeBuf { int firstVertex = 0, vertCount = 0; };
     struct BodyBuf {
         unsigned int vao = 0;
         std::vector<int> faceCounts;
         std::vector<const void*> faceOffsets;
     };
+    unsigned int lineVao_ = 0;       // edge lines of every body
     BatchBuffer bodyVbo_, bodyEbo_;  // geometry of every body; empty while an IdPass shares its own
     void appendFaceRange(const FaceBuf& face);
     void drawFaceRanges(const BodyBuf& body, const std::vector<int>& counts,

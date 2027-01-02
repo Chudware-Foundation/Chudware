@@ -2922,6 +2922,21 @@ this way.
 Highlights and picking drew from two equal copies of the model on the graphics card. They now share one,
 which saves 52 MB of graphics memory for the plate with 3,000 faces. A running motion study still has its own.
 
+Picking and the 3D view also had a copy each of the same vertices, triangles and edges. Picking now draws from the
+buffers of the 3D view when they hold exactly the same model, and adds only its numbers
+(`render::ModelBuffers` in `host/src/render/buffer_batch.h`). A preview, a motion study or a result plot puts
+other geometry on screen and then gets buffers of its own, so picking keeps the model. Memory of the app on the
+graphics card in MB, of which about 170 are pictures and not the model (AMD, Mesa):
+
+| Model | Before | Now |
+|---|---:|---:|
+| Plate, 1,600 holes | 243-245 | 217 |
+| 300 members of one part | 257 | 223 |
+| 1,000 members of one part | 446 | 338 |
+| 1,000 different parts | 436-446 | 342 |
+
+Integrated graphics take this from the computer's memory, and OpenGL in software from that of the app.
+
 ### Memory of the app with a large model open
 
 The app keeps the mesh of every open tab, for sketch snapping, thumbnails, motion studies and a quick return to

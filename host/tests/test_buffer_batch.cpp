@@ -44,6 +44,14 @@ int main() {
     key.vector(a);
     CHECK(bufferWrites({bufferSlice(a, key.value, 0)}, {bufferSlice(a, key.value, 1)}).size() == 1);
 
+    // Picking may draw from the 3D view's buffer only when it holds exactly the same bodies.
+    CHECK(sameSlices(held, held));
+    CHECK(sameSlices(held, slicesOf({a, {}, b, c})));  // no bytes, no difference
+    CHECK(!sameSlices(held, slicesOf({a, changed, c})));
+    CHECK(!sameSlices(held, slicesOf({a, b})) && !sameSlices(slicesOf({a, b}), held));
+    CHECK(!sameSlices(held, slicesOf({b, a, c})));
+    CHECK(!sameSlices(slicesOf({a}, false), slicesOf({a}, false)));  // content not known
+
     std::mt19937 rng(7);
     const auto pick = [&](size_t n) { return size_t(rng() % n); };
     const auto random = [&] {

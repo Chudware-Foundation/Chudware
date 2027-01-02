@@ -250,14 +250,17 @@ void IdPass::invalidateFrames() {
 void IdPass::destroy() {
     clearDraws();
     for (BatchBuffer* buffer : {&vboPos_, &vboId_, &ebo_}) buffer->release();
+    model_.reset();
 }
 
 void IdPass::clearDraws() {
     built_ = false;
     invalidateFrames();
     for (const auto& d : faceDraws_) glDeleteVertexArrays(1, &d.vao);
-    if (thinVao_) glDeleteVertexArrays(1, &thinVao_);
-    thinVao_ = 0;
+    for (unsigned int* vao : {&lineVao_, &pointVao_}) {
+        if (*vao) glDeleteVertexArrays(1, vao);
+        *vao = 0;
+    }
     faceDraws_.clear();
     edgeDraws_.clear();
     vertDraws_.clear();
@@ -297,7 +300,7 @@ void IdPass::allocTarget(Target& target, int w, int h) {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
-bool IdPass::setDoc(const DocMesh& doc, std::string& err) {
+bool IdPass::setDoc(const DocMesh& doc, std::string& err, std::shared_ptr<ModelBuffers> model) {
     clearDraws();  // the buffers stay: the upload below keeps what did not change
     ++docGen_;
     invalidateFrames();
@@ -352,76 +355,85 @@ bool IdPass::setDoc(const DocMesh& doc, std::string& err) {
         }
     }
 
-    // Positions and ids run in step: the faces' vertices of every body, then the edge line lists,
-    // then the B-rep vertices.
-    std::vector<BufferSlice> positions, ids, indices;
+    // The ids: for the faces' vertices of every body, then for the edge line lists, then for the
+    // B-rep vertices. The positions run in step with each of the three parts.
+    using Array = ModelBuffers::Array;
+    std::vector<BufferSlice> positions, lines, points, ids, indices;
     std::vector<size_t> faceVertex;  // first vertex of each face draw
-    size_t vertexCount = 0, indexCount = 0;
-    using Key = std::array<uint64_t, 2>;
-    enum : uint64_t { kFaces, kEdges, kVertices };
-    const auto append = [&](const std::vector<float>& xyz, const Key& xyzKey,
-                            const std::vector<uint32_t>& owner, const Key& idKey, uint64_t array) {
-        const size_t first = vertexCount;
-        positions.push_back(bufferSlice(xyz, xyzKey, array));
-        ids.push_back(bufferSlice(owner, idKey, array));
-        vertexCount += xyz.size() / 3;
-        return first;
-    };
+    size_t vertexCount = 0, lineCount = 0, pointCount = 0, indexCount = 0;
     bodyRanges_.resize(doc.bodies.size());
     for (size_t i = 0; i < doc.bodies.size(); ++i) {
         const auto& b = doc.bodies[i];
         if (b.pos.empty() || b.idx.empty()) continue;
         bodyRanges_[i].firstVertex = vertexCount;
         bodyRanges_[i].firstIndex = indexCount;
-        faceVertex.push_back(append(b.pos, b.contentKey, doc.derivedReady ? b.faceIds : flat[i].faceIds,
-                                    b.pickKey, kFaces));
-        indices.push_back(bufferSlice(b.idx, b.contentKey, kFaces));
+        faceVertex.push_back(vertexCount);
+        positions.push_back(bufferSlice(b.pos, b.contentKey, Array::kPositions));
+        ids.push_back(bufferSlice(doc.derivedReady ? b.faceIds : flat[i].faceIds, b.pickKey, 0));
+        indices.push_back(bufferSlice(b.idx, b.contentKey, Array::kIndices));
         faceDraws_.push_back({0, indexCount, (int)b.idx.size(), b.body_id});
+        vertexCount += b.pos.size() / 3;
         indexCount += b.idx.size();
     }
     for (size_t i = 0; i < doc.bodies.size(); ++i) {
         const auto& b = doc.bodies[i];
-        const auto& lines = doc.derivedReady ? b.edgeLines : flat[i].edgeLines;
-        if (lines.empty()) continue;
-        const size_t first = append(lines, b.contentKey, doc.derivedReady ? b.edgeIds : flat[i].edgeIds,
-                                    b.pickKey, kEdges);
-        bodyRanges_[i].firstLineVertex = first;
-        edgeDraws_.push_back({0, first, (int)(lines.size() / 3), b.body_id});
+        const auto& xyz = doc.derivedReady ? b.edgeLines : flat[i].edgeLines;
+        if (xyz.empty()) continue;
+        bodyRanges_[i].firstLineVertex = lineCount;
+        lines.push_back(bufferSlice(xyz, b.contentKey, Array::kEdgeLines));
+        ids.push_back(bufferSlice(doc.derivedReady ? b.edgeIds : flat[i].edgeIds, b.pickKey, 1));
+        edgeDraws_.push_back({0, lineCount, (int)(xyz.size() / 3), b.body_id});
+        lineCount += xyz.size() / 3;
     }
     for (size_t i = 0; i < doc.bodies.size(); ++i) {
         const auto& b = doc.bodies[i];
-        const auto& points = doc.derivedReady ? b.vertexPoints : flat[i].vertexPoints;
-        if (points.empty()) continue;
-        const size_t first = append(points, b.pickKey,
-                                    doc.derivedReady ? b.vertexIds : flat[i].vertexIds, b.pickKey,
-                                    kVertices);
-        vertDraws_.push_back({0, first, (int)(points.size() / 3), b.body_id});
+        const auto& xyz = doc.derivedReady ? b.vertexPoints : flat[i].vertexPoints;
+        if (xyz.empty()) continue;
+        points.push_back(bufferSlice(xyz, b.pickKey, 2));
+        ids.push_back(bufferSlice(doc.derivedReady ? b.vertexIds : flat[i].vertexIds, b.pickKey, 2));
+        vertDraws_.push_back({0, pointCount, (int)(xyz.size() / 3), b.body_id});
+        pointCount += xyz.size() / 3;
     }
+    const bool shared = model && model->positions.holds(positions) &&
+                        model->indices.holds(indices) && model->edgeLines.holds(lines);
+    model_ = shared ? std::move(model) : nullptr;
+    size_t lineStart = 0, pointStart = 0;  // first line point and first vertex in their buffers
+    if (shared) {
+        positions.clear();
+        indices.clear();
+    } else {
+        lineStart = vertexCount;
+        pointStart = vertexCount + lineCount;
+        positions.insert(positions.end(), lines.begin(), lines.end());
+        for (auto& range : bodyRanges_) range.firstLineVertex += lineStart;
+    }
+    positions.insert(positions.end(), points.begin(), points.end());
     vboPos_.upload(GL_ARRAY_BUFFER, positions);
     vboId_.upload(GL_ARRAY_BUFFER, ids);
     ebo_.upload(GL_ELEMENT_ARRAY_BUFFER, indices);
 
     // Integer ids MUST go through glVertexAttribIPointer so they reach the shader as a real uint
     // (not float-converted).
-    const auto buildVao = [&](size_t firstVertex) {
+    const auto buildVao = [&](unsigned int buffer, size_t firstPosition, size_t firstId) {
         unsigned int vao = 0;
         glGenVertexArrays(1, &vao);
         glBindVertexArray(vao);
-        glBindBuffer(GL_ARRAY_BUFFER, vboPos_.id);
+        glBindBuffer(GL_ARRAY_BUFFER, buffer);
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float),
-                              reinterpret_cast<const void*>(firstVertex * 3 * sizeof(float)));
+                              reinterpret_cast<const void*>(firstPosition * 3 * sizeof(float)));
         glBindBuffer(GL_ARRAY_BUFFER, vboId_.id);
         glEnableVertexAttribArray(1);
         glVertexAttribIPointer(1, 1, GL_UNSIGNED_INT, sizeof(uint32_t),
-                               reinterpret_cast<const void*>(firstVertex * sizeof(uint32_t)));
+                               reinterpret_cast<const void*>(firstId * sizeof(uint32_t)));
         return vao;
     };
     for (size_t i = 0; i < faceDraws_.size(); ++i) {
-        faceDraws_[i].vao = buildVao(faceVertex[i]);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo_.id);
+        faceDraws_[i].vao = buildVao(positionBuffer(), faceVertex[i], faceVertex[i]);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer());
     }
-    if (!edgeDraws_.empty() || !vertDraws_.empty()) thinVao_ = buildVao(0);
+    if (!edgeDraws_.empty()) lineVao_ = buildVao(lineBuffer(), lineStart, vertexCount);
+    if (!vertDraws_.empty()) pointVao_ = buildVao(vboPos_.id, pointStart, vertexCount + lineCount);
     glBindVertexArray(0);
 
     built_ = true;
@@ -536,7 +548,7 @@ bool IdPass::render(const Renderer::CameraXform& cam, bool facesOnly) {
 
         glUniform1i(guardThinLoc_, transparent ? 2 : 1);
         glLineWidth(1.0f);
-        glBindVertexArray(thinVao_);
+        glBindVertexArray(lineVao_);
         for (const auto& e : edgeDraws_) {
             if (bodyHiddenId(e.body_id) || isPassThrough(e.body_id) != transparent) continue;
             glDrawArrays(GL_LINES, (GLint)e.first, e.count);
@@ -547,6 +559,7 @@ bool IdPass::render(const Renderer::CameraXform& cam, bool facesOnly) {
         glEnable(GL_POINT_SPRITE);
 #endif
 #endif
+        glBindVertexArray(pointVao_);
         for (const auto& v : vertDraws_) {
             if (bodyHiddenId(v.body_id) || isPassThrough(v.body_id) != transparent) continue;
             glDrawArrays(GL_POINTS, (GLint)v.first, v.count);

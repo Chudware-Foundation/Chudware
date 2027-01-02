@@ -2917,14 +2917,16 @@ static bool commitDocMeshFromParsed(AppState& st, render::DocMesh& doc, std::str
     // C48: unconditional — pms can be empty when every body has no triangles; keeping the
     // previous meshes would desync the viewport from the document (same stale-mesh bug as
     // the zero-bodies case above).
+    st.idPass->releaseModel();
     if (!shadedAlreadyBound) {
         auto pms = rendererPartsFromDoc(st, doc);
         st.renderer->setMeshes(std::move(pms));
     }
 
 
-    // The highlights draw from the picking buffers, so both change together.
-    if (!st.idPass->setDoc(doc, err)) {
+    // Picking draws from the buffers of the shaded view, and the highlights from those of picking,
+    // so all three change together.
+    if (!st.idPass->setDoc(doc, err, st.renderer->modelBuffers())) {
         std::string discard;
         st.overlays->setDoc(render::DocMesh(), discard);
         return false;
