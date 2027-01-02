@@ -602,3 +602,20 @@ A saved part's record has `saved: {name, supplier, part_number, notes, from_fold
 user typed. Without a CAD file its `geometry_ref` is null: it can be opened on the web, not
 placed. `parts_search` takes `source: "saved"`, which lists saved parts only, newest first when
 there is no query, and asks no vendor. GUI items carry `product_url` and `saved`.
+
+## 16. Models fetched from a vendor's page (additive)
+
+`part_acquire`, `part_place` and `part_get(acquire=true)` accept the `catalog:<site>::<url>` id of
+a live search result. A CAD file fetched that way is saved as in §15, with its page as
+`product_url` and the site's licence note as `notes`; the record then carries `library_part_id`.
+The same id is answered from that copy afterwards, also offline, until the user removes it.
+`fetch_cad_model` keeps a model from a vendor's page the same way. Nothing is kept inside a cell.
+
+A vendor's refusal is the whole reply, `{ok: false, reason, hint, ask_user?, candidates?,
+selection_field?, files?}`, never "no geometry". `files` is `[{name, format}]`, what the model
+holds, and is present with `login_required` too when the site lists files publicly.
+
+Search rows carry `cad_formats` when the site says which formats a model has. GrabCAD is asked
+for models with a STEP or IGES file first, most downloaded first, and for any other only when
+there is none. A live model known to be a solid ranks before one that is not, and never before
+an exact part of the library. A category guessed from the wording never hides `library:` parts.

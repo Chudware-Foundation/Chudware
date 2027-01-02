@@ -8,7 +8,6 @@ exactly on the common subdivision, including separate positive/negative parts.
 """
 from __future__ import annotations
 
-from bisect import bisect_left, bisect_right
 from collections import defaultdict, deque
 import math
 from typing import Callable
@@ -547,43 +546,132 @@ def surface_sampler(surface) -> Callable[[float, float], float | None]:
     return z_at
 
 
+_CONTOUR_BATCH = 50_000  # facets cut at a time
+
+
+def _chains(level, start, end, count):
+    """{level: node chains} of the undirected edges ``start``-``end`` between ``count`` nodes.
+
+    Chains begin at the nodes that do not join exactly two edges, in the order of the nodes and
+    of their neighbours, and then at the first node of each ring that is left."""
+    edges = np.unique(np.concatenate([start * count + end, end * count + start]))
+    start, end = np.divmod(edges, count)       # both ways, ordered by start and then by end
+    degree = np.bincount(start, minlength=count)
+    through = degree == 2
+    first = end[np.searchsorted(start, np.arange(count))].tolist()
+    both = np.zeros(count, dtype=np.int64)     # sum of the neighbours: less one is the other
+    np.add.at(both, start, end)
+    ends = ~through[start]
+    starts = list(zip(start[ends].tolist(), end[ends].tolist()))
+    starts += [(k, first[k]) for k in np.flatnonzero(through).tolist()]
+    level, both, open_ = level.tolist(), both.tolist(), through.tolist()
+    through = open_.copy()
+    out = defaultdict(list)
+    for begin, current in starts:
+        if through[begin]:
+            if not open_[begin]:
+                continue
+            open_[begin] = False
+        elif not open_[current] and (through[current] or current < begin):
+            continue                           # walked from its other end
+        chain = [begin, current]
+        previous = begin
+        while open_[current]:
+            open_[current] = False
+            previous, current = current, both[current] - previous
+            chain.append(current)
+        out[level[begin]].append(chain)
+    return out
+
+
 def _join_segments(segments):
     """Join using exact mesh-topological endpoint keys, not rounded XY."""
-    coords = {}
-    edges = set()
-    for (ka, pa), (kb, pb) in segments:
-        if ka == kb:
-            continue
-        coords[ka], coords[kb] = pa, pb
-        edges.add(tuple(sorted((ka, kb))))
-    adjacency = defaultdict(set)
-    for a, b in edges:
-        adjacency[a].add(b)
-        adjacency[b].add(a)
-    remaining = set(edges)
-    out = []
-    starts = sorted(k for k in adjacency if len(adjacency[k]) != 2)
-    starts.extend(sorted(k for k in adjacency if len(adjacency[k]) == 2))
-    for start in starts:
-        for nxt in sorted(adjacency[start]):
-            edge = tuple(sorted((start, nxt)))
-            if edge not in remaining:
-                continue
-            remaining.remove(edge)
-            chain = [start, nxt]
-            prev, current = start, nxt
-            while len(adjacency[current]) == 2:
-                options = [j for j in sorted(adjacency[current])
-                           if tuple(sorted((current, j))) in remaining]
-                if not options:
-                    break
-                following = options[0]
-                remaining.remove(tuple(sorted((current, following))))
-                chain.append(following)
-                prev, current = current, following
-                if current == start:
-                    break
-            out.append([coords[k] for k in chain])
+    segments = [(a, b) for a, b in segments if a[0] != b[0]]
+    coords = {key: p for segment in segments for key, p in segment}
+    keys = sorted(coords)
+    place = {key: k for k, key in enumerate(keys)}
+    start, end = np.array([[place[a], place[b]] for (a, _), (b, _) in segments], dtype=np.int64).reshape(-1, 2).T
+    chains = _chains(np.zeros(len(keys), dtype=int), start, end, len(keys))
+    return [[coords[keys[k]] for k in chain] for chain in chains[0]]
+
+
+def _contour_lines(surface, interval, base):
+    """Yield (elevation, chains of nodes, XYZ of the nodes) for each level with contours."""
+    interval = _number(interval, "invalid_contour_interval")
+    base = _number(base, "invalid_contour_base")
+    if interval <= 0:
+        raise CivilError("invalid_contour_interval")
+    pts = np.array(_surface(surface)[0])
+    tri = np.array(surface["triangles"], dtype=np.int64)
+    nv = len(pts)
+    z = pts[:, 2]
+    lo, hi = float(z.min()), float(z.max())
+    first, last = math.ceil((lo - base) / interval), math.floor((hi - base) / interval)
+    if last - first > 100000:
+        raise CivilError("too_many_contours", "Increase the contour interval.")
+    levels = np.array([base + n * interval for n in range(first, last + 1)])
+    sides = np.sort(np.stack([tri, np.roll(tri, -1, axis=1)], axis=2), axis=2)
+    sides, side = np.unique(sides[..., 0] * nv + sides[..., 1], return_inverse=True)
+    side = side.reshape(-1, 3)                 # the edge from each corner to the next
+    ends = np.stack(np.divmod(sides, nv), axis=1)
+    ne = len(ends)
+    del sides
+    # the levels each facet touches, and the levels to take together
+    begin = np.searchsorted(levels, z[tri].min(axis=1), "left")
+    stop = np.searchsorted(levels, z[tri].max(axis=1), "right")
+    touched = np.cumsum(np.cumsum(np.bincount(begin, minlength=len(levels) + 1)
+                                  - np.bincount(stop, minlength=len(levels) + 1)))
+    n0 = 0
+    while n0 < len(levels):
+        done = touched[n0 - 1] if n0 else 0
+        n1 = max(n0 + 1, int(np.searchsorted(touched[:-1], done + _CONTOUR_BATCH, "right")))
+        a, b = np.maximum(begin, n0), np.minimum(stop, n1)
+        facet = np.flatnonzero(a < b)
+        a, b = a[facet], (b - a)[facet]
+        at = np.repeat(a - np.cumsum(b) + b, b) + np.arange(b.sum())
+        facet = np.repeat(facet, b)
+        corner, edge = tri[facet], side[facet]
+        dz = z[corner] - levels[at][:, None]
+        zero = dz == 0
+        exact = zero.sum(axis=1)
+        # Node numbers sort by level, then edges before vertices. ``edge`` joins corners k, k + 1.
+        size = ne + nv
+        cuts = []
+        # An edge of the surface at the level, or of the rim of a plateau.
+        flat = exact == 3
+        rim, count = np.unique((at[flat, None] * size + edge[flat]).ravel(), return_counts=True)
+        k = (exact == 2).nonzero()[0]
+        on = edge[k, (~zero[k]).argmax(axis=1) - 2]
+        rim = np.concatenate([rim[count == 1], at[k] * size + on])
+        cuts.append((rim // size * size)[:, None] + ne + ends[rim % size])
+        # A vertex at the level belongs to the upper side. Isolated tangencies produce one
+        # hit and hence no spurious zero-length segment.
+        above = dz >= 0
+        k, j = (exact < 2).nonzero()[0], [1, 2, 0]
+        crossed = above[k] != above[k][:, j]
+        node = np.where(zero[k], ne + corner[k], np.where(zero[k][:, j], ne + corner[k][:, j], edge[k]))
+        k, crossed, node = (v[crossed.any(axis=1)] for v in (k, crossed, node))
+        cuts.append(at[k][:, None] * size + node[crossed].reshape(-1, 2))
+        cuts = np.concatenate(cuts)
+        cuts = cuts[cuts[:, 0] != cuts[:, 1]]
+        nodes, cuts = np.unique(cuts, return_inverse=True)
+        cuts = cuts.reshape(-1, 2)
+        at, nodes = np.divmod(nodes, size)
+        xyz = np.empty((len(nodes), 3))
+        vertex = nodes >= ne
+        xyz[vertex] = pts[nodes[vertex] - ne]
+        a, b = pts[ends[nodes[~vertex]].T]
+        height = levels[at[~vertex]]
+        xyz[~vertex] = a + ((height - a[:, 2]) / (b[:, 2] - a[:, 2]))[:, None] * (b - a)
+        xyz[~vertex, 2] = height
+        for n, chains in sorted(_chains(at, cuts[:, 0], cuts[:, 1], len(nodes)).items()):
+            yield float(levels[n]), chains, xyz
+        n0 = n1
+
+
+def _contour_result(**fields):
+    out = _result("TIN level-plane intersections", "Affine triangle interpolation; topological segment joining", **fields)
+    out["assumptions"].append("Plateau contours describe their perimeter; exact-level edges occur once; saddle vertices terminate branched polylines deterministically.")
     return out
 
 
@@ -595,64 +683,22 @@ def contours(surface, interval, base=0.0):
     boundary of a coplanar plateau is emitted, never its internal diagonals.
     Reference: piecewise-linear TIN elevation-plane intersection.
     """
-    pts, triangles = _surface(surface)
-    interval = _number(interval, "invalid_contour_interval")
-    base = _number(base, "invalid_contour_base")
-    if interval <= 0:
-        raise CivilError("invalid_contour_interval")
-    lo, hi = min(p[2] for p in pts), max(p[2] for p in pts)
-    first, last = math.ceil((lo - base) / interval), math.floor((hi - base) / interval)
-    if last - first > 100000:
-        raise CivilError("too_many_contours", "Increase the contour interval.")
-    rows = []
-    levels = [base + n * interval for n in range(first, last + 1)]
-    reaching = [[] for _ in levels]  # the facets that touch each level, in surface order
-    for indices, tri in zip(surface["triangles"], triangles):
-        heights = [p[2] for p in tri]
-        for n in range(bisect_left(levels, min(heights)), bisect_right(levels, max(heights))):
-            reaching[n].append((indices, tri))
-    for level, facets in zip(levels, reaching):
-        segments = []
-        plateau_edges = defaultdict(int)
-        for indices, tri in facets:
-            dz = [p[2] - level for p in tri]
-            if all(z == 0 for z in dz):
-                for a, b in zip(indices, indices[1:] + indices[:1]):
-                    plateau_edges[tuple(sorted((a, b)))] += 1
-                continue
-            exact = [k for k, z in enumerate(dz) if z == 0]
-            if len(exact) == 2:
-                a, b = (indices[k] for k in exact)
-                segments.append(((('v', a), pts[a]), (('v', b), pts[b])))
-                continue
-            hits = {}
-            for k in range(3):
-                j = (k + 1) % 3
-                # A vertex belongs to the upper side. Isolated tangencies
-                # produce one hit and hence no spurious zero-length segment.
-                if (dz[k] >= 0) == (dz[j] >= 0):
-                    continue
-                if dz[k] == 0:
-                    key, p = ('v', indices[k]), pts[indices[k]]
-                elif dz[j] == 0:
-                    key, p = ('v', indices[j]), pts[indices[j]]
-                else:
-                    a, b = sorted((indices[k], indices[j]))
-                    key = ('e', a, b)
-                    t = (level - pts[a][2]) / (pts[b][2] - pts[a][2])
-                    p = [pts[a][v] + t * (pts[b][v] - pts[a][v]) for v in range(3)]
-                    p[2] = level
-                hits[key] = p
-            if len(hits) == 2:
-                segments.append(tuple(hits.items()))
-        for (a, b), count in plateau_edges.items():
-            if count == 1:
-                segments.append(((('v', a), pts[a]), (('v', b), pts[b])))
-        polylines = _join_segments(segments)
-        if polylines:
-            rows.append({"level_m": level, "polylines": polylines})
-    out = _result("TIN level-plane intersections", "Affine triangle interpolation; topological segment joining", contours=rows)
-    out["assumptions"].append("Plateau contours describe their perimeter; exact-level edges occur once; saddle vertices terminate branched polylines deterministically.")
+    return _contour_result(contours=[
+        {"level_m": level, "polylines": [xyz[chain].tolist() for chain in chains]}
+        for level, chains, xyz in _contour_lines(surface, interval, base)])
+
+
+def contour_summary(surface, interval, base=0.0):
+    """The counts and elevation range of :func:`contours`, without keeping its lines."""
+    levels, lines, vertices = [], 0, 0
+    for level, chains, _ in _contour_lines(surface, interval, base):
+        levels.append(level)
+        lines += len(chains)
+        vertices += sum(map(len, chains))
+    out = _contour_result(contour_level_count=len(levels), contour_polyline_count=lines,
+                          contour_vertex_count=vertices)
+    if levels:
+        out["contour_elevation_range_m"] = [levels[0], levels[-1]]
     return out
 
 

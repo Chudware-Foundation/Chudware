@@ -164,6 +164,10 @@ def _params_summary(params: dict, limit: int = 6) -> str:
     return "  ".join(bits)
 
 
+# Sellers decorate titles with these, and the app's font draws each one as "?".
+_EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]+")
+
+
 def _vendor_of(rec: dict) -> str:
     pid = rec.get("part_id", "")
     if rec.get("domain") == "catalog" and pid.startswith("catalog:"):
@@ -235,6 +239,8 @@ def _record_to_item(rec: dict) -> dict:
     if price_notes:
         desc = f"{price_notes}  {desc}".strip()
     title = str(rec.get("title") or "")
+    if _EMOJI.search(title):
+        title = " ".join(_EMOJI.sub(" ", title).split()) or title
     if gref.get("kind") == "core_family" and gref.get("family") == "hobby_servo":
         # Normalize older servo records that carry a descriptive sentence as title.
         desc = f"{title}  {desc}".strip()
@@ -601,7 +607,8 @@ def _compute_routing(p: dict) -> dict:
             # Do not forward a mismatched or unsupported product URL to other suppliers.
             route_sites = []
     if len(route_sites) > 1:
-        route_sites = sorted(route_sites, key=lambda key: key not in US_DISTRIBUTION)
+        # GrabCAD holds the most solid models: behind every shop it ran out of time.
+        route_sites = sorted(route_sites, key=lambda key: (key != "grabcad", key not in US_DISTRIBUTION))
 
     vendor_query = query or (_browse_query(category_id) if category_id else "")
     return {"query": query, "category_id": category_id, "domain": domain, "site": site,
@@ -621,7 +628,11 @@ def _local_records(rt: dict, limit: int, filters: dict | None = None) -> list[di
     options = {"limit": limit, "include_live": False}
     if filters:
         options["filters"] = filters
-    records = _search(rt["query"], domain=rt["domain"], **options)
+    domain = rt["domain"]
+    if rt["inferred"] and domain:
+        # The user's own parts carry no category, so a guessed one must not hide them.
+        domain = [*([domain] if isinstance(domain, str) else domain), "library"]
+    records = _search(rt["query"], domain=domain, **options)
     if not rt["inferred"]:
         return records
 

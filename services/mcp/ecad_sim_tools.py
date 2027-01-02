@@ -488,16 +488,24 @@ def register_ecad_sim_tools(mcp: FastMCP) -> None:
                             hint="source_refs must name placed regulator/connector footprints.",
                             next_actions=["ecad_status()"])
 
+        def _solve(n):
+            try:
+                return pdn_mod.solve_pdn(
+                    doc, n,
+                    vsrc=(vsrc_value if vsrc_value != 0.0 else None),
+                    source_refs=srcs,
+                    sink_overrides=overrides,
+                    resolution_mm=(resolution_value if resolution_value > 0 else None),
+                    j_limit_a_mm2=(j_limit_value if j_limit_value > 0
+                                   else pdn_mod.DEFAULT_J_LIMIT_A_MM2),
+                )
+            except MemoryError:
+                return {"ok": False, "net": n,
+                        "error": "not enough free memory for this much copper on so fine a grid: "
+                                 "pass a coarser resolution_mm (0.25, then 0.5)"}
+
         def _solve_all():
-            return [pdn_mod.solve_pdn(
-                doc, n,
-                vsrc=(vsrc_value if vsrc_value != 0.0 else None),
-                source_refs=srcs,
-                sink_overrides=overrides,
-                resolution_mm=(resolution_value if resolution_value > 0 else None),
-                j_limit_a_mm2=(j_limit_value if j_limit_value > 0
-                               else pdn_mod.DEFAULT_J_LIMIT_A_MM2),
-            ) for n in nets]
+            return [_solve(n) for n in nets]
 
         status, results = _run_with_budget(_solve_all, autosave=True)
         if status == "timeout":

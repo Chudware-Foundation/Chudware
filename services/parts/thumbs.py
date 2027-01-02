@@ -324,7 +324,9 @@ def _geometry_identity(record: dict) -> dict | None:
 
 
 def _render_local_part_png(record: dict, identity: dict, out_path: str):
-    """Render a new native placement, never a caller's existing document."""
+    """Render a new native placement, never a caller's existing document.
+
+    Every document made here is internal: the app neither announces it nor keeps a recovery copy."""
     from services.mcp import core_bridge as cb
     gref = identity["geometry_ref"]
     kind = gref["kind"]
@@ -333,12 +335,12 @@ def _render_local_part_png(record: dict, identity: dict, out_path: str):
     generated_disposable = False
     try:
         if kind == "core_family":
-            params = {"family": gref["family"], "size": gref["size"]}
+            params = {"family": gref["family"], "size": gref["size"], "internal": True}
             if gref.get("length_mm") is not None:
                 params["length_mm"] = gref["length_mm"]
             created = cb.call("parts_make", params)
         elif kind == "import_file":
-            created = cb.call("part_import_file", {"path": gref["path"],
+            created = cb.call("part_import_file", {"path": gref["path"], "internal": True,
                               "as_solid": Path(gref["path"]).suffix.lower() in {".stl", ".3mf", ".obj"}})
         else:
             from services.mcp.parts_tools import _PARAMETRIC_BUILDERS
@@ -356,7 +358,7 @@ def _render_local_part_png(record: dict, identity: dict, out_path: str):
                                 if str(key).lower().replace("_", "").replace("-", "") not in _TARGET_KEYS}
                 clean_record = {**record, "geometry_ref": gref, "params": clean_params}
                 created = cb.call("part_place", {"part_id": str(record.get("part_id") or ""),
-                                                "record": clean_record})
+                                                "record": clean_record, "internal": True})
                 if not isinstance(created, dict):
                     return None
                 if kind == "generate_model":
@@ -383,7 +385,7 @@ def _render_local_part_png(record: dict, identity: dict, out_path: str):
                 name, ops, _detail = builder(spec)
                 if not isinstance(ops, list) or len(ops) > _MAX_RENDER_FEATURES:
                     return _NO_STANDALONE
-                created = cb.call("doc_new", {"kind": "part", "name": name})
+                created = cb.call("doc_new", {"kind": "part", "name": name, "internal": True})
                 if isinstance(created, dict) and created.get("doc_id"):
                     doc_id = str(created["doc_id"])
                     applied = cb.call("doc_apply_ops", {"doc_id": doc_id,
