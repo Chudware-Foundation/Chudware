@@ -181,7 +181,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /148: the pull of a sheet counts where the load brings it to rest on a stop.
 // /149: a part that moves far has its real stress, and the whole balance gives how far.
 // /150: that also with heat and near buckling.
-constexpr const char* kCacheSchema = "chudware-simcache/150";
+// /151: bolts of a part that is pressed and bends further.
+constexpr const char* kCacheSchema = "chudware-simcache/151";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

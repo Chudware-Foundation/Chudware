@@ -610,7 +610,15 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
         return last;
     }
 
-    const Contact service = read_contact(contact_springs, last.displacement, options.tangential_stabilization, loaded);
+    Contact service = read_contact(contact_springs, last.displacement, options.tangential_stabilization, loaded);
+    // A part that is pressed bends further than the linear result says, and with it grows what opens the joint and pulls at its bolts.
+    std::vector<double> stands = last.displacement;
+    if (counts(last.large, last.buckles_at) && last.large->solved && last.large->share > 1.0) {
+        for (std::size_t d = 0; d < stands.size(); ++d) stands[d] += last.large->more_mm[d];
+        std::vector<Eigen::Vector3d> grip = std::move(service.grip);  // what that adds sideways comes below
+        service = read_contact(contact_springs, stands, options.tangential_stabilization, loaded);
+        service.grip = std::move(grip);
+    }
     if (same_joint && has_load) {
         std::vector<char> touching;
         for (double push : service.press) touching.push_back(push > 0.0);
@@ -679,11 +687,11 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
     std::vector<double> squeeze_limits(bolts.size(), 0.0);
     for (std::size_t i = 0; i < bolts.size(); ++i) {
         const BoltSpec& s = specs[i];
-        const double tension = s.preload + bolts[i].force_n + bolts[i].k_axial * bolts[i].stretch(last.displacement, 0);
-        const Eigen::Vector2d sideways(bolts[i].stretch(last.displacement, 1) - bolts[i].stretch(first.displacement, 1),
-                                       bolts[i].stretch(last.displacement, 2) - bolts[i].stretch(first.displacement, 2));
+        const double tension = s.preload + bolts[i].force_n + bolts[i].k_axial * bolts[i].stretch(stands, 0);
+        const Eigen::Vector2d sideways(bolts[i].stretch(stands, 1) - bolts[i].stretch(first.displacement, 1),
+                                       bolts[i].stretch(stands, 2) - bolts[i].stretch(first.displacement, 2));
         const double side = s.k_side * sideways.norm();
-        const auto now = [&](int row) { return bolts[i].stiffness(static_cast<std::size_t>(row)) * bolts[i].stretch(last.displacement, row); };
+        const auto now = [&](int row) { return bolts[i].stiffness(static_cast<std::size_t>(row)) * bolts[i].stretch(stands, row); };
         const auto bend = end_moments(s.length, {now(1), now(2)}, {now(3), now(4)});
         const double moment = std::max(bend[0].norm(), bend[1].norm());
         if (joint) joint->bolts[i].pull_n = tension, joint->bolts[i].side_n = s.k_side * sideways, joint->bolts[i].bend_nmm = bend;

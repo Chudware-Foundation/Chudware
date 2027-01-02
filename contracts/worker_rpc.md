@@ -5965,3 +5965,5 @@ a support to pull on, and where the warning comes alone.
 ## Large movement with heat and near buckling (append-only, 2027-01-02)
 
 The fields of the section above also come with a temperature, and with the part anywhere below its buckling load. Then `large_movement:` comes beside `near_buckling:`.
+
+For a part that moves further than in the linear result, `bolts` is then that of the part as it stands: `bolt_force_n`, `side_force_n`, `bending_moment_nmm` and what the faces press.
