@@ -871,6 +871,7 @@ json cam_generate(const std::string& doc_id, const json& params) {
     std::string setup_id = params.value("setup_id", std::string());
     std::string op_id = params.value("op_id", std::string());
     const bool include_moves = params.value("include_moves", true);
+    const bool pack_moves = params.value("pack_moves", false);
     json warnings = json::array();
     json out = json::array();
     s.cache.clear();
@@ -893,7 +894,11 @@ json cam_generate(const std::string& doc_id, const json& params) {
             for (const auto& entry : per_setup) warnings.push_back(entry);
             s.generation_warnings[su.id] = std::move(per_setup);
         }
-        for (auto& tp : tps) out.push_back(include_moves ? tp.to_json() : toolpath_summary(tp));
+        for (auto& tp : tps) {
+            if (include_moves && !pack_moves) { out.push_back(tp.to_json()); continue; }
+            out.push_back(toolpath_summary(tp));
+            if (include_moves) out.back()["packed_moves"] = tp.packed_moves();
+        }
         if (op_id.empty()) s.cache[su.id] = std::move(tps);
     }
     s.stale = !op_id.empty();

@@ -514,6 +514,7 @@ struct Toolpath {
     void update_stats(const Machine& m);
     json to_json() const;
     json summary_json() const;  // to_json without the moves
+    json packed_moves() const;  // what a display draws of them, in flat lists (contracts/cam.md §17)
     static Toolpath from_json(const json&);
 };
 

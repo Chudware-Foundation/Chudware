@@ -2117,8 +2117,26 @@ TEST_CASE("model: copies of a job share the geometry of its operations until one
     CHECK(theirs["contours"] == json::array({3}));
 }
 
-TEST_CASE("session: a digest stands in for the program") {
+TEST_CASE("session: packed moves are the moves, and a digest stands in for the program") {
     std::string doc = make_frames_job();
+    const json full = cam_generate(doc, json::object())["toolpaths"];
+    const json packed = cam_generate(doc, json{{"pack_moves", true}})["toolpaths"];
+    REQUIRE(packed.size() == full.size());
+    for (size_t t = 0; t < full.size(); ++t) {
+        const json &moves = full[t]["moves"], &flat = packed[t]["packed_moves"];
+        CHECK_FALSE(packed[t].contains("moves"));
+        REQUIRE(flat["kinds"].get<std::string>().size() == moves.size());
+        REQUIRE(flat["to"].size() == moves.size() * 3);
+        std::vector<double> feeds;
+        for (size_t i = 0; i < flat["feeds"].size(); i += 2)
+            feeds.insert(feeds.end(), flat["feeds"][i].get<size_t>(), flat["feeds"][i + 1].get<double>());
+        REQUIRE(feeds.size() == moves.size());
+        for (size_t i = 0; i < moves.size(); ++i) {
+            CHECK(json::array({flat["to"][3 * i], flat["to"][3 * i + 1], flat["to"][3 * i + 2]}) == moves[i]["to"]);
+            CHECK(feeds[i] == moves[i].value("feed", 0.0));
+        }
+    }
+
     const json posted = cam_post(doc, json::object());
     json brief = cam_post(doc, json{{"include_gcode", false}});
     CHECK_FALSE(brief.contains("gcode"));

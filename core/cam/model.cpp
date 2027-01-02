@@ -678,6 +678,38 @@ json Toolpath::to_json() const {
     for (auto& m : moves) mv.push_back(m.to_json());
     return j;
 }
+json Toolpath::packed_moves() const {
+    std::string kinds;
+    json to = json::array(), centers = json::array(), feeds = json::array(), dwells = json::array();
+    kinds.reserve(moves.size());
+    to.get_ref<json::array_t&>().reserve(moves.size() * 3);
+    for (const Move& m : moves) {
+        switch (m.kind) {
+            case MoveKind::Rapid: kinds += 'R'; break;
+            case MoveKind::Lead: kinds += 'L'; break;
+            case MoveKind::Cut: kinds += 'C'; break;
+            case MoveKind::Plunge: kinds += 'P'; break;
+            case MoveKind::Arc: kinds += m.ccw ? '3' : '2'; break;
+            case MoveKind::Retract: kinds += 'U'; break;
+            case MoveKind::Dwell: kinds += 'D'; break;
+            case MoveKind::ToolChange: kinds += 'T'; break;
+        }
+        for (const double v : {m.to.x, m.to.y, m.to.z}) to.push_back(v);
+        if (m.kind == MoveKind::Arc)
+            for (const double v : {m.center.x, m.center.y, m.center.z}) centers.push_back(v);
+        if (m.kind == MoveKind::Dwell) dwells.push_back(m.dwell_s);
+        const double feed = m.feed > 0 ? m.feed : 0.0;
+        if (!feeds.empty() && feeds.back() == feed) {
+            json& count = feeds[feeds.size() - 2];
+            count = count.get<std::size_t>() + 1;
+        } else {
+            feeds.push_back(std::size_t{1});
+            feeds.push_back(feed);
+        }
+    }
+    return json{{"kinds", std::move(kinds)}, {"to", std::move(to)}, {"centers", std::move(centers)},
+                {"feeds", std::move(feeds)}, {"dwells", std::move(dwells)}};
+}
 Toolpath Toolpath::from_json(const json& j) {
     Toolpath t;
     t.op_id = j.value("op_id", std::string());
