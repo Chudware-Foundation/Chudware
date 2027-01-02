@@ -158,9 +158,12 @@ def persist(doc_id: Optional[str], entry: dict) -> dict:
         existing = find_study(doc_id, name) or {}
     rec: dict = {"type": STUDY_TYPE, "name": name, "engine": ENGINE,
                  "params": {"model": model}, "results": dict(entry.get("results") or {})}
-    if existing.get("id"):
-        rec["id"] = existing["id"]
-    sid = _persist_study(doc_id, rec)
+    if existing.get("id") and all(existing.get(k) == v for k, v in rec.items()):
+        sid = existing["id"]         # an analysis that only reads left nothing to save
+    else:
+        if existing.get("id"):
+            rec["id"] = existing["id"]
+        sid = _persist_study(doc_id, rec)
     if sid:
         entry.setdefault("study_ids", {})[doc_id] = sid
     out: dict = {"doc_id": doc_id, "saved_to_study": bool(sid)}

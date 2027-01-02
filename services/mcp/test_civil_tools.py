@@ -7,6 +7,7 @@ import io
 import json
 import math
 from pathlib import Path
+import tracemalloc
 
 import pytest
 
@@ -255,6 +256,42 @@ def test_contour_slope_profile_compaction_detail_and_no_model_pollution(tools, s
     assert len(profile["samples"]) == 11
     assert [r["z_m"] for r in profile["samples"]] == pytest.approx([2 + .03*i for i in range(11)])
     assert store.study()["params"]["model"] == model and store.study()["results"] == {}
+
+
+def test_counting_contours_does_not_keep_their_lines(tools, store):
+    _new(tools, doc_id="doc")
+    points = [[i, j, 20.0 * ((i * 7 + j * 13) % 10) / 10] for i in range(40) for j in range(40)]
+    assert _call(tools, "civil_surface_build", surface_id="eg", points=points)["ok"]
+    _call(tools, "civil_surface_analyze", kind="contours", surface_id="eg", interval=10)     # its imports
+    tracemalloc.start()
+    try:
+        result = _call(tools, "civil_surface_analyze", kind="contours", surface_id="eg", interval=0.05)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert result["contour_vertex_count"] > 500_000, result
+    assert peak < 60 * result["contour_vertex_count"], peak / result["contour_vertex_count"]
+
+
+def test_an_analysis_that_only_reads_does_not_save_the_site_again(tools, store, monkeypatch):
+    _new(tools)
+    _plane(tools, a=0.03, c=2)
+    writes = []
+    monkeypatch.setattr(core_bridge, "call", lambda method, params=None: (
+        method == "sim_study_list" or writes.append(method), store.call(method, params))[1])
+
+    def slope():
+        writes.clear()
+        result = _call(tools, "civil_surface_analyze", kind="slope", surface_id="eg", doc_id="doc")
+        assert result["saved_to_study"] and result["study_id"] == store.study()["id"]
+        return writes
+    assert slope() == ["sim_study_add"]        # the document did not have the site yet
+    assert slope() == []
+    store.study()["params"]["model"]["surfaces"].clear()    # an undo in the document
+    assert slope() == ["sim_study_edit"]
+    assert store.study()["params"]["model"]["surfaces"][0]["id"] == "eg"
+    _call(tools, "civil_surface_analyze", kind="volume_to_elevation", surface_id="eg", elevation=1, doc_id="doc")
+    assert "earthwork" in store.study()["results"]
 
 
 def test_alignment_pi_geometry_and_sight_distance_match_engine(tools, store):
