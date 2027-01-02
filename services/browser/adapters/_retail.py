@@ -634,6 +634,7 @@ class RetailAdapter:
         outcome = download_public_cad(model_url, dest, requested_member=member)
         if not outcome.get("ok"):
             return source_failure(self.key, "acquire", outcome, url=model_url)
+        fields["title"] = fields.get("title") or dest.stem
         return provenance_envelope(
             source_url=source_url, session_profile_used="public", license_note=self.license_note,
             artifact_path=str(dest), artifact_kind="cad", format=dest.suffix.lstrip(".").lower(),

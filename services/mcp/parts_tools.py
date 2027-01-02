@@ -2279,6 +2279,7 @@ def register_parts_tools(mcp: FastMCP) -> None:
                            `files` lists what the model holds.
           candidates     : several files fit. Let the user choose, then call
                            fetch_cad_model(url, selection_field=..., selection=...).
+          datasheet_only : the page has no CAD file; datasheet_path is its PDF.
         """
         from services.parts.worker_rpc import _part_acquire
         return json.dumps(_part_acquire({"part_id": part_id, "offline": offline},

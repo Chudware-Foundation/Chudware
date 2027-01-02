@@ -3417,6 +3417,8 @@ def cad_guide_text(topic: str = "") -> str:
             "     members only: on login_required, `files` shows what is there, and the\n"
             "     user signs in once with vendor_login(site='grabcad'). With candidates,\n"
             "     let the user choose, then fetch_cad_model(url, selection_field, selection).\n"
+            "     datasheet_only: the page has no CAD file; model from datasheet_path, or\n"
+            "     import_part a file the user downloads there.\n"
             "  3. fetch_cad_model(url) for a specific model page or STEP/IGES file\n"
             "     found by web search; import_artifact if not auto-imported.\n"
             "     For ambiguity, present its ask_user choice through ask_user, not\n"

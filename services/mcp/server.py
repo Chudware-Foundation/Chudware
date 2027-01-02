@@ -441,7 +441,7 @@ _LITE_INSTRUCTIONS = (
     "to select candidates, then confirm identity and dimensions with part_get before acquiring. "
     "(2) match_model / part_source for a discrete product's CAD. GrabCAD results come as solids: "
     "part_acquire(part_id) downloads one and keeps it in the library; on login_required the user "
-    "signs in once with vendor_login(site). "
+    "signs in once with vendor_login(site), and datasheet_only means the page has no CAD file. "
     "(3) fetch_cad_model(url) for a specific model page or STEP/IGES file found by web "
     "search; import_artifact if not auto-imported. "
     "For ambiguous models, present the returned ask_user choice through ask_user; do not "
