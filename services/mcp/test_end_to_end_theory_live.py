@@ -641,17 +641,17 @@ def test_pressure_in_a_thin_can_stays_on_its_inside(tools):
     assert moved[6] == pytest.approx(moved[3], rel=0.2)
 
 
-@pytest.mark.parametrize("joint", ["standing", "bolted", "stopped"])
+@pytest.mark.parametrize("joint", ["standing", "standing with friction", "bolted", "bolted with friction", "stopped"])
 def test_parts_that_touch_or_are_bolted_say_when_they_buckle(tools, joint):
     """Stress from tight bolts and from before a gap closes does not grow with the load. At the stated number of times the load the factor must be 1."""
     steel, setup = {"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 5000}, {"max_gap_mm": 0.2, "mesh_size_mm": 3}
-    if joint == "standing":  # a loose post on a plate, against one that is rigid below
-        doc, top, load = _part(tools, "standing post", _box("Base", (60, 60, 20), (-30, -30, -10)), _box("Post", (20, 20, 300), (-10, -10, 10))), [0, 0, 310], 2e4
+    if joint.startswith("standing"):  # a loose post on a plate, against one that is rigid below
+        doc, top, load = _part(tools, f"{joint} post", _box("Base", (60, 60, 20), (-30, -30, -10)), _box("Post", (20, 20, 300), (-10, -10, 10))), [0, 0, 310], 2e4
         setup = {"fixtures": ["-z"], "max_gap_mm": 0.1}
-    elif joint == "bolted":
+    elif joint.startswith("bolted"):
         holes = [{"op": "add_feature", "feature": {"type": "cylinder", "name": f"Hole {i}", "mode": "cut", "at": [x, 0, z], "params": {"radius": 2.75, "height": 30}}}
                  for i, (x, z) in enumerate([(-13, 4), (13, 4), (-13, 11), (13, 11)])]
-        doc = _part(tools, "bolted post", _box("Base", (40, 14, 8), (-20, -7, 0)), *holes[:2], _box("Flange", (40, 14, 6), (-20, -7, 8)), *holes[2:],
+        doc = _part(tools, f"{joint} post", _box("Base", (40, 14, 8), (-20, -7, 0)), *holes[:2], _box("Flange", (40, 14, 6), (-20, -7, 8)), *holes[2:],
                     _box("Post", (8, 8, 120), (-4, -4, 14), "add"))
         setup = {"fixtures": [{"near": [0, 0, 0]}], "mesh_size_mm": 8, "interface_size_mm": 5,
                  "bolts": [{"head": [x, 0, 14], "nut": [x, 0, 0], "size": "M5", "grade": "8.8"} for x in (-13, 13)]}
@@ -661,18 +661,40 @@ def test_parts_that_touch_or_are_bolted_say_when_they_buckle(tools, joint):
                     _box("Foot B", (20, 20, 10), (5, -10, -5)), _box("Stop", (8, 8, 149.95), (11, -4, 5), "add"))
         setup["fixtures"], top, load = [{"near": [-20, 0, -5]}, {"near": [15, 0, -5]}], [-5, 0, 163], 1500
 
+    if "friction" in joint:  # so little that all points under the post slide
+        setup["friction"] = 0.05 if joint.startswith("standing") else 0.2
+
     def study(times):
         return _contact_result(tools, _run(tools, "run_fea_contact", doc_id=doc, material=steel, load=[{"face": {"near": top}, "force": [0, 0, -times * load]}], **setup))
 
     first = study(1)
     factor = first["summary"]["buckling_load_factor"]
     assert any(text.startswith("near_buckling") for text in first["warnings"])
-    if joint == "standing":
+    if joint.startswith("standing"):
         assert 0.93 * math.pi**2 * 2e5 * 20**4 / 12 / 4 / 300**2 < factor * load < math.pi**2 * 2e5 * 20**4 / 12 / 4 / 300**2
     then = study(1.01 * factor)
     assert then["summary"]["buckling_load_factor"] == pytest.approx(1 / 1.01, abs=0.005)
     assert then["summary"]["min_fos"] is None
     assert any(text.startswith("buckles_under_this_load") for text in then["warnings"])
+
+
+def test_friction_decides_how_a_loose_post_buckles(tools):
+    """A post between a base and a block that can only move down: 4 pi^2 E I / L^2 where its ends stick, a quarter of that where they slide. The joints give, so both are lower."""
+    load, side, length = 3e4, 10, 200
+    parts = lambda mode: [_box("Base", (40, 40, 10), (-20, -20, -10)), _box("Post", (side, side, length), (-side / 2, -side / 2, 0), mode), _box("Block", (40, 40, 10), (-20, -20, length), mode)]
+    setup = {"fixtures": [{"near": [0, 0, -10]}, {"face": {"near": [20, 0, length + 5]}, "dofs": [0]}, {"face": {"near": [0, 20, length + 5]}, "dofs": [1]}],
+             "load": [{"face": "+z", "force": [0, 0, -load]}], "material": {"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 5000}}
+    slides = math.pi**2 * 2e5 * side**4 / 12 / length**2 / load
+    solid = _run(tools, "run_fea_buckling", doc_id=_part(tools, "post in one piece", *parts("add")), **setup)["load_factors"][0]
+    doc = _part(tools, "post between blocks", *parts("new"))
+    study = lambda **more: _contact_result(tools, _run(tools, "run_fea_contact", doc_id=doc, max_gap_mm=0.1, mesh_size_mm=4, **setup, **more))
+    free = study()["summary"]["buckling_load_factor"]
+    assert 0.85 * slides < free < slides
+    for friction in (0.05, 0.3):  # with the lower one all points under the post slide
+        out = study(friction=friction)
+        assert out["summary"]["buckling_load_factor"] == pytest.approx(solid, rel=0.03)
+        assert out["summary"]["buckling_load_factor_without_friction"] == pytest.approx(free, rel=0.01)
+        assert any(text.startswith("held_by_friction") for text in out["warnings"])
 
 
 @pytest.mark.parametrize("gap, helped", [(0.1, False), (0.03, True)])

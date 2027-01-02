@@ -836,7 +836,7 @@ with that factor. Where it used the iterative solver, by improving four shapes a
 `−φᵀGφ / φᵀKφ` of the shapes they have seen, which is never above `−μ₁`. So the reported factor is never below `λ₁` of the mesh: stopping early can hide a
 lower factor, not invent one. At `λ₁ ≤ 1` no safety factor is given. Below 10, where EN 1993-1-1 asks for the bending that grows with the load, a warning
 says by how much it can grow. A force beside the axis of a column bends it `sec(π/2 √x)` times as much with `x = 1/λ₁`, which is at most
-`(1 + 0.273 x)/(1 − x)`. Studies with friction that is solved for do not look for it.
+`(1 + 0.273 x)/(1 − x)`.
 
 **With contact and bolts** the stress does not grow with the load: tight bolts press before there is any, and a gap that closes changes the way the load goes. A small
 movement sideways leaves the faces that press on each other in touch, so the stiffness at the solved load is `K` with the springs of those faces and of the bolts. Let
@@ -859,6 +859,22 @@ have buckled already, and `m` is reported. Checked by loading the same parts wit
 | The same, where only an edge touches so far | 0.3 kN | 23.5 | 1.158: more faces touch by then |
 
 On the four-bolt post with a million unknowns it takes 23 s of 220.
+
+**Parts that can slide.** The solve holds sliding faces with a spring of 1e-5 of the contact stiffness, so that nothing drifts off. That spring is stiffer than a slender post
+that sways, and it propped one up. The check therefore lets its forces go and puts a spring of a hundredth of the load over the size of the parts in its place, which changes the
+factor by 1 % at most. **With friction** that is solved for, points that stick hold on, and those that slide give way along their path. Across their path friction turns to where
+they go, a spring of its force over the slip. Without that term the friction forces twisted a standing post off its base at 0.995 times the load. The result also has the factor for
+parts that slide freely, `buckling_load_factor_without_friction`. Where it is much lower, the warning `held_by_friction` says so: friction stops a post only while it stands almost
+straight. A post of 10 x 10 x 200 mm between a base and a block that can only move down, both loose, under 30 kN:
+
+| Ends | Said | Reference |
+|---|---|---|
+| Held by friction, 0.001 to 0.3 | 4.75 to 4.76 | 4.81 in one piece, by `run_fea_buckling`; 5.48 between rigid ends |
+| Free to slide | 1.215; 1.214 on a finer mesh | 1.37 between rigid ends; 1.274 said with end blocks of 40 mm instead of 10 |
+
+A version between two releases said 2.46 for the last row. A post of 20 x 20 x 300 mm between such blocks gives 2.48 free to slide and 9.58 with friction on
+33,000 unknowns, and 2.48 and 9.57 on 711,000. There the check takes 18 s of 37, and 52 s of 147 with friction. The loose post of 300 mm from the table above gives 3.49 to 3.50 with friction from 0.02 to 0.3, and 3.49 without. Checked by
+`services/mcp/test_end_to_end_theory_live.py::test_friction_decides_how_a_loose_post_buckles`.
 
 **Before a gap closes** a part stands without the help of what it touches later. The same solve gives the movement of the parts as they stand then, and with it the load at which
 the first gap closes. Where they buckle at a lower load than that, this factor counts. A post of 8 x 8 x 200 mm with a cap of 10 mm, which comes to rest on a sleeve around the post

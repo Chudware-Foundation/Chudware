@@ -5130,38 +5130,65 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             }
             if (set_stable && frictional && bolts.empty()) free_motion_mm = take_out_free_motion().largest_mm;
             if (contact_report) contact_report->free_motion_mm = free_motion_mm;
-            if (contact_options.stress_rate && set_stable && !frictional) {
+            if (contact_options.stress_rate && set_stable) {
+                // For a small change of the load the points that stick hold on. The ones that slide give way along their path. Across it
+                // friction turns to where they go, which is a spring of its force over the slip. Without that it would twist a post off its base.
+                std::vector<Eigen::Matrix3d> across(frictional ? pairs.size() : 0, Eigen::Matrix3d::Zero());
+                for (std::size_t p = 0; p < across.size(); ++p) {
+                    const ContactFriction& state = pairs[p].friction;
+                    if (!contact_active[p]) continue;
+                    if (!state.slides) pairs[p].kt = pairs[p].k;
+                    const Eigen::Vector3d force = Eigen::Vector3d::Map(state.force_n.data()), n = Eigen::Vector3d::Map(pairs[p].n);
+                    if (!state.slides || !(force.norm() > 0.0)) continue;
+                    const Eigen::Vector3d way = n.cross(force).normalized();
+                    across[p] = std::min(pairs[p].k, force.norm() / std::max(state.slip_mm, 1e-12)) * way * way.transpose();
+                }
                 std::vector<double> loads = nodal_forces;
                 add_bolt_pull(bolts, -1.0, loads);  // the bolts are tight already
                 Eigen::VectorXd more = Eigen::VectorXd::Zero(n_free);
                 for (int d = 0; d < n_dof; ++d)
                     if (reduced[d] >= 0 && !roller[d]) more(reduced[d]) = loads[static_cast<std::size_t>(d)];
-                // The movement per load while the active pairs with a gap of at most `gap` touch.
-                const auto moves = [&](double gap, std::vector<double>& out) {
+                // What keeps touching points from sliding. Usual: the small spring of the solve, or friction. That spring is stiffer than a slender
+                // post that sways, so the buckling check has one of a hundredth of the load over the size of the model: at most 1 % of the factor.
+                enum class Hold { Usual, Friction, Nothing };
+                Eigen::Vector3d low = node_pt(tets.front()), high = low;
+                for (int nid : tets) {
+                    low = low.cwiseMin(node_pt(nid));
+                    high = high.cwiseMax(node_pt(nid));
+                }
+                const double slack = 0.01 * (applied.norm() + clamp) / (high - low).norm() /
+                                     static_cast<double>(std::max<std::ptrdiff_t>(1, std::count(contact_active.begin(), contact_active.end(), true)));
+                // The movement under `rhs`, as a rule per load, while the active pairs with a gap of at most `gap` touch. Returns the largest, NaN
+                // where there is none.
+                const auto moves = [&](double gap, std::vector<double>& out, const Eigen::VectorXd& rhs, Hold hold = Hold::Usual) {
                     std::memcpy(kval, base_values.data(), knnz * sizeof(double));
                     for (std::size_t p = 0; p < pairs.size(); ++p) {
                         if (!contact_active[p]) continue;
                         const ContactPair& cp = pairs[p];
                         const double push = cp.gap0 <= gap ? cp.k : 1e-8 * cp.k;
-                        const double sideways = std::max(cp.kt / cp.k, 1e-6) * push;  // holds what slides freely
+                        const double grip = hold == Hold::Usual      ? std::max(cp.kt, 1e-6 * cp.k)
+                                            : hold == Hold::Friction ? std::max(cp.kt, slack)
+                                                                     : slack;
+                        const double sideways = std::min(1.0, grip / cp.k) * push;
                         for (int i = 0; i < 3; ++i)
                             for (int j = 0; j < 3; ++j)
                                 for (const auto& [row, wr] : cp.opening)
                                     for (const auto& [col, wc] : cp.opening)
                                         add_touching(row, col, i, j,
-                                                     wr * wc * ((push - sideways) * cp.n[i] * cp.n[j] + (i == j ? sideways : 0.0)));
+                                                     wr * wc * ((push - sideways) * cp.n[i] * cp.n[j] + (i == j ? sideways : 0.0) +
+                                                                (across.empty() || hold == Hold::Nothing ? 0.0 : across[p](i, j) * push / cp.k)));
                     }
                     Eigen::VectorXd rate;
-                    if (!solve_iteration(more, rate) || !rate.allFinite()) return 0.0;
+                    if (!solve_iteration(rhs, rate) || !rate.allFinite()) return std::numeric_limits<double>::quiet_NaN();
                     out.assign(static_cast<std::size_t>(n_dof), 0.0);
                     for (int d = 0; d < n_dof; ++d)
                         if (reduced[d] >= 0) out[static_cast<std::size_t>(d)] = rate(reduced[d]);
                     return rate.lpNorm<Eigen::Infinity>();
                 };
-                const double most = moves(std::numeric_limits<double>::infinity(), movement_rate);
+                const double most = moves(std::numeric_limits<double>::infinity(), movement_rate, more);
                 bool closes = false;
                 for (std::size_t p = 0; p < pairs.size(); ++p) closes = closes || (contact_active[p] && pairs[p].gap0 > tol_g);
-                // The matrix is still that of the parts as they touch under the load. Stress from tight bolts and from before a gap closed does
+                // The matrix is that of the parts as they touch under the load. Stress from tight bolts and from before a gap closed does
                 // not grow with the load. With m the factor for all stress and l that for the stress of more load alone, K + G + s G' has no
                 // buckled shape below s = l (1 - 1/m), and exactly there when both stresses are the same.
                 const int nthreads = fea_solver_threads(n_free);
@@ -5179,32 +5206,68 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     // Each bolt holds a sample of the nodes under its head here, as stiff as it is. `uf` has the whole of them.
                     return part.buckles_at([&](const Eigen::VectorXd& r) { return Eigen::VectorXd(solver->solve(r)); }, cancelled);
                 };
-                if (contact_options.pressed && tet10 && most > 0.0) {
-                    std::vector<double> moved(static_cast<std::size_t>(n_dof), 0.0);
+                // Another solve with the matrix of the last one.
+                const auto again = [&](const Eigen::VectorXd& r) -> Eigen::VectorXd {
+                    if (!iterative) return solver->solve(r);
+                    return solve_by_steps(Kff, [&](const Eigen::MatrixXd& b, Eigen::MatrixXd& x) { iccg->coarser()->apply(Kff, b, x); }, r, cancelled,
+                                          nthreads);
+                };
+                const auto everywhere = [&](const Eigen::VectorXd& u) {
+                    std::vector<double> out(static_cast<std::size_t>(n_dof), 0.0);
                     for (int d = 0; d < n_dof; ++d)
-                        if (free[d] >= 0) moved[d] = uf(free[d]);
-                    res.buckles_at = factor_for(moved);
-                    if ((closes || !bolts.empty()) && res.buckles_at && *res.buckles_at > 1.0) {
-                        const double all = *res.buckles_at;
-                        res.buckles_at = factor_for(movement_rate);
-                        if (res.buckles_at) *res.buckles_at = 1.0 + *res.buckles_at * (1.0 - 1.0 / all);
+                        if (free[d] >= 0) out[d] = u(free[d]);
+                    return out;
+                };
+                const auto buckles_with = [&](Hold hold) -> std::optional<double> {
+                    std::vector<double> moved = everywhere(uf), rate = movement_rate;
+                    if (hold == Hold::Nothing) {
+                        // The sideways forces of the solve would stay as they are while a post turns, and turn it on. So they are let go first.
+                        Eigen::VectorXd sideways = Eigen::VectorXd::Zero(n_free);
+                        for (std::size_t p = 0; p < pairs.size(); ++p) {
+                            const ContactPair& cp = pairs[p];
+                            if (!contact_active[p]) continue;
+                            Eigen::Vector3d force = -Eigen::Vector3d::Map(cp.friction.force_n.data());
+                            if (!frictional) {
+                                Eigen::Vector3d slid = Eigen::Vector3d::Zero();
+                                const Eigen::Vector3d n = Eigen::Vector3d::Map(cp.n);
+                                for (const auto& [node, weight] : cp.opening)
+                                    if (const int at = reduced[static_cast<std::size_t>(node) * 3]; at >= 0) slid += weight * uf.segment<3>(at);
+                                force = cp.kt * (slid - n.dot(slid) * n);
+                            }
+                            for (const auto& [node, weight] : cp.opening)
+                                if (const int at = reduced[static_cast<std::size_t>(node) * 3]; at >= 0) sideways.segment<3>(at) += weight * force;
+                        }
+                        std::vector<double> let_go;
+                        if (!std::isfinite(moves(std::numeric_limits<double>::infinity(), let_go, sideways, hold))) return std::nullopt;
+                        for (int d = 0; d < n_dof; ++d)
+                            if (free[d] >= 0) moved[d] += let_go[d];
+                        if (closes) rate = everywhere(again(more));
+                    } else if (hold == Hold::Friction) {
+                        std::vector<double> unused;
+                        if (!std::isfinite(moves(std::numeric_limits<double>::infinity(), unused, more, hold))) return std::nullopt;
                     }
+                    const std::optional<double> all = factor_for(moved);
+                    if ((!closes && bolts.empty()) || !all || *all <= 1.0) return all;
+                    const std::optional<double> further = factor_for(rate);
+                    return further ? std::optional<double>(1.0 + *further * (1.0 - 1.0 / *all)) : std::nullopt;
+                };
+                if (contact_options.pressed && tet10 && most > 0.0) {
+                    // Tight bolts hold the faces they clamp. Whether that lasts is checked on its own.
+                    res.buckles_at = buckles_with(frictional ? Hold::Friction : bolts.empty() ? Hold::Nothing : Hold::Usual);
+                    if (frictional && bolts.empty()) res.buckles_without_friction = buckles_with(Hold::Nothing);
                     prof.mark("buckling check");
                     // A thin cover pulls at its bolts once it sags. The load alone moves the parts by `movement_rate` while the joint stays shut.
-                    if (!bolts.empty() && !closes && res.buckles_at && *res.buckles_at > 1.0 && contact_options.pressed->held_heat_mpa.empty()) {
-                        const auto again = [&](const Eigen::VectorXd& r) -> Eigen::VectorXd {
-                            if (!iterative) return solver->solve(r);
-                            return solve_by_steps(Kff, [&](const Eigen::MatrixXd& b, Eigen::MatrixXd& x) { iccg->coarser()->apply(Kff, b, x); }, r, cancelled,
-                                                  nthreads);
-                        };
+                    if (!bolts.empty() && !closes && !frictional && res.buckles_at && *res.buckles_at > 1.0 && contact_options.pressed->held_heat_mpa.empty()) {
                         res.large = large_movement(points, tets, free, n_free, loads, stiffness, movement_rate, again, nthreads);
                         prof.mark("large-movement check");
                     }
                 }
                 if (!closes) movement_rate_start = movement_rate;
-                else if (!(moves(tol_g, movement_rate_start) < 1e3 * most)) movement_rate_start.clear();
-                // Until the first gap closes, the parts stand without the help of what they touch then. The matrix is now that of this state.
+                else if (!(moves(tol_g, movement_rate_start, more) < 1e3 * most)) movement_rate_start.clear();
+                // Until the first gap closes, the parts stand without the help of what they touch then.
                 if (closes && contact_options.pressed && tet10 && bolts.empty() && !movement_rate_start.empty()) {
+                    std::vector<double> loose;
+                    const bool found = std::isfinite(moves(tol_g, loose, more, frictional ? Hold::Friction : Hold::Nothing));
                     double first = std::numeric_limits<double>::infinity();  // the load at which it closes
                     for (const ContactPair& cp : pairs) {
                         double closing = 0.0;  // per load
@@ -5212,12 +5275,17 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                             for (int k = 0; k < 3; ++k) closing -= weight * cp.n[k] * movement_rate_start[static_cast<std::size_t>(3 * node + k)];
                         if (cp.gap0 > tol_g && closing > 0.0) first = std::min(first, cp.gap0 / closing);
                     }
-                    if (const auto alone = factor_for(movement_rate_start); alone && *alone < first) {
+                    if (const auto alone = found ? factor_for(loose) : std::nullopt; alone && *alone < first) {
                         res.buckles_at = alone;
                         res.buckles_before_touching = true;
                         res.large.reset();
                     }
                     prof.mark("buckling check before touching");
+                }
+                if (frictional) {  // what slides at another load is not known, so there is no rate to go on with
+                    for (ContactPair& cp : pairs) cp.kt = 0.0;
+                    movement_rate.clear();
+                    movement_rate_start.clear();
                 }
                 prof.mark("contact-stress-rate");
             }

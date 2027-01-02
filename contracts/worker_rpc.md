@@ -5905,3 +5905,9 @@ then says "before it gets help from what it touches later".
 
 `mesh_quality.underresolved_wall` and `resolution_caveat` are left out for a flat plate with bores and for a part with
 flat faces alone and no sharp inner corners, both in quadratic elements: one element through them bends as the wall does. `thin_wall_ratio` is given as before.
+
+## Buckling with friction (append-only, 2027-01-02)
+
+A contact study with friction gives `summary.buckling_load_factor` too. Without bolts it also gives
+`summary.buckling_load_factor_without_friction`, for parts that slide freely where they touch (null at 100 and above).
+Where that is more than a tenth lower and below 10, a warning starts with `held_by_friction:`.

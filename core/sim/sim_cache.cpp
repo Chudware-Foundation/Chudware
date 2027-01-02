@@ -169,7 +169,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // fixed face comes from the nodes it was read from.
 // /138: parts that touch only once a gap closes are also checked for buckling as they stand before that.
 // /139: a flat wall with one quadratic element through it is no longer called underresolved.
-constexpr const char* kCacheSchema = "chudware-simcache/139";
+// /140: buckling is checked with solved friction too, and no small spring of the solve props up parts that can slide.
+constexpr const char* kCacheSchema = "chudware-simcache/140";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

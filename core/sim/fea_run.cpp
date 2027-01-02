@@ -8268,6 +8268,19 @@ static nlohmann::json fea_run_static_impl(
         if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
         out["warnings"].push_back(text);
     }
+    if (const auto& alone = r.buckles_without_friction) {
+        out["summary"]["buckling_load_factor_without_friction"] = *alone < 100.0 ? json(round_nd(*alone, 3)) : json();
+        if (*alone < kFarFromBuckling && !(buckles_at && *alone > 0.9 * *buckles_at) && !movement.no_margin()) {
+            if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
+            char text[480];
+            std::snprintf(text, sizeof text,
+                          "held_by_friction: friction alone keeps the part from giving way sideways. Should it slide where it touches, it buckles at "
+                          "%.3g times this load%s. Friction stops that only while the part stands almost straight, and less friction allows less lean. "
+                          "Hold it against sliding, or judge it by this lower factor.",
+                          *alone, *alone <= 1.0 ? ", so this load brings it down" : "");
+            out["warnings"].push_back(text);
+        }
+    }
     if (movement.no_margin()) {
         withhold_safety_factor(out, "Not valid: the part moves more than its own size");
         if (!out.contains("warnings") || !out["warnings"].is_array())
