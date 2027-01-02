@@ -55,6 +55,10 @@ struct PartsItem {
     bool        downloaded = false;
     bool        downloadable = false;
     bool        placeable  = false;
+    std::string productUrl;
+    bool        saved = false;          // one of the user's own saved parts; the fields below
+    bool        savedFromFolder = false; // are what the user typed (contracts/parts.md §15)
+    std::string savedName, savedVendor, savedNotes;
 };
 
 struct VendorEntry {
@@ -185,7 +189,7 @@ struct PartsState {
     float priceMax = 0.0f;      // 0 = no cap
     char  materialBuf[64] = {};
     char  vendorBuf[64]   = {};
-    int   sourceFilter = 0;     // 0=All 1=Local 2=Live
+    int   sourceFilter = 0;     // 0=All 1=Local 2=Live 3=Saved (kSourceSaved)
     int   sortMode     = 0;     // 0=Relevance 1=Lowest price 2=Highest price 3=Name
 
     bool gridView = false;
@@ -253,6 +257,7 @@ struct PartsState {
     };
     std::map<std::string, ItemOperation> itemOperations;
     std::string insertItemId;
+    std::set<std::string> savedWebResults;  // live part_ids saved to the library this session
     std::set<std::string> autoImportJobs;  // community downloads requested for immediate import
     std::set<std::string> resolvedChoiceJobs;
 
@@ -294,6 +299,16 @@ void sendToReverseEngineering(AppState& st, const PartsItem& item);
 // Hidden/disabled for parts that already have a model (item.placeable == true).
 void generateModelFromLibrary(AppState& st, const PartsItem& item);
 void startVendorLogin(AppState& st, VendorEntry& v);
+
+// ---- saved parts (parts_saved.cpp) -------------------------------------------------
+constexpr int kSourceSaved = 3;
+std::string productUrl(const PartsItem& item);   // empty when the part has no page
+void showSavedParts(AppState& st, const std::string& selectId = {});
+void openSaveDialog(AppState& st);
+void openEditDialog(const PartsItem& item);
+void askToRemove(const PartsItem& item);
+void saveWebResult(AppState& st, const PartsItem& item);
+void drawSavedPartDialogs(AppState& st);         // every frame, at the workspace's ID scope
 void saveApiCreds(AppState& st, ApiProvider& a);
 
 // Find a node by id anywhere in the taxonomy tree (nullptr when absent). Defined in
