@@ -1270,7 +1270,8 @@ static bool uploadDepthWeights(AppState& st, const DepthPreview& d) {
         }
         return weights;
     };
-    st.renderer->setFaceDrag(moving->body_id, weigh(moving->pos), weigh(moving->edgeLines));
+    st.renderer->setFaceDrag(moving->body_id, weigh(moving->pos),
+                             weigh(render::edgeLineList(*moving)));
     return true;
 }
 

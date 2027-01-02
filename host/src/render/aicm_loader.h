@@ -70,8 +70,8 @@ struct BodyMesh {
     std::vector<float> edge_pts;  // 3*total_pts (polyline vertices referenced by EdgeSegment)
     std::vector<BrepVertex> brep_verts;
 
-    // Shading and picking upload from the same geometry. Derive the bounds
-    // and pick buffers once on the loader thread, before handing off to GL.
+    // What only an upload reads, made on the loader thread from the arrays above. They take half
+    // as much again, so a mesh kept in memory goes without (releaseUploadArrays below).
     std::vector<uint32_t> faceIds;
     std::vector<float> edgeLines;
     std::vector<uint32_t> edgeIds;
@@ -139,6 +139,14 @@ struct DocMesh {
 // one DISP per SCLR on the body they are pairs (contracts/mesh_format.md section 7); otherwise the
 // first DISP serves every field.
 int displacementFor(const DocMesh& mesh, uint32_t body_id, const ScalarField* field);
+
+// Free the arrays only an upload reads (faceIds to vertexIds), and make them again. Without them
+// derivedReady is false, and IdPass and Overlays build what they need for themselves.
+void releaseUploadArrays(DocMesh& mesh);
+void restoreUploadArrays(DocMesh& mesh);
+
+// The edge polylines of a body as a line list, two points a segment.
+std::vector<float> edgeLineList(const BodyMesh& body);
 
 // Parse an AICM blob already in memory. Returns false (and sets err, clears out) for
 // unsupported versions/known record sizes, truncated chunks, wide count/product
