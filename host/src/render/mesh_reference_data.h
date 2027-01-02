@@ -70,5 +70,10 @@ inline void appendMeshReferencePage(Mesh& mesh, const nlohmann::json& page,
     mesh.normals.insert(mesh.normals.end(), normals.begin(), normals.end());
     mesh.indices.insert(mesh.indices.end(), indices.begin(), indices.end());
     offset = nextOffset;
+    if (offset == total) {  // no more to come: give back the spare room
+        mesh.positions.shrink_to_fit();
+        mesh.normals.shrink_to_fit();
+        mesh.indices.shrink_to_fit();
+    }
 }
 }  // namespace render

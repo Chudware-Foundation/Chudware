@@ -12,10 +12,12 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <atomic>
 #include <future>
@@ -1710,7 +1712,7 @@ TEST_CASE("failed cold open exposes no standalone tools and preserves its author
         const auto blob = compile_cache_encode(*prefix_cache, tree, json::object(),
                                                 ::geom::DisplayQuality::Fine,
                                                 stepplus_cache_engine_key(), stepplus_doc_hash(tree),
-                                                std::size_t(1) << 30, report);
+                                                std::size_t(1) << 30, report).str();
         REQUIRE_FALSE(blob.empty());
         CHECK(report.at("full_result") == false);
         entries["cache.ckpt"] = blob;
@@ -1992,7 +1994,7 @@ TEST_CASE("persisted build state: long histories stream and restore in either CB
     REQUIRE(initial.ok);
     json report;
     auto blob = compile_cache_encode(*cache, tree, env, quality, engine, "hash",
-                                     std::size_t(1) << 30, report);
+                                     std::size_t(1) << 30, report).str();
     REQUIRE(blob.size() > 8);
     REQUIRE(report.at("checkpoints_written") == 257);
     // A stock CBOR reader must see the same single document. Re-encoding
@@ -2007,9 +2009,8 @@ TEST_CASE("persisted build state: long histories stream and restore in either CB
     auto indefinite = legacy;
     indefinite[8] = static_cast<char>(0xbf);
     indefinite.push_back(static_cast<char>(0xff));
-    const std::string mesh(initial.aicm.begin(), initial.aicm.end());
     for (const auto* bytes : {&blob, &legacy, &indefinite}) {
-        auto restored = compile_cache_decode(*bytes, tree, env, quality, engine, &mesh, report);
+        auto restored = compile_cache_decode(*bytes, tree, env, quality, engine, &initial.aicm, report);
         REQUIRE(restored);
         CHECK(report.at("checkpoints") == 257);
         CHECK(report.at("full_result") == true);
@@ -2023,7 +2024,7 @@ TEST_CASE("persisted build state: long histories stream and restore in either CB
     }
     for (const auto& broken : {blob.substr(0, blob.size() - 1), blob + "x",
                               legacy.substr(0, legacy.size() / 2), legacy + "x"}) {
-        CHECK_FALSE(compile_cache_decode(broken, tree, env, quality, engine, &mesh, report));
+        CHECK_FALSE(compile_cache_decode(broken, tree, env, quality, engine, &initial.aicm, report));
         CHECK(report.at("reason") == "decode_error");
     }
     auto& results = decoded.at("snaps").back().at("r");
@@ -2035,11 +2036,11 @@ TEST_CASE("persisted build state: long histories stream and restore in either CB
         results.front() = invalid;
         auto broken = blob.substr(0, 8);
         json::to_cbor(decoded, broken);
-        CHECK_FALSE(compile_cache_decode(broken, tree, env, quality, engine, &mesh, report));
+        CHECK_FALSE(compile_cache_decode(broken, tree, env, quality, engine, &initial.aicm, report));
         CHECK(report.at("reason") == "decode_error");
         broken[8] = static_cast<char>(0xbf);
         broken.push_back(static_cast<char>(0xff));
-        CHECK_FALSE(compile_cache_decode(broken, tree, env, quality, engine, &mesh, report));
+        CHECK_FALSE(compile_cache_decode(broken, tree, env, quality, engine, &initial.aicm, report));
         CHECK(report.at("reason") == "decode_error");
     }
     results.front() = saved;
@@ -2049,8 +2050,77 @@ TEST_CASE("persisted build state: long histories stream and restore in either CB
     names[32] = names[31];
     auto duplicate = blob.substr(0, 8);
     json::to_cbor(decoded, duplicate);
-    CHECK_FALSE(compile_cache_decode(duplicate, tree, env, quality, engine, &mesh, report));
+    CHECK_FALSE(compile_cache_decode(duplicate, tree, env, quality, engine, &initial.aicm, report));
     CHECK(report.at("reason") == "decode_error");
+}
+
+TEST_CASE("persisted build state: what checkpoints share is held once, and a save does not join it") {
+    using namespace chudware::doc;
+    const auto quality = ::geom::DisplayQuality::Fine;
+    const json env = json::object();
+    json tree;
+    tree["schema"] = "aicad.part/1";
+    tree["features"] = json::array({
+        {{"id", "base"}, {"type", "box"}, {"name", "Block"}, {"length", 10.0},
+         {"width", 4.0}, {"height", 3.0}, {"mode", "new"}}});
+    for (int i = 1; i <= 256; ++i) {
+        const auto id = "p" + std::to_string(i);
+        tree["features"].push_back({{"id", id}, {"type", "point"}, {"name", id},
+                                    {"method", "coordinate"}, {"x", i}, {"y", 0}, {"z", 0}});
+    }
+    auto cache = make_compile_cache();
+    const auto built = compile_document(tree, env, cache.get(), quality);
+    REQUIRE(built.ok);
+    json report;
+    LargeMembers large;
+    large["cache.ckpt"] = compile_cache_encode(*cache, tree, env, quality,
+                                               stepplus_cache_engine_key(), "hash",
+                                               std::size_t(1) << 30, report);
+    const auto& checkpoints = large.at("cache.ckpt");
+    REQUIRE(report.at("checkpoints_written") == 257);
+    std::vector<std::string_view> held = checkpoints.pieces();
+    std::sort(held.begin(), held.end(), [](std::string_view a, std::string_view b) {
+        return std::less<>()(a.data(), b.data());
+    });
+    std::size_t bytes = 0;
+    const char* end = nullptr;
+    for (const std::string_view piece : held) {
+        const char* from = end && std::less<>()(piece.data(), end) ? end : piece.data();
+        const char* to = piece.data() + piece.size();
+        if (!std::less<>()(from, to)) continue;
+        bytes += static_cast<std::size_t>(to - from);
+        end = to;
+    }
+    INFO(bytes << " bytes held for " << checkpoints.size());
+    CHECK(bytes * 2 < checkpoints.size());
+
+    const auto mesh = built.aicm.shared();
+    large["cache.aicm"] = chudware::util::BytePieces::lent(
+        {reinterpret_cast<const char*>(mesh->data()), mesh->size()}, mesh);
+    CHECK(large.at("cache.aicm").pieces().front().data() ==
+          reinterpret_cast<const char*>(mesh->data()));
+
+    // The same archive as from joined members, in the order of the names.
+    AppearanceFiles files("pieces");
+    std::map<std::string, std::string> extra{{"cache.brep", "b"}, {"notes/a.txt", "kept"}};
+    const auto apart = files.dir / "apart.step+", joined = files.dir / "joined.step+";
+    stepplus_save(tree, apart.string(), extra, nullptr, nullptr, nullptr, large);
+    for (const auto& [name, data] : large) extra[name] = data.str();
+    stepplus_save(tree, joined.string(), extra);
+    CHECK(std::filesystem::file_size(apart) == std::filesystem::file_size(joined));
+    const auto a = stepplus_open(apart.string()), b = stepplus_open(joined.string());
+    CHECK(a.extra.at("cache.ckpt") == checkpoints.str());
+    CHECK(a.extra == b.extra);
+    CHECK(stepplus_cache_verified(a.doc, a.extra));
+
+    // A part's mesh is read into the bytes the session keeps, and is still checked.
+    std::vector<std::uint8_t> read;
+    const auto part = stepplus_open(apart.string(), &read);
+    CHECK(read == *mesh);
+    CHECK_FALSE(part.extra.count("cache.aicm"));
+    CHECK(stepplus_cache_verified(part.doc, part.extra, false, &read));
+    read.back() ^= 1;
+    CHECK_FALSE(stepplus_cache_verified(part.doc, part.extra, false, &read));
 }
 
 TEST_CASE("checkpoint tools and duplicate names follow the restored prefix across moves") {
@@ -2079,9 +2149,8 @@ TEST_CASE("checkpoint tools and duplicate names follow the restored prefix acros
     SUBCASE("from file") {
         json report;
         const auto bytes = compile_cache_encode(*cache, tree, env, quality, engine, "hash",
-                                                std::size_t(1) << 30, report);
-        const std::string mesh(initial.aicm.begin(), initial.aicm.end());
-        cache = compile_cache_decode(bytes, tree, env, quality, engine, &mesh, report);
+                                                std::size_t(1) << 30, report).str();
+        cache = compile_cache_decode(bytes, tree, env, quality, engine, &initial.aicm, report);
         REQUIRE(cache);
         CHECK(report.at("checkpoints") == 3);
     }
@@ -2114,7 +2183,7 @@ TEST_CASE("persisted build state: over-budget checkpoints drop oldest first, the
     json full_report;
     const std::string full = compile_cache_encode(*cache, tree, json::object(), quality,
                                                   stepplus_cache_engine_key(), "hash",
-                                                  std::size_t(1) << 30, full_report);
+                                                  std::size_t(1) << 30, full_report).str();
     REQUIRE(!full.empty());
     CHECK(full_report.at("checkpoints_written") == 3);
     CHECK_FALSE(full_report.contains("reason"));
@@ -2122,7 +2191,7 @@ TEST_CASE("persisted build state: over-budget checkpoints drop oldest first, the
     json trimmed_report;
     const std::string trimmed = compile_cache_encode(*cache, tree, json::object(), quality,
                                                      stepplus_cache_engine_key(), "hash",
-                                                     full.size() - 1, trimmed_report);
+                                                     full.size() - 1, trimmed_report).str();
     INFO(trimmed_report.dump());
     REQUIRE(!trimmed.empty());
     CHECK(trimmed.size() < full.size());

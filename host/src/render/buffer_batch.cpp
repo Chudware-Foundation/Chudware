@@ -61,4 +61,8 @@ void BatchBuffer::release() {
     held_.clear();
 }
 
+ModelBuffers::~ModelBuffers() {
+    for (auto* b : {&positions, &normals, &indices, &edgeLines}) b->release();
+}
+
 }  // namespace render

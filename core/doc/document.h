@@ -44,6 +44,7 @@
 #include <NCollection_DataMap.hxx>
 #include <TopoDS_Shape.hxx>
 
+#include "util/byte_pieces.h"
 #include "geom/tessellate.h"  // geom::DisplayQuality (display tessellation tier)
 #include "geom/sheetmetal.h"  // geom::BendRecord
 
@@ -236,13 +237,13 @@ nlohmann::json compile_progress();
 // first failed feature); the full result is included when every feature succeeded and
 // the cache's identical-inputs entry is current. Larger than `budget_bytes` -> the
 // OLDEST checkpoints are dropped (halving the kept span each step, deterministic), then
-// the full result, until it fits. Returns "" when nothing is written. `report` always
+// the full result, until it fits. Empty when nothing is written. `report` always
 // receives {written, bytes, checkpoints_total, checkpoints_written, checkpoints_dropped,
 // full_result, reason?} — `reason` names why something was dropped or not written.
-std::string compile_cache_encode(const CompileCache& cache, const nlohmann::json& doc,
-                                 const nlohmann::json& env, ::geom::DisplayQuality quality,
-                                 const std::string& engine_key, const std::string& doc_hash,
-                                 std::size_t budget_bytes, nlohmann::json& report);
+util::BytePieces compile_cache_encode(const CompileCache& cache, const nlohmann::json& doc,
+                                      const nlohmann::json& env, ::geom::DisplayQuality quality,
+                                      const std::string& engine_key, const std::string& doc_hash,
+                                      std::size_t budget_bytes, nlohmann::json& report);
 // Restore a `cache.ckpt` blob into a fresh cache for `doc` compiled at `quality`.
 // Validity is content-addressed per checkpoint: only the prefix whose stored chain
 // equals `doc`'s chain (recomputed at the saved display quality) is restored, and it is
@@ -260,7 +261,7 @@ std::shared_ptr<CompileCache> compile_cache_decode(const std::string& blob,
                                                    const nlohmann::json& env,
                                                    ::geom::DisplayQuality quality,
                                                    const std::string& engine_key,
-                                                   const std::string* aicm,
+                                                   const ::aicm::CowVec<uint8_t>* aicm,
                                                    nlohmann::json& report,
                                                    bool verified = false);
 // The identical-inputs result held by `cache` (nullptr when none).

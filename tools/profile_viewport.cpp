@@ -7,6 +7,7 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb_image_write.h>
 
+#include "render/content_key.h"
 #include "render/id_pass.h"
 #include "renderer.h"
 #include "ui_theme.h"
@@ -315,6 +316,61 @@ void checkSmallFaces(const std::string& mode) {
     expect("wide face near its corner", 26, 26, 1, PickKind::Vertex);
     expect("strip middle, edges wanted", 70, 136, 2, PickKind::Edge, false);
     if (glGetError() != GL_NO_ERROR) throw std::runtime_error("small-face check raised a GL error");
+}
+
+// Picking from the shaded view's buffers equals picking from buffers of its own, also once the
+// shaded view moves on to other geometry, as a motion study or a preview does.
+void checkSharedModel() {
+    auto doc = fixture(6);
+    for (auto& b : doc.bodies) {
+        b.nrm.assign(b.pos.size(), 0.0f);
+        for (size_t i = 0; i < b.edge_pts.size(); i += 6)
+            b.edgeLines.insert(b.edgeLines.end(), &b.edge_pts[i], &b.edge_pts[i] + 6);
+        render::MeshContentKey key;
+        key.scalar(b.body_id);
+        b.contentKey = key.value;
+    }
+    const auto parts = [](const render::DocMesh& d) {
+        std::vector<Renderer::PartMesh> out(d.bodies.size());
+        for (size_t i = 0; i < out.size(); ++i) out[i].documentBody = &d.bodies[i];
+        return out;
+    };
+    Renderer shaded;
+    shaded.setMeshes(parts(doc));
+    render::IdPass own, shared;
+    std::string error;
+    if (!own.setDoc(doc, error) || !shared.setDoc(doc, error, shaded.modelBuffers()))
+        throw std::runtime_error(error);
+    const auto model = shaded.modelBuffers()->positions.id;
+    if (shared.positionBuffer() != model || own.positionBuffer() == model)
+        throw std::runtime_error("picking did not draw from the shaded view's buffers");
+    Renderer::CameraXform cam;
+    cam.ssWidth = cam.ssHeight = cam.vpWidth = cam.vpHeight = 200;
+    const auto samePicks = [&](const char* when) {
+        if (!own.render(cam) || !shared.render(cam)) throw std::runtime_error("shared render failed");
+        size_t found = 0;
+        for (int y = 0; y < 200; y += 3)
+            for (int x = 0; x < 200; x += 3) {
+                const PickHit hit = own.pickFinalPreferEdge(x, y, 200, 200, 4);
+                found += hit.valid();
+                if (shared.pickFinalPreferEdge(x, y, 200, 200, 4) != hit)
+                    throw std::runtime_error(std::string("shared buffers changed a pick ") + when);
+            }
+        if (!found || glGetError() != GL_NO_ERROR)
+            throw std::runtime_error("shared buffer check drew nothing or raised a GL error");
+    };
+    samePicks("at first");
+    auto moved = doc;
+    for (auto& b : moved.bodies) {
+        for (auto& x : b.pos) x *= 0.5f;
+        b.contentKey = {};
+    }
+    shaded.setMeshes(parts(moved));
+    cam.mvp.m[0] = 0.9f;
+    samePicks("after the shaded view changed");
+    if (shared.setDoc(doc, error, shaded.modelBuffers()) && shared.positionBuffer() ==
+        shaded.modelBuffers()->positions.id)
+        throw std::runtime_error("picking took buffers that hold another model");
 }
 
 std::vector<std::pair<int, int>> positions(const Options& o, const Renderer::CameraXform& cam,
@@ -698,6 +754,7 @@ int main(int argc, char** argv) {
         Options o = options(argc, argv);
         Context context;
         if (o.requireMemoized) checkMeshCache();
+        checkSharedModel();
         for (const std::string mode : {"r32ui", "rgba8"})
             if (o.mode == "both" || o.mode == mode) checkSmallFaces(mode);
         GLint maxSize = 0;

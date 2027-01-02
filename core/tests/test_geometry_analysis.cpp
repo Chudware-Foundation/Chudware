@@ -1,14 +1,19 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <ctime>
 
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
@@ -19,6 +24,7 @@
 #include <TopoDS_Compound.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Circ.hxx>
+#include <gp_Pln.hxx>
 #include <gp_Mat.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_XYZ.hxx>
@@ -54,6 +60,48 @@ static bool has(const json& body, const char* kind) {
     for (const auto& row : body["findings"])
         if (row["kind"] == kind) return true;
     return false;
+}
+
+// A plate with side x side round holes, the last of them `shift` mm off its place.
+static TopoDS_Shape holed_plate(int side, double shift = 0) {
+    const double pitch = 8, size = pitch * side;
+    BRepBuilderAPI_MakeFace face(gp_Pln(gp::XOY()), 0, size, 0, size);
+    for (int i = 0; i < side * side; ++i) {
+        const gp_Pnt at(pitch * (i % side + 0.5) - (i + 1 == side * side ? shift : 0),
+                        pitch * (i / side + 0.5), 0);
+        const gp_Circ hole(gp_Ax2(at, -gp::DZ()), 2);
+        face.Add(BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(hole)).Wire());
+    }
+    return BRepPrimAPI_MakePrism(face.Face(), gp_Vec(0, 0, 6)).Shape();
+}
+
+TEST_CASE("a plate with many holes is analyzed in less time than the kernel's full check takes") {
+    const TopoDS_Shape plate = holed_plate(30);
+    const Bnd_Box box = ::geom::optimal_box(plate, false);
+    json body;
+    const auto fastest = [](const auto& run) {
+        double best = 1e9;
+        for (int i = 0; i < 2; ++i) {
+            const std::clock_t from = std::clock();
+            run();
+            best = std::min(best, double(std::clock() - from) / CLOCKS_PER_SEC);
+        }
+        return best;
+    };
+    const double ours = fastest([&] {
+        body = chudware::geom::geometry_analysis({plate}, {1}, {box}, json::object())["bodies"][0];
+    });
+    const double full = fastest([&] { REQUIRE(BRepCheck_Analyzer(plate).IsValid()); });
+    CHECK(body["brep_valid"] == true);
+    CAPTURE(ours);
+    CAPTURE(full);
+    CHECK(ours < 0.8 * full);
+
+    const TopoDS_Shape crossing = holed_plate(30, 5);
+    CHECK_FALSE(BRepCheck_Analyzer(crossing).IsValid());
+    const json bad = analyze(crossing);
+    CHECK(bad["brep_valid"] == false);
+    CHECK(has(bad, "brep_invalid"));
 }
 
 TEST_CASE("a clean solid has no default geometry findings; tiny step has selectable small entities") {

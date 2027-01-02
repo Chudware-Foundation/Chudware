@@ -409,10 +409,9 @@ TEST_CASE("sheet bends stay with their base flange across rebuilds and saved che
         json report;
         const auto quality = ::geom::DisplayQuality::Fine;
         const std::string blob = compile_cache_encode(*cache, doc, env, quality,
-                                                       "test-engine", "test-doc", 100000000, report);
+                                                       "test-engine", "test-doc", 100000000, report).str();
         REQUIRE_FALSE(blob.empty());
-        const std::string mesh(folded.aicm.begin(), folded.aicm.end());
-        auto restored = compile_cache_decode(blob, doc, env, quality, "test-engine", &mesh, report);
+        auto restored = compile_cache_decode(blob, doc, env, quality, "test-engine", &folded.aicm, report);
         REQUIRE(restored);
         const auto full = compile_cache_full_result(*restored);
         REQUIRE(full);
@@ -476,12 +475,11 @@ TEST_CASE("rollback compiles the active prefix without wiping suffix checkpoints
     // Encode while rolled back: suffix snaps are preserved in memory so the
     // complete chain can be written. The rolled-back AICM is not the full result.
     const std::string blob = compile_cache_encode(*cache, doc, env, quality,
-                                                  "test-engine", "test-doc", 100000000, report);
+                                                  "test-engine", "test-doc", 100000000, report).str();
     REQUIRE_FALSE(blob.empty());
     CHECK(report.at("checkpoints_written").get<int>() >= 2);
     CHECK_FALSE(report.at("full_result").get<bool>());
-    const std::string aicm(prefix.aicm.begin(), prefix.aicm.end());
-    auto restored = compile_cache_decode(blob, doc, env, quality, "test-engine", &aicm, report);
+    auto restored = compile_cache_decode(blob, doc, env, quality, "test-engine", &prefix.aicm, report);
     REQUIRE(restored);
     CHECK_FALSE(report.at("full_result").get<bool>());
     check(compile_document(doc, env, restored.get()), 2);
@@ -629,7 +627,7 @@ TEST_CASE("returning to a recent parameter value restores its branch checkpoints
     json report;
     const auto quality = ::geom::DisplayQuality::Fine;
     const std::string blob = compile_cache_encode(*cache, doc, env, quality, "test-engine",
-                                                  "test-doc", 100000000, report);
+                                                  "test-doc", 100000000, report).str();
     REQUIRE_FALSE(blob.empty());
     CHECK(report.at("checkpoints_written").get<int>() == 3);
 }
@@ -780,10 +778,9 @@ TEST_CASE("independent pipes retain feature and persisted display caches after d
     json report;
     const auto quality = ::geom::DisplayQuality::Fine;
     const std::string blob = compile_cache_encode(*cache, doc, env, quality, "engine", "doc",
-                                                  100000000, report);
+                                                  100000000, report).str();
     REQUIRE_FALSE(blob.empty());
-    const std::string aicm(initial.aicm.begin(), initial.aicm.end());
-    auto restored = compile_cache_decode(blob, doc, env, quality, "engine", &aicm, report);
+    auto restored = compile_cache_decode(blob, doc, env, quality, "engine", &initial.aicm, report);
     REQUIRE(restored);
     REQUIRE(report.at("full_result").get<bool>());
     const auto full = compile_cache_full_result(*restored);
@@ -849,10 +846,9 @@ TEST_CASE("independent pipes retain feature and persisted display caches after d
     CHECK(added.owner_map == added_cold.owner_map);
 
     const std::string blob2 = compile_cache_encode(*restored, doc, env, quality, "engine", "doc",
-                                                   100000000, report);
+                                                   100000000, report).str();
     REQUIRE_FALSE(blob2.empty());
-    const std::string aicm2(added.aicm.begin(), added.aicm.end());
-    auto reopened = compile_cache_decode(blob2, doc, env, quality, "engine", &aicm2, report);
+    auto reopened = compile_cache_decode(blob2, doc, env, quality, "engine", &added.aicm, report);
     REQUIRE(reopened);
     REQUIRE(report.at("full_result").get<bool>());
     doc["features"].erase(doc["features"].end() - 1);  // last sweep

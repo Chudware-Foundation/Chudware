@@ -36,6 +36,7 @@
 #include "core/app_state.h"  // appstateInitPersist (WASM IDBFS)
 #include "core/product_version.h"
 #include "core/startup_trace.h"
+#include "core/heap_trim.h"
 #include "core/mcp_clients.h"  // updateMovedServer
 #ifndef __EMSCRIPTEN__
 #include "core/payload_gate.h"
@@ -602,6 +603,7 @@ int main(int argc, char** argv) {
     attachParentConsole();
     chudware::platform::prepareSoftwareGl();
 #endif
+    core::limitFreeHeap();
     const std::filesystem::path executable = chudware::platform::executablePath();
     if (argc == 4 && std::strcmp(argv[1], "--verify-payload-manifest") == 0) {
         const auto root = chudware::security::installedPayloadRoot(executable);

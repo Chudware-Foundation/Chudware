@@ -5,7 +5,6 @@
 #include <istream>
 #include <iterator>
 #include <mutex>
-#include <sstream>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -26,6 +25,7 @@
 #include "doc/formats.h"
 #include "doc/op_error.h"
 #include "doc/stepplus.h"
+#include "util/byte_pieces.h"
 
 namespace chudware::doc {
 
@@ -180,10 +180,11 @@ std::vector<TopoDS_Shape> read_saved_bodies(const std::string& blob, bool verifi
     throw OpError("io_error", "cache.brep: " + why, json{{"reason", why}});
 }
 
-std::vector<TopoDS_Shape> read_checkpoint_shapes(const std::string& table, std::size_t count,
+std::vector<TopoDS_Shape> read_checkpoint_shapes(std::string_view table, std::size_t count,
                                                  bool verified) {
     if (verified) {
-        std::istringstream in(table, std::ios::binary);
+        util::ReadInPlace buffer(table);
+        std::istream in(&buffer);
         return util::read_shape_table(in, count);
     }
     std::string request;

@@ -156,6 +156,8 @@ void Overlays::clearDoc() {
     for (auto& body : bodies_) {
         if (body.vao) glDeleteVertexArrays(1, &body.vao);
     }
+    if (lineVao_) glDeleteVertexArrays(1, &lineVao_);
+    lineVao_ = 0;
     bodies_.clear();
     bodyIndices_.clear();
     faces_.clear();
@@ -254,12 +256,12 @@ bool Overlays::setDoc(const DocMesh& doc, std::string& err, const IdPass* shared
         body.faceCounts.reserve(b.faces.size());
         body.faceOffsets.reserve(b.faces.size());
 
-        int firstVertex = (int)(b.pos.size() / 3);
+        size_t firstLineVertex = (geometryBytes / sizeof(float) + b.pos.size()) / 3;
         if (shared) {
             const auto& range = shared->bodyRanges()[docIndex];
             bodyStart.push_back(range.firstVertex * 3 * sizeof(float));
             indexCount = range.firstIndex;
-            firstVertex = (int)(range.firstLineVertex - range.firstVertex);
+            firstLineVertex = range.firstLineVertex;
         } else {
             // Parsed documents already carry the flattened edge lines from the loader thread.
             // Keep the same flattening for CPU-created documents without derived data.
@@ -305,8 +307,8 @@ bool Overlays::setDoc(const DocMesh& doc, std::string& err, const IdPass* shared
         for (const auto& es : b.edges) {
             if (es.pt_count < 2) continue;
             const int count = (int)(es.pt_count - 1) * 2;
-            edges_[key(b.body_id, es.edge_id)] = EdgeBuf{bodyIndex, firstVertex, count};
-            firstVertex += count;
+            edges_[key(b.body_id, es.edge_id)] = EdgeBuf{(int)firstLineVertex, count};
+            firstLineVertex += count;
         }
         for (const auto& v : b.brep_verts)
             verts_[key(b.body_id, v.vertex_id)] = {v.xyz[0], v.xyz[1], v.xyz[2]};
@@ -314,13 +316,19 @@ bool Overlays::setDoc(const DocMesh& doc, std::string& err, const IdPass* shared
     }
     bodyVbo_.upload(GL_ARRAY_BUFFER, geometry);   // nothing, and released, when shared
     bodyEbo_.upload(GL_ELEMENT_ARRAY_BUFFER, indices);
-    for (size_t i = 0; i < bodies_.size(); ++i) {
-        glGenVertexArrays(1, &bodies_[i].vao);
-        glBindVertexArray(bodies_[i].vao);
-        glBindBuffer(GL_ARRAY_BUFFER, shared ? shared->positionBuffer() : bodyVbo_.id);
+    const auto buildVao = [](unsigned int buffer, size_t start) {
+        unsigned int vao = 0;
+        glGenVertexArrays(1, &vao);
+        glBindVertexArray(vao);
+        glBindBuffer(GL_ARRAY_BUFFER, buffer);
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float),
-                              reinterpret_cast<const void*>(bodyStart[i]));
+                              reinterpret_cast<const void*>(start));
+        return vao;
+    };
+    if (!edges_.empty()) lineVao_ = buildVao(shared ? shared->lineBuffer() : bodyVbo_.id, 0);
+    for (size_t i = 0; i < bodies_.size(); ++i) {
+        bodies_[i].vao = buildVao(shared ? shared->positionBuffer() : bodyVbo_.id, bodyStart[i]);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, shared ? shared->indexBuffer() : bodyEbo_.id);
     }
     glBindVertexArray(0);
@@ -414,7 +422,7 @@ void Overlays::drawHit(const Renderer::CameraXform& cam, const PickHit& h, const
         float opaque[4] = {rgba[0], rgba[1], rgba[2], 1.0f};
         glUniform4fv(uColor_, 1, opaque);
         glLineWidth(3.5f * widthScale_);
-        glBindVertexArray(bodies_[eb->body].vao);
+        glBindVertexArray(lineVao_);
         glDrawArrays(GL_LINES, eb->firstVertex, eb->vertCount);
     } else if (h.kind == PickKind::Vertex) {
         float xyz[3];

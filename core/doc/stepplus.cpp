@@ -59,6 +59,7 @@
 #include <DESTEP_Parameters.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <STEPControl_StepModelType.hxx>
+#include "util/byte_pieces.h"
 #include "util/exchange_init.h"
 #include <STEPControl_Writer.hxx>
 #include <Transfer_FinderProcess.hxx>
@@ -256,18 +257,21 @@ std::string provenance_mac(const json& manifest) {
 // On Windows the system provider can accelerate the large geometry payloads
 // even on CPUs without SHA instructions. Open it only for a substantial member,
 // and use the portable implementation on any provider failure.
-std::string cache_member_sha256(const std::string& bytes) {
+std::string cache_member_sha256(const std::vector<std::string_view>& pieces) {
 #if defined(_WIN32)
-    if (bytes.size() >= 16384 && bytes.size() <= std::numeric_limits<ULONG>::max()) {
+    std::size_t size = 0;
+    for (const std::string_view piece : pieces) size += piece.size();
+    if (size >= 16384 && size <= std::numeric_limits<ULONG>::max()) {
         BCRYPT_ALG_HANDLE provider = nullptr;
         BCRYPT_HASH_HANDLE hash = nullptr;
         std::array<uint8_t, 32> digest{};
-        const bool ok =
+        bool ok =
             BCryptOpenAlgorithmProvider(&provider, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0 &&
-            BCryptCreateHash(provider, &hash, nullptr, 0, nullptr, 0, 0) >= 0 &&
-            BCryptHashData(hash, reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data())),
-                           static_cast<ULONG>(bytes.size()), 0) >= 0 &&
-            BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0) >= 0;
+            BCryptCreateHash(provider, &hash, nullptr, 0, nullptr, 0, 0) >= 0;
+        for (const std::string_view piece : pieces)
+            ok = ok && BCryptHashData(hash, reinterpret_cast<PUCHAR>(const_cast<char*>(piece.data())),
+                                      static_cast<ULONG>(piece.size()), 0) >= 0;
+        ok = ok && BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0) >= 0;
         if (hash) BCryptDestroyHash(hash);
         if (provider) BCryptCloseAlgorithmProvider(provider, 0);
         if (ok) {
@@ -281,7 +285,14 @@ std::string cache_member_sha256(const std::string& bytes) {
         }
     }
 #endif
-    return util::sha256_hex(bytes);
+    util::Sha256 digest;
+    for (const std::string_view piece : pieces)
+        digest.update(reinterpret_cast<const uint8_t*>(piece.data()), piece.size());
+    return digest.finish_hex();
+}
+
+std::string cache_member_sha256(std::string_view bytes) {
+    return cache_member_sha256(std::vector<std::string_view>{bytes});
 }
 
 namespace {
@@ -342,6 +353,24 @@ std::string sign_manifest(const json& manifest) {
 // the other computer's.
 constexpr const char* kLocalBuildMembers[] = {"cache.json", "cache.aicm", "cache.brep",
                                               "cache.ckpt", "cache.provenance"};
+// One member of a save, held in one block or in pieces.
+struct MemberBytes {
+    const std::string* text = nullptr;
+    const util::BytePieces* pieces = nullptr;
+    std::size_t size() const { return text ? text->size() : pieces->size(); }
+    std::string sha256() const {
+        return text ? cache_member_sha256(*text) : cache_member_sha256(pieces->pieces());
+    }
+};
+using Members = std::map<std::string, MemberBytes>;
+
+Members all_members(const std::map<std::string, std::string>& extra, const LargeMembers& large) {
+    Members members;
+    for (const auto& [name, data] : extra) members[name].text = &data;
+    for (const auto& [name, data] : large) members[name] = {nullptr, &data};
+    return members;
+}
+
 constexpr std::size_t kLocalBuildLimit = 64;
 constexpr std::uintmax_t kLocalBuildBytes = 2ull * 1024ull * 1024ull * 1024ull;
 
@@ -386,17 +415,17 @@ void evict_local_builds(const std::filesystem::path& root) {
     }
 }
 
-bool store_local_build(const json& foreign, json manifest,
-                       const std::map<std::string, std::string>& entries) {
+bool store_local_build(const json& foreign, json manifest, const Members& entries) {
     namespace fs = std::filesystem;
-    std::map<std::string, std::string> members;
+    Members members;
     for (const auto& [name, data] : entries)
         if (is_geometry_cache(name)) {
-            manifest["members"][name] = cache_member_sha256(data);
+            manifest["members"][name] = data.sha256();
             members.emplace(name, data);
         }
     if (!members.count("cache.json")) return false;
-    members.emplace("cache.provenance", sign_manifest(manifest));
+    const std::string provenance = sign_manifest(manifest);
+    members["cache.provenance"].text = &provenance;
     const fs::path target = local_build_dir(foreign);
     static std::atomic<uint64_t> serial{0};
     const fs::path stage = target.parent_path() /
@@ -408,7 +437,9 @@ bool store_local_build(const json& foreign, json manifest,
     if (ec) return false;
     for (const auto& [name, data] : members) {
         std::ofstream out(stage / name, std::ios::binary | std::ios::trunc);
-        out.write(data.data(), static_cast<std::streamsize>(data.size()));
+        if (data.text) out.write(data.text->data(), static_cast<std::streamsize>(data.size()));
+        else for (const std::string_view piece : data.pieces->pieces())
+            out.write(piece.data(), static_cast<std::streamsize>(piece.size()));
         if (!out.flush()) { fs::remove_all(stage, ec); return false; }
     }
     fs::remove_all(target, ec);
@@ -420,7 +451,8 @@ bool store_local_build(const json& foreign, json manifest,
 
 // Replace a foreign-signed file's build-state members with this machine's own build of
 // it, when there is one. Component reads take only the members they consume.
-void use_local_build(StepPlusDoc& result, bool component_only) {
+void use_local_build(StepPlusDoc& result, bool component_only,
+                     std::vector<std::uint8_t>* part_mesh) {
     namespace fs = std::filesystem;
     const auto envelope = result.extra.find("cache.provenance");
     if (envelope == result.extra.end()) return;
@@ -450,6 +482,13 @@ void use_local_build(StepPlusDoc& result, bool component_only) {
             if (component_only && !local.count(name)) continue;
             result.extra.erase(name);
             result.skipped.erase(name);
+        }
+        if (part_mesh) {
+            part_mesh->clear();
+            if (const auto mesh = local.find("cache.aicm"); mesh != local.end()) {
+                part_mesh->assign(mesh->second.begin(), mesh->second.end());
+                local.erase(mesh);
+            }
         }
         for (auto& [name, bytes] : local) result.extra[name] = std::move(bytes);
         fs::last_write_time(dir, fs::file_time_type::clock::now(), ec);  // recently used
@@ -738,8 +777,7 @@ json container_meta(const json& doc, const std::string& container, const std::st
 // only into this same remainder, so a cache that does not fit here is never written).
 mz_uint64 optional_cache_budget(std::size_t document_bytes, std::size_t meta_bytes,
                                 std::size_t thumb_bytes,
-                                const std::map<std::string, std::string>& extra,
-                                bool owns_geometry_step) {
+                                const Members& members, bool owns_geometry_step) {
     mz_uint64 budget = kMaxArchiveExpandedBytes;
     auto reserve_payload = [&](std::size_t bytes) {
         budget = bytes > budget ? 0 : budget - bytes;
@@ -748,7 +786,7 @@ mz_uint64 optional_cache_budget(std::size_t document_bytes, std::size_t meta_byt
     reserve_payload(document_bytes);
     reserve_payload(meta_bytes);
     reserve_payload(thumb_bytes);
-    for (const auto& [name, data] : extra) {
+    for (const auto& [name, data] : members) {
         if ((owns_geometry_step && name == "geometry.step") ||
             (!is_known_entry(name, owns_geometry_step) &&
              !(owns_geometry_step && is_optional_cache(name))))
@@ -768,7 +806,7 @@ void configure_native_policy(const std::string& root, const std::string& state_d
 
 bool stepplus_cache_verified(const json& doc,
                             const std::map<std::string, std::string>& entries,
-                            bool component_only) {
+                            bool component_only, const std::vector<std::uint8_t>* part_mesh) {
     try {
         auto provenance = entries.find("cache.provenance");
         if (provenance == entries.end()) return false;
@@ -790,6 +828,11 @@ bool stepplus_cache_verified(const json& doc,
             if (!is_geometry_cache(name)) continue;
             if (component_only && name != "cache.json" && name != "cache.brep") continue;
             if (manifest.at("members").at(name) != cache_member_sha256(bytes)) return false;
+            ++checked;
+        }
+        if (part_mesh && !part_mesh->empty()) {
+            const std::string_view mesh(reinterpret_cast<const char*>(part_mesh->data()), part_mesh->size());
+            if (manifest.at("members").at("cache.aicm") != cache_member_sha256(mesh)) return false;
             ++checked;
         }
         return checked != 0 && (!component_only ||
@@ -842,6 +885,39 @@ static bool add_deflated(mz_zip_archive& zip, const char* name, const std::strin
     return mz_zip_writer_add_mem_ex(&zip, name, deflated.data(), deflated.size(), nullptr, 0,
                                     MZ_DEFAULT_LEVEL | MZ_ZIP_FLAG_COMPRESSED_DATA, data.size(),
                                     static_cast<mz_uint32>(crc));
+}
+
+// The same for a member held in pieces, which is stored: the archive gets one after another.
+static bool add_pieces(mz_zip_archive& zip, const char* name, const util::BytePieces& data) {
+    struct Source {
+        const std::vector<std::string_view>& pieces;
+        std::size_t piece = 0, at = 0;
+    } source{data.pieces()};
+    const auto read = [](void* from, mz_uint64, void* to, std::size_t size) -> std::size_t {
+        Source& s = *static_cast<Source*>(from);
+        std::size_t done = 0;
+        while (done < size && s.piece < s.pieces.size()) {
+            const std::string_view piece = s.pieces[s.piece];
+            const std::size_t part = std::min(size - done, piece.size() - s.at);
+            std::memcpy(static_cast<char*>(to) + done, piece.data() + s.at, part);
+            done += part;
+            s.at += part;
+            if (s.at == piece.size()) { ++s.piece; s.at = 0; }
+        }
+        return done;
+    };
+    const MZ_TIME_T now = std::time(nullptr);
+    return mz_zip_writer_add_read_buf_callback(&zip, name, read, &source, data.size(), &now,
+                                               nullptr, 0, MZ_NO_COMPRESSION, nullptr, 0,
+                                               nullptr, 0) != 0;
+}
+
+static bool add_member(mz_zip_archive& zip, const std::string& name, const MemberBytes& data,
+                       bool stored) {
+    if (data.pieces) return add_pieces(zip, name.c_str(), *data.pieces);
+    return stored ? mz_zip_writer_add_mem(&zip, name.c_str(), data.text->data(), data.size(),
+                                          MZ_NO_COMPRESSION) != 0
+                  : add_deflated(zip, name.c_str(), *data.text);
 }
 
 // What opening reads of an archive, and the writers check before they put one in place.
@@ -914,7 +990,9 @@ static std::string editable_container_save_impl(const json& doc, const std::stri
                                     bool exclusive = false,
                                     std::vector<std::string>* dropped = nullptr,
                                     NativeFileStamp* published_stamp = nullptr,
-                                    const NativeFileStamp* expected_stamp = nullptr) {
+                                    const NativeFileStamp* expected_stamp = nullptr,
+                                    const LargeMembers& large = {}) {
+    const Members members = all_members(extra, large);
     const bool owns_geometry_step = container.rfind("aicad.step+/", 0) == 0;
     namespace fs = std::filesystem;
     fs::path out_path = fs::u8path(path);
@@ -1006,7 +1084,7 @@ static std::string editable_container_save_impl(const json& doc, const std::stri
         reserve(document.size(), false);
         reserve(meta_json.size(), false);
         reserve(thumb.size(), false);
-        for (const auto& [name, data] : extra) {
+        for (const auto& [name, data] : members) {
             if (is_known_entry(name, owns_geometry_step) || is_optional_cache(name) ||
                 name == "cache.provenance") continue;
             reserve(data.size(), (is_geometry_cache(name) || is_recovery_brep(name)) &&
@@ -1019,7 +1097,7 @@ static std::string editable_container_save_impl(const json& doc, const std::stri
     // (cache.aicm, cache.ckpt). Reserve their expanded bytes before deciding whether each
     // STORED optional blob fits.
     mz_uint64 cache_budget = optional_cache_budget(document.size(), meta_json.size(),
-                                                   thumb.size(), extra, owns_geometry_step);
+                                                   thumb.size(), members, owns_geometry_step);
 
     if (out_path.has_parent_path()) {
         std::error_code ec;
@@ -1035,13 +1113,14 @@ static std::string editable_container_save_impl(const json& doc, const std::stri
                  native_policy::path_utf8(tmp_path));
     }
 
-    auto add = [&](const std::string& name, const std::string& data, bool stored) {
-        if (!(stored ? mz_zip_writer_add_mem(&zip, name.c_str(), data.data(), data.size(),
-                                             MZ_NO_COMPRESSION)
-                     : add_deflated(zip, name.c_str(), data))) {
+    auto add_bytes = [&](const std::string& name, const MemberBytes& data, bool stored) {
+        if (!add_member(zip, name, data, stored)) {
             mz_zip_writer_end(&zip);
             io_error("doc_save: cannot add entry '" + name + "'");
         }
+    };
+    auto add = [&](const std::string& name, const std::string& data, bool stored) {
+        add_bytes(name, {&data, nullptr}, stored);
     };
 
     // thumbnail FIRST + STORED, then the deflated JSON entries.
@@ -1072,7 +1151,7 @@ static std::string editable_container_save_impl(const json& doc, const std::stri
     // cache.ckpt (CBOR + BinTools build checkpoints) follows the same rule.
     json manifest = cache_manifest(util::sha256_hex(document));
     if (owns_geometry_step) list_local_geometry(manifest, doc);
-    for (const auto& [name, data] : extra) {
+    for (const auto& [name, data] : members) {
         if (owns_geometry_step && name == "cache.provenance") continue;
         if (is_known_entry(name, owns_geometry_step)) continue;
         // Optional caches: never persist one that the bounded reader would have to
@@ -1097,9 +1176,9 @@ static std::string editable_container_save_impl(const json& doc, const std::stri
                             (owns_geometry_step && is_geometry_cache(name) &&
                              data.size() > kMaxEntryExpandedBytes) ||
                             (name.rfind("studies/", 0) == 0 && name.find("/results.") != std::string::npos);
-        add(name, data, /*stored=*/stored);
+        add_bytes(name, data, /*stored=*/stored);
         if (owns_geometry_step && is_geometry_cache(name))
-            manifest["members"][name] = cache_member_sha256(data);
+            manifest["members"][name] = data.sha256();
     }
     if (owns_geometry_step && !manifest["members"].empty()) {
         std::string provenance;
@@ -1170,15 +1249,17 @@ std::string editable_container_save(const json& doc, const std::string& path,
 std::string stepplus_save(const json& doc, const std::string& path,
                           const std::map<std::string, std::string>& extra,
                           std::vector<std::string>* dropped, NativeFileStamp* published_stamp,
-                          const NativeFileStamp* expected_stamp) {
+                          const NativeFileStamp* expected_stamp, const LargeMembers& large) {
     const std::string schema = doc.value("schema", std::string());
     const std::string kind = (schema == "aicad.asm/1") ? "assembly" : "part";
     return editable_container_save_impl(doc, path, extra, kContainer, kind, ".step+",
-                                        nullptr, false, dropped, published_stamp, expected_stamp);
+                                        nullptr, false, dropped, published_stamp, expected_stamp,
+                                        large);
 }
 
 std::size_t stepplus_optional_cache_budget(const json& doc,
-                                           const std::map<std::string, std::string>& extra) {
+                                           const std::map<std::string, std::string>& extra,
+                                           const LargeMembers& large) {
     const std::string schema = doc.value("schema", std::string());
     const std::string kind = (schema == "aicad.asm/1") ? "assembly" : "part";
     static const std::size_t placeholder_bytes = placeholder_png().size();
@@ -1186,7 +1267,7 @@ std::size_t stepplus_optional_cache_budget(const json& doc,
     const std::size_t thumb_bytes = th != extra.end() ? th->second.size() : placeholder_bytes;
     return static_cast<std::size_t>(optional_cache_budget(
         editable_document_json(doc).size(), container_meta(doc, kContainer, kind).dump(2).size(),
-        thumb_bytes, extra, /*owns_geometry_step=*/true));
+        thumb_bytes, all_members(extra, large), /*owns_geometry_step=*/true));
 }
 
 void check_zip_archive_limits(const std::string& path, const std::string& format_name) {
@@ -1224,7 +1305,8 @@ void check_zip_archive_limits(const std::string& path, const std::string& format
 static StepPlusDoc editable_container_open_impl(const std::string& path,
                                     const std::string& expected_prefix,
                                     const std::string& format_name,
-                                    NativeReadMode mode = NativeReadMode::Open) {
+                                    NativeReadMode mode = NativeReadMode::Open,
+                                    std::vector<std::uint8_t>* part_mesh = nullptr) {
     const auto native_path = std::filesystem::u8path(path);
     if (!std::filesystem::exists(native_path)) io_error("doc_open: no such file: " + path);
     const bool owns_geometry_step = expected_prefix == "aicad.step+/";
@@ -1321,6 +1403,7 @@ static StepPlusDoc editable_container_open_impl(const std::string& path,
         return result;
     }
     if (mode == NativeReadMode::Relocate) result.extra.emplace("meta.json", meta_bytes);
+    if (result.doc.value("schema", std::string()) == "aicad.asm/1") part_mesh = nullptr;
 
     // Carry every entry we don't own back onto the session for forward-compat resave.
     for (mz_uint i = 0; i < count; ++i) {
@@ -1365,9 +1448,13 @@ static StepPlusDoc editable_container_open_impl(const std::string& path,
         // STORED entry the compressed bytes are the data. Allocate the destination exactly once.
         const mz_uint flags = ((mode == NativeReadMode::Open || read_only) && st.m_method == 0)
                                  ? MZ_ZIP_FLAG_COMPRESSED_DATA : 0;
-        std::string data(static_cast<std::size_t>(st.m_uncomp_size), '\0');
-        if (!data.empty() &&
-            !mz_zip_reader_extract_to_mem(&zip, i, data.data(), data.size(), flags)) {
+        const auto size = static_cast<std::size_t>(st.m_uncomp_size);
+        const bool apart = part_mesh && name == "cache.aicm";
+        std::string data(apart ? 0 : size, '\0');
+        if (apart) part_mesh->resize(size);
+        void* to = apart ? static_cast<void*>(part_mesh->data()) : data.data();
+        if (size && !mz_zip_reader_extract_to_mem(&zip, i, to, size, flags)) {
+            if (apart) part_mesh->clear();
             if (mode == NativeReadMode::Relocate) {
                 mz_zip_reader_end(&zip);
                 io_error("native relocate: cannot preserve entry '" + name + "'");
@@ -1375,12 +1462,12 @@ static StepPlusDoc editable_container_open_impl(const std::string& path,
             if (owns_geometry_step && is_geometry_cache(name)) result.skipped[name] = "extract_failed";
             continue;
         }
-        result.extra.emplace(name, std::move(data));
+        if (!apart) result.extra.emplace(name, std::move(data));
     }
 
     mz_zip_reader_end(&zip);
     if (owns_geometry_step && (mode == NativeReadMode::Open || mode == NativeReadMode::Component))
-        use_local_build(result, mode == NativeReadMode::Component);
+        use_local_build(result, mode == NativeReadMode::Component, part_mesh);
     return result;
 }
 
@@ -1390,8 +1477,8 @@ StepPlusDoc editable_container_open(const std::string& path,
     return editable_container_open_impl(path, expected_prefix, format_name);
 }
 
-StepPlusDoc stepplus_open(const std::string& path) {
-    return editable_container_open(path, "aicad.step+/", ".step+");
+StepPlusDoc stepplus_open(const std::string& path, std::vector<std::uint8_t>* part_mesh) {
+    return editable_container_open_impl(path, "aicad.step+/", ".step+", NativeReadMode::Open, part_mesh);
 }
 
 json stepplus_read_document(const std::string& path) {
@@ -2003,7 +2090,10 @@ std::string brep_cache_encode(const std::vector<TopoDS_Shape>& bodies) {
     };
     put_u64(bodies.size());
     for (const TopoDS_Shape& s : bodies) {
-        std::ostringstream os(std::ios::binary);
+        util::BytePieces bytes;
+        util::PieceList written;
+        util::PieceWriter buffer(bytes, written);
+        std::ostream os(&buffer);
         // WITHOUT triangulation: BinTools-restored triangulation sends BRepMesh into a
         // runaway Delaunay refinement on NURBS faces (measured 5.3GB RSS on a lofted wing
         // vs 200MB for the same shape without it — OCCT 7.9). The shapes still skip
@@ -2011,9 +2101,10 @@ std::string brep_cache_encode(const std::vector<TopoDS_Shape>& bodies) {
         // and unchanged-assembly reopens replay cache.aicm without meshing at all.
         BinTools::Write(s, os, /*theWithTriangles=*/Standard_False,
                         /*theWithNormals=*/Standard_False, BinTools_FormatVersion_VERSION_3);
-        std::string bytes = os.str();
-        put_u64(bytes.size());
-        out += bytes;
+        os.flush();
+        put_u64(written.size);
+        out.reserve(out.size() + written.size);
+        for (const std::string_view piece : written.pieces) out += piece;
     }
     return out;
 }
@@ -2041,7 +2132,8 @@ std::vector<TopoDS_Shape> brep_cache_decode(const std::string& blob) {
     for (uint64_t i = 0; i < count; ++i) {
         const uint64_t len = get_u64("length");
         if (pos > blob.size() || len > blob.size() - pos) throw bad("truncated body");
-        std::istringstream is(blob.substr(pos, static_cast<std::size_t>(len)), std::ios::binary);
+        util::ReadInPlace buffer({blob.data() + pos, static_cast<std::size_t>(len)});
+        std::istream is(&buffer);
         pos += static_cast<std::size_t>(len);
         TopoDS_Shape sh;
         BinTools::Read(sh, is);
@@ -2053,6 +2145,11 @@ std::vector<TopoDS_Shape> brep_cache_decode(const std::string& blob) {
 
 void SavedBuildMember::remember(const std::string& data) {
     sha256 = cache_member_sha256(data);
+    bytes = data.size();
+}
+
+void SavedBuildMember::remember(const util::BytePieces& data) {
+    sha256 = cache_member_sha256(data.pieces());
     bytes = data.size();
 }
 
@@ -2082,9 +2179,9 @@ std::string SavedBuildMember::read_matching(const std::string& path, const char*
 }
 
 // --- geometry.step (contracts/stepplus.md §1) ---------------------------------------
-std::string stepplus_geometry_step_bytes(const std::vector<TopoDS_Shape>& bodies,
-                                         bool share_placed) {
-    if (bodies.empty()) return std::string();
+static bool write_geometry_step(const std::vector<TopoDS_Shape>& bodies, bool share_placed,
+                                std::ostream& os) {
+    if (bodies.empty()) return false;
     try {
         chudware::init_exchange_translators();
         auto tables = chudware::lock_step_tables();
@@ -2111,7 +2208,7 @@ std::string stepplus_geometry_step_bytes(const std::vector<TopoDS_Shape>& bodies
             }
             if (!any_solid) units.push_back(body);
         }
-        if (units.empty()) return std::string();
+        if (units.empty()) return false;
         // An assembly places one solid many times: the same TShape under another Location.
         // Transferred one by one, every placement repeats the solid's whole geometry (71 MB
         // for 1000 components of three parts). As the children of one compound written as a
@@ -2120,7 +2217,7 @@ std::string stepplus_geometry_step_bytes(const std::vector<TopoDS_Shape>& bodies
         // that sharing on the TShape alone, so a solid placed both forward and reversed
         // keeps the one-by-one form, as does a set in which nothing repeats.
         if (share_placed && repeats_a_solid(units)) {
-            if (!transfer_step_assembly(writer, params, units)) return std::string();
+            if (!transfer_step_assembly(writer, params, units)) return false;
         } else {
             // Rebuild the model's entity graph once, after the last transfer. Asking for it on
             // every transfer made an N-solid save O(N^2): a 3000-solid rover assembly spent
@@ -2132,16 +2229,25 @@ std::string stepplus_geometry_step_bytes(const std::vector<TopoDS_Shape>& bodies
                 choose_step_preparation(writer, {unit.shape});
                 if (writer.Transfer(unit.shape, STEPControl_AsIs, params,
                                     i + 1 == units.size()) != IFSelect_RetDone)
-                    return std::string();
+                    return false;
             }
         }
-        std::ostringstream os(std::ios::binary);
         tables = chudware::lock_step_tables();
-        if (writer.WriteStream(os) != IFSelect_RetDone) return std::string();
-        return os.str();
+        return writer.WriteStream(os) == IFSelect_RetDone;
     } catch (...) {
-        return std::string();  // honest drop: a writer problem never fails the save
+        return false;  // honest drop: a writer problem never fails the save
     }
+}
+
+std::string stepplus_geometry_step_bytes(const std::vector<TopoDS_Shape>& bodies,
+                                         bool share_placed) {
+    util::BytePieces text;
+    util::PieceList written;
+    util::PieceWriter buffer(text, written);
+    std::ostream os(&buffer);
+    if (!write_geometry_step(bodies, share_placed, os) || !os.flush()) return {};
+    text.append(written);
+    return text.str();  // joined now that the kernel's model of the file is gone
 }
 
 std::string stepplus_cache_engine_key() {
@@ -2289,7 +2395,9 @@ NativeFileStamp stepplus_file_stamp(const std::string& path) {
 BuildStateWriteback stepplus_write_build_state(const std::string& path,
                                                const NativeFileStamp& expected,
                                                const std::string& doc_hash,
-                                               const std::map<std::string, std::string>& entries) {
+                                               const std::map<std::string, std::string>& extra,
+                                               const LargeMembers& large) {
+    const Members entries = all_members(extra, large);
     namespace fs = std::filesystem;
     BuildStateWriteback out;
     json manifest = cache_manifest(doc_hash);
@@ -2330,8 +2438,8 @@ BuildStateWriteback stepplus_write_build_state(const std::string& path,
 
     // Replacement removes every old build-state member. A prefix checkpoint or
     // malformed/unsolved header alone must never destroy the last complete solve.
-    const auto header_entry = entries.find("cache.json");
-    if (header_entry == entries.end()) return refuse("incomplete_build_state");
+    const auto header_entry = extra.find("cache.json");
+    if (header_entry == extra.end()) return refuse("incomplete_build_state");
     try {
         const json header = json::parse(header_entry->second);
         if (!header.is_object() || !header.value("solved", false) ||
@@ -2440,11 +2548,6 @@ BuildStateWriteback stepplus_write_build_state(const std::string& path,
     for (const mz_uint i : kept)
         if (!mz_zip_writer_add_from_zip_reader(&dst, &src, i))
             return abandon("io_error: cannot copy an archive member");
-    auto add = [&](const std::string& name, const std::string& data, bool stored) {
-        return stored ? mz_zip_writer_add_mem(&dst, name.c_str(), data.data(), data.size(),
-                                              MZ_NO_COMPRESSION) != 0
-                      : add_deflated(dst, name.c_str(), data);
-    };
     for (const auto& [name, data] : entries) {
         if (name == "cache.provenance") continue;
         if (!is_build_state(name)) continue;
@@ -2459,15 +2562,17 @@ BuildStateWriteback stepplus_write_build_state(const std::string& path,
         // caches STORED, the rest deflated.
         const bool stored = is_optional_cache(name) || name == "cache.ckpt" ||
                             (is_geometry_cache(name) && data.size() > kMaxEntryExpandedBytes);
-        if (!add(name, data, stored)) return abandon("io_error: cannot add entry '" + name + "'");
-        if (is_geometry_cache(name)) manifest["members"][name] = cache_member_sha256(data);
+        if (!add_member(dst, name, data, stored))
+            return abandon("io_error: cannot add entry '" + name + "'");
+        if (is_geometry_cache(name)) manifest["members"][name] = data.sha256();
         out.entries.push_back(name);
     }
     if (!manifest["members"].empty()) {
         std::string provenance;
         try { provenance = sign_manifest(manifest); }
         catch (const std::exception& e) { return abandon(e.what()); }
-        if (!add("cache.provenance", provenance, false)) return abandon("cache provenance write failed");
+        if (!add_deflated(dst, "cache.provenance", provenance))
+            return abandon("cache provenance write failed");
         out.entries.push_back("cache.provenance");
     }
     if (!mz_zip_writer_finalize_archive(&dst)) return abandon("io_error: cannot finalize archive");
