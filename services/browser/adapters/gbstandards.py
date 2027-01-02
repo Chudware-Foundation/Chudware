@@ -13,7 +13,7 @@ Honest limits:
   and NOT freely published — those degrade to a clear ``ok:false`` reason
   (copyright_blocked), NOT login_required (there is no login to offer).
 
-Live-verified 2026-08-07: result rows invoke ``showInfo('<hcno>')`` and carry
+Live-verified 2027-01-02 on a category list: result rows invoke ``showInfo('<hcno>')`` and carry
 the GB number and Chinese title in separate cells.
 """
 from __future__ import annotations
@@ -24,8 +24,8 @@ from .. import session as _session
 from . import abs_url, download_path, fail, make_hit, provenance_envelope, quote_query, register, source_failure
 
 SITE = "gbstandards"
-BASE_URL = "http://openstd.samr.gov.cn/bzgk/gb"
-SEARCH_URL_TMPL = BASE_URL + "/std_list?p.p2={query}"
+BASE_URL = "https://openstd.samr.gov.cn/bzgk/std"
+SEARCH_URL_TMPL = BASE_URL + "/std_list?p.p1=0&p.p90=circulation_date&p.p91=desc&p.p2={query}"
 DETAIL_URL_TMPL = BASE_URL + "/newGbInfo?hcno={hcno}"
 LICENSE_NOTE = (
     "GB/GB-T national standards are published for free full-text public "
@@ -37,10 +37,10 @@ LICENSE_NOTE = (
 )
 
 # Current result rows carry the hcno token in ``showInfo(...)`` and put the GB
-# number and descriptive title in separate cells.
+# number and descriptive title in separate cells. Each row ends with a button that calls it too.
 _RESULT_RE = re.compile(
-    r'onclick="showInfo\([\'"](?P<hcno>[0-9A-Fa-f]+)[\'"]\);?"[^>]*>'
-    r'(?P<number>.*?)</a>.*?'
+    r'<a\b[^>]*onclick="showInfo\([\'"](?P<hcno>[0-9A-Fa-f]+)[\'"]\);?"[^>]*>'
+    r'(?P<number>[^<]*)</a>.*?'
     r'<td[^>]*class="[^"]*mytxt[^"]*"[^>]*>.*?<a[^>]*>(?P<title>.*?)</a>',
     re.IGNORECASE | re.DOTALL)
 # Best-effort: GB number appears near the row (e.g. "GB/T 197-2018").
@@ -82,8 +82,10 @@ class GbStandardsAdapter:
             hits.append(make_hit(
                 SITE, title=title, url=DETAIL_URL_TMPL.format(hcno=m.group("hcno")),
                 kind="document", extra={"hcno": m.group("hcno"),
-                "gb_number": gb_match.group(1).strip() if gb_match else None,
-                "transport_warning": "Source uses unencrypted HTTP."}))
+                "gb_number": gb_match.group(1).strip() if gb_match else None}))
+        if not hits and not re.sub(r"<[^>]+>|\s", "", content):
+            return [fail(SITE, "search", "transport_failed",
+                         "The standards site sends an empty answer to searches at the moment. Try again later.", url=url)]
         if not hits and not re.search(r"no results|0 results|没有找到|暂无数据", content, re.I):
             return [fail(SITE, "search", "parse_failed", "No recognizable standards results.", url=url)]
         return hits
