@@ -2,6 +2,7 @@
 #pragma once
 
 #include <functional>
+#include <limits>
 #include <vector>
 
 #include <Bnd_Array1OfBox.hxx>
@@ -38,7 +39,26 @@ struct DistanceOperand {
 // `boundaries_only` skips that test for shapes known not to overlap.
 // Throws Standard_Failure as OCCT does, and std::runtime_error when no distance was found.
 // `between` runs before each measurement and gives up by throwing.
+// Infinity instead of a distance above `limit`, which is often proven without any measurement.
 double minimum_distance(const DistanceOperand& a, const DistanceOperand& b,
-                        bool boundaries_only = false, const std::function<void()>& between = {});
+                        bool boundaries_only = false, const std::function<void()>& between = {},
+                        double limit = std::numeric_limits<double>::max());
+
+// What is known of the distance without a search: at least that of the convex hulls, 0 when those
+// meet or are not known, and at most that of two corners next to where the hulls are closest.
+struct DistanceBounds {
+    double at_least = 0.0, at_most = std::numeric_limits<double>::max();
+};
+DistanceBounds distance_bounds(const DistanceOperand& a, const DistanceOperand& b);
+
+// A face in its convex hull.
+struct HulledFace {
+    Hull hull;
+    double tolerance = 0.0;  // the largest of the face, its edges and its vertices
+};
+// The faces of a shape in TopExp_Explorer order.
+std::vector<HulledFace> hulled_faces(const TopoDS_Shape& shape);
+// Whether two faces surely do not meet, not even within their tolerances.
+bool faces_apart(const HulledFace& a, const HulledFace& b);
 
 }  // namespace geom

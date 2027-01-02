@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <numeric>
 #include <optional>
@@ -28,14 +29,16 @@
 #include <vector>
 
 namespace chudware::geom {
-namespace {
-struct Mesh {
-    std::vector<gp_Pnt> corners;  // three for each triangle, in the order that faces outward
+struct LineMeshes::Mesh {
+    std::vector<gp_Pnt> nodes;
+    std::vector<std::array<std::uint32_t, 3>> triangles;  // in the order that faces outward
     double error = 0;             // mm^3: the most that it can be off the body
     double deflection = 0;        // mm, the largest on a curved face
     double usual = 0;             // mm, the average over the curved faces
     double diagonal = 0;
 };
+namespace {
+using Mesh = LineMeshes::Mesh;
 // The mesh of a copy of the body, in the frame where the lines run along z.
 Mesh mesh_of(const TopoDS_Shape& body, const gp_Ax2& frame, double deflection, bool parallel) {
     const TopoDS_Shape shape =
@@ -58,13 +61,16 @@ Mesh mesh_of(const TopoDS_Shape& body, const gp_Ax2& frame, double deflection, b
         });
     gp_Trsf to_frame;
     to_frame.SetTransformation(gp_Ax3(frame));
-    std::size_t triangles = 0;
+    std::size_t nodes = 0, triangles = 0;
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
         TopLoc_Location place;
         const Handle(Poly_Triangulation) mesh = BRep_Tool::Triangulation(TopoDS::Face(it.Current()), place);
-        if (!mesh.IsNull()) triangles += mesh->NbTriangles();
+        if (mesh.IsNull()) continue;
+        nodes += mesh->NbNodes();
+        triangles += mesh->NbTriangles();
     }
-    result.corners.reserve(3 * triangles);
+    result.nodes.reserve(nodes);
+    result.triangles.reserve(triangles);
     double curved = 0;
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
         const TopoDS_Face& face = TopoDS::Face(it.Current());
@@ -74,14 +80,17 @@ Mesh mesh_of(const TopoDS_Shape& body, const gp_Ax2& frame, double deflection, b
         const gp_Trsf move = to_frame * place.Transformation();
         const bool flip = (face.Orientation() == TopAbs_REVERSED) != (move.VectorialPart().Determinant() < 0);
         double area = 0;
+        const std::size_t before = result.nodes.size();
+        for (int i = 1; i <= mesh->NbNodes(); ++i) result.nodes.push_back(mesh->Node(i).Transformed(move));
         for (int i = 1; i <= mesh->NbTriangles(); ++i) {
             int a, b, c;
             mesh->Triangle(i).Get(a, b, c);
             if (flip) std::swap(b, c);
-            const gp_Pnt p = mesh->Node(a).Transformed(move), q = mesh->Node(b).Transformed(move),
-                         r = mesh->Node(c).Transformed(move);
+            const auto at = [&](int node) { return static_cast<std::uint32_t>(before + node - 1); };
+            const std::array<std::uint32_t, 3> ids{at(a), at(b), at(c)};
+            const gp_Pnt &p = result.nodes[ids[0]], &q = result.nodes[ids[1]], &r = result.nodes[ids[2]];
             area += gp_Vec(p, q).Crossed(gp_Vec(p, r)).Magnitude() / 2;
-            result.corners.insert(result.corners.end(), {p, q, r});
+            result.triangles.push_back(ids);
         }
         // A flat face is exact inside its edges, and the curved face beside an edge already
         // counts for that edge.
@@ -91,7 +100,7 @@ Mesh mesh_of(const TopoDS_Shape& body, const gp_Ax2& frame, double deflection, b
             result.deflection = std::max(result.deflection, mesh->Deflection());
         }
     }
-    if (result.corners.empty()) throw std::runtime_error("face_not_meshed");
+    if (result.triangles.empty()) throw std::runtime_error("face_not_meshed");
     if (curved > 0) result.usual = result.error / curved;
     return result;
 }
@@ -107,10 +116,12 @@ Grid grid_over(int count, std::initializer_list<const Mesh*> meshes) {
         low[k] = std::numeric_limits<double>::infinity();
         high[k] = -low[k];
         for (const Mesh* mesh : meshes)
-            for (const gp_Pnt& p : mesh->corners) {
-                low[k] = std::min(low[k], p.Coord(k + 1));
-                high[k] = std::max(high[k], p.Coord(k + 1));
-            }
+            for (const auto& triangle : mesh->triangles)
+                for (const std::uint32_t node : triangle) {
+                    const double at = mesh->nodes[node].Coord(k + 1);
+                    low[k] = std::min(low[k], at);
+                    high[k] = std::max(high[k], at);
+                }
     }
     Grid grid{count, {}, {(high[0] - low[0]) / count, (high[1] - low[1]) / count}};
     if (!(grid.step[0] > 0) || !(grid.step[1] > 0)) throw std::runtime_error("body_flat");
@@ -127,8 +138,8 @@ struct Crossing {
 // Visits where the mesh crosses the lines in rows `first` to `last` of the grid.
 template <class Visit>
 void each_crossing(const Mesh& mesh, const Grid& grid, int first, int last, const Visit& visit) {
-    for (std::size_t t = 0; t < mesh.corners.size(); t += 3) {
-        const gp_Pnt* p = &mesh.corners[t];
+    for (const auto& ids : mesh.triangles) {
+        const gp_Pnt p[3] = {mesh.nodes[ids[0]], mesh.nodes[ids[1]], mesh.nodes[ids[2]]};
         const double area = (p[1].X() - p[0].X()) * (p[2].Y() - p[0].Y()) -
                             (p[2].X() - p[0].X()) * (p[1].Y() - p[0].Y());
         if (area == 0) continue;
@@ -272,11 +283,33 @@ MirrorLines mirror_lines(const TopoDS_Shape& body, const gp_Ax2& plane, int coun
     return result;
 }
 
+// Parts are mostly square to the axes. Tilted lines cross their faces and edges evenly.
+static gp_Ax2 tilted_frame() {
+    return gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0.2718, 0.1414, 1), gp_Dir(1, 0.3141, 0));
+}
+
+struct LineMeshes::Entry {
+    TopoDS_Shape body;
+    double deflection;
+    std::unique_ptr<const Mesh> mesh;
+};
+LineMeshes::LineMeshes() = default;
+LineMeshes::~LineMeshes() = default;
+int LineMeshes::made() const { return static_cast<int>(entries_.size()); }
+const LineMeshes::Mesh& LineMeshes::of(const TopoDS_Shape& body, double deflection, bool parallel) {
+    for (const Entry& entry : entries_)
+        if (entry.deflection == deflection && entry.body.IsEqual(body)) return *entry.mesh;
+    entries_.push_back({body, deflection, std::make_unique<const Mesh>(
+                                              mesh_of(body, tilted_frame(), deflection, parallel))});
+    return *entries_.back().mesh;
+}
+
 PairLines pair_lines(const TopoDS_Shape& a, const TopoDS_Shape& b, int count, double deflection,
-                     bool parallel) {
-    // Parts are mostly square to the axes. Tilted lines cross their faces and edges evenly.
-    const gp_Ax2 frame(gp_Pnt(0, 0, 0), gp_Dir(0.2718, 0.1414, 1), gp_Dir(1, 0.3141, 0));
-    const Mesh mesh_a = mesh_of(a, frame, deflection, parallel), mesh_b = mesh_of(b, frame, deflection, parallel);
+                     bool parallel, LineMeshes* meshes) {
+    const gp_Ax2 frame = tilted_frame();
+    LineMeshes own;
+    LineMeshes& made = meshes ? *meshes : own;
+    const Mesh &mesh_a = made.of(a, deflection, parallel), &mesh_b = made.of(b, deflection, parallel);
     const Grid grid = grid_over(count, {&mesh_a, &mesh_b});
     struct Stretch { std::size_t line; double low, high; bool only_a; };
     std::vector<Stretch> stretches;
