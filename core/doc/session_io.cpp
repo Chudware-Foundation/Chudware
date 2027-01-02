@@ -1336,6 +1336,8 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
         if (n > 0) {
             std::string blob = shape_to_brep_b64(comp);
             if (!blob.empty()) {
+                require_savable_geometry(
+                    blob.size() + (into.empty() ? 0 : geometry_text_bytes(require_session(into).doc)));
                 params["embedded_brep"] = std::move(blob);
                 params["embedded_bodies"] = n;
                 params["embedded_body_names"] = std::move(embedded_names);
@@ -1344,10 +1346,13 @@ json doc_import_file(const std::string& path, const std::string& into, bool as_s
     } catch (const OpError& e) {
         // A large open mesh (typically a scan) is refused by the sewing limit; STL/OBJ/PLY
         // open as a mesh reference instead of a body. Other failures leave it path-only.
-        if (e.code == "mesh_too_large") {
+        if (e.code == "mesh_too_large" || e.code == "geometry_too_large") {
             if (f != "stl" && f != "obj" && f != "ply") throw;
             mesh_reference =
-                e.detail.value("reason", std::string()) == "memory"
+                e.code == "geometry_too_large"
+                    ? "with a body from it the part would be too large to save. Model against it, or "
+                      "import a coarser mesh to get a body."
+                : e.detail.value("reason", std::string()) == "memory"
                     ? "a body from it " + e.detail.value("need", std::string()) +
                           ". Model against it, or import a coarser mesh to get a body."
                     : "the mesh is open or not a single closed shell, and meshes over " +
@@ -1624,6 +1629,7 @@ static int bake_import_features(json& doc) {
             if (n == 0) continue;
             std::string blob = shape_to_brep_b64(comp);
             if (blob.empty()) continue;
+            require_savable_geometry(geometry_text_bytes(doc) + blob.size());
             (*dst)["embedded_brep"] = std::move(blob);
             (*dst)["embedded_bodies"] = n;
             ++baked;
@@ -1743,11 +1749,36 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                                    !s.path.empty() && s.file_stamp == stepplus_file_stamp(s.path);
             std::size_t budget = 0;
             if (cr.ok && failed.empty() && !cr.aicm.empty()) {
+                // Solved bodies (exact B-rep, no triangulation): an assembly loads this part
+                // as a component, and a reopen without checkpoints hydrates its session,
+                // without re-running compile_document. Encoded before the STEP writer, which
+                // changes flags of the shapes.
+                std::string brep, geometry_step;
+                if (same_file && same_shapes) {
+                    brep = s.saved_brep.read_matching(s.path, "cache.brep");
+                    geometry_step = s.saved_step.read_matching(s.path, "geometry.step");
+                }
+                if (brep.empty()) brep = brep_cache_encode(cr.shapes);
+                // An assembly or an open without it builds the part again, so it must not keep a
+                // large import from being saved.
+                budget = stepplus_optional_cache_budget(s.doc, s.extra_entries, s.large_entries);
+                if (brep.size() <= budget) s.extra_entries["cache.brep"] = std::move(brep);
+                else cache_diag["dropped"].push_back({{"entry", "cache.brep"}, {"reason", "budget"},
+                                                      {"bytes", brep.size()}, {"budget_bytes", budget}});
+                // geometry.step: the AP214 snapshot foreign CAD opens (contracts/stepplus.md
+                // §1). The bodies are the ones this fully-ok rebuild just produced. Writing it
+                // takes the most memory of a save, so the reply below is made after it.
+                if (geometry_step.empty()) geometry_step = stepplus_geometry_step_bytes(cr.shapes);
+                if (!cr.shapes.empty() && geometry_step.empty())
+                    throw std::runtime_error("failed to serialize complete geometry.step");
+                if (!geometry_step.empty()) s.extra_entries["geometry.step"] = std::move(geometry_step);
                 // The saved reply keeps `exact` only when this compile already has it: the
                 // integration is 0.5-1 s on a large part and a GUI build never asks for it.
                 // A warm open that wants it computes it from the hydrated session.
                 json cached = ops_response(s, cr, json::object(), /*with_tess=*/true, nullptr,
-                                           /*with_exact=*/!cr.exact_stats.is_null());
+                                           /*with_exact=*/!cr.exact_stats.is_null(),
+                                           /*with_tree=*/false);
+                cached["tree"] = without_geometry_text(s.doc);  // document.json has the text
                 if (cached.contains("tess") && cached["tess"].is_object()) {
                     cached["tess"].erase("aicm_path");  // machine/temp-specific
                     cached["tess"].erase("mesh_error");
@@ -1770,22 +1801,6 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                                {"response", std::move(cached)}};
                 if (has_scad_feature(s.doc)) header["scad_runtime"] = s.scad_cache_identity;
                 s.extra_entries["cache.json"] = header.dump();
-                // Solved bodies (exact B-rep, no triangulation): an assembly loads this part
-                // as a component, and a reopen without checkpoints hydrates its session,
-                // without re-running compile_document.
-                std::string brep, geometry_step;
-                if (same_file && same_shapes) {
-                    brep = s.saved_brep.read_matching(s.path, "cache.brep");
-                    geometry_step = s.saved_step.read_matching(s.path, "geometry.step");
-                }
-                if (brep.empty()) brep = brep_cache_encode(cr.shapes);
-                s.extra_entries["cache.brep"] = std::move(brep);
-                // geometry.step: the AP214 snapshot foreign CAD opens (contracts/stepplus.md
-                // §1). The bodies are the ones this fully-ok rebuild just produced.
-                if (geometry_step.empty()) geometry_step = stepplus_geometry_step_bytes(cr.shapes);
-                if (!cr.shapes.empty() && geometry_step.empty())
-                    throw std::runtime_error("failed to serialize complete geometry.step");
-                if (!geometry_step.empty()) s.extra_entries["geometry.step"] = std::move(geometry_step);
             } else {
                 // Empty documents have no display mesh but can still have checkpoints.
                 cache_diag["skipped_reason"] = cr.ok ? "empty_mesh" : "feature_failed";
@@ -1839,9 +1854,8 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                     header["aicm"] = "budget";
                     s.extra_entries["cache.json"] = header.dump();
                     cache_diag["skipped_reason"] = "budget";
-                    cache_diag["dropped"] = json::array(
-                        {{{"entry", "cache.aicm"}, {"reason", "budget"},
-                          {"bytes", cr.aicm.size()}, {"budget_bytes", budget}}});
+                    cache_diag["dropped"].push_back({{"entry", "cache.aicm"}, {"reason", "budget"},
+                                                     {"bytes", cr.aicm.size()}, {"budget_bytes", budget}});
                 }
             }
         } else if (s.doc.is_object() && s.doc.value("schema", std::string()) == "aicad.asm/1") {
@@ -2000,6 +2014,8 @@ static json capture_recovery_assembly_sources(Session& snapshot, const std::stri
         else ++it;
     }
     json rows = json::array();
+    std::map<std::string, std::string> breps;
+    std::size_t brep_bytes = 0;
     std::set<std::string> included;
     if (snapshot.asm_sources.is_array()) for (const auto& fingerprint : snapshot.asm_sources) {
         auto path = std::filesystem::u8path(fingerprint.value("path", std::string()));
@@ -2027,13 +2043,29 @@ static json capture_recovery_assembly_sources(Session& snapshot, const std::stri
             row["brep"] = member;
             row["brep_sha256"] = util::sha256_hex(brep);
             row["owner_map"] = source.part->owner_map;
-            snapshot.extra_entries[member] = std::move(brep);
+            brep_bytes += brep.size();
+            breps[member] = std::move(brep);
         }
         rows.push_back(std::move(row));
     }
-    if (!rows.empty())
+    if (rows.empty()) return rows;
+    const auto write_rows = [&] {
         snapshot.extra_entries["recovery/assembly_sources.json"] =
             json{{"schema", "chudware-assembly-recovery/1"}, {"sources", rows}}.dump();
+    };
+    write_rows();
+    // Built bodies that do not fit are left out: recovery then builds the sources again. The limit of the
+    // file does not count geometry.step, which the budget would.
+    auto step = snapshot.extra_entries.extract("geometry.step");
+    const std::size_t budget = stepplus_optional_cache_budget(snapshot.doc, snapshot.extra_entries);
+    if (step) snapshot.extra_entries.insert(std::move(step));
+    if (brep_bytes > budget) {
+        for (auto& row : rows)
+            for (const char* key : {"brep", "brep_sha256", "owner_map"}) row.erase(key);
+        write_rows();
+        breps.clear();
+    }
+    snapshot.extra_entries.merge(breps);
     return rows;
 }
 
@@ -2159,7 +2191,8 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
     for (auto& [name, data] : drawing_entries)
         snapshot.extra_entries[name] = std::move(data);
     bake_import_features(snapshot.doc);
-    json saved_doc = snapshot.doc;
+    json saved_doc;  // what an assembly is saved as; a part is saved as it is
+    if (snapshot.is_assembly()) saved_doc = snapshot.doc;
     const std::string old_base = snapshot.is_assembly() ? component_source_base(snapshot) : std::string();
     json recovery_source_revisions = json::array();
     // A rooted (hosted cell) snapshot written outside the workspace, in the daemon's private
@@ -2189,6 +2222,8 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
         for (const auto& ref : mesh_ref_entries(snapshot))
             mesh_ref_payload(snapshot, ref);
     }
+    const json& authored = snapshot.is_assembly() ? saved_doc : snapshot.doc;
+    require_savable_size(authored);
 
     json cache_diag = {{"written", false}, {"entries", json::array()}};
     if (empty_geometry && !current_build) {
@@ -2252,7 +2287,7 @@ static json save_recovery_snapshot(const std::string& doc_id, const std::string&
                       {{"cache", cache_diag}});
 
     std::vector<std::string> dropped;
-    std::string out = stepplus_save(saved_doc, target, snapshot.extra_entries, &dropped, nullptr,
+    std::string out = stepplus_save(authored, target, snapshot.extra_entries, &dropped, nullptr,
                                     nullptr, snapshot.large_entries);
     for (const auto& name : dropped) {
         snapshot.extra_entries.erase(name);
@@ -2422,6 +2457,7 @@ json doc_save(const std::string& doc_id, const std::string& path, bool preserve_
         Session& session;
         ~ReleaseBuildEntries() { drop_build_entries(session); }
     } release_entries{s};
+    require_savable_size(s.is_assembly() ? saved_doc : s.doc);
     std::string step_bodies;
     json cache_diag = persist_build_state(s, target, saved_doc, nullptr, true,
                                           s.is_assembly() && bool(s.recovery_sources), cache,
@@ -2832,7 +2868,7 @@ static PartCacheOpen open_part_from_caches(Session& s,
             out.resp["mesh_error"] = "aicm_publication_failed";
         }
         out.resp["revision"] = s.revision;  // override the cached (save-time) revision
-        out.resp["tree"] = s.doc;
+        out.resp["tree"] = reply_tree(s.doc);
         out.resp["geometry_state"] = "current";
         out.resp["rebuild"]["ok"] = true;
         // Save-time work is not work performed by this warm open.
@@ -3733,7 +3769,7 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
                         resp["mesh_error"] = "aicm_publication_failed";
                     }
                     resp["revision"] = stored.revision;
-                    resp["tree"] = stored.doc;
+                    resp["tree"] = reply_tree(stored.doc);
                     cache_hit = true;
                     warm = true;
                     stored.cached_assembly_response = resp;
@@ -4081,7 +4117,7 @@ json doc_reload(const std::string& doc_id, long expected_revision, long expected
         response["doc_id"] = doc_id;
         response["revision"] = revision;
         response["metadata_revision"] = live.metadata_revision;
-        response["tree"] = live.doc;
+        response["tree"] = reply_tree(live.doc);
         response["name"] = live.doc.value("name", std::string());
         if (live.is_assembly() && !live.asm_result && response.value("cache_hit", false))
             live.cached_assembly_response = response;

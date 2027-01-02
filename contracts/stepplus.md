@@ -751,3 +751,41 @@ required entry, 256 MiB in all, ratio 200) to the finished archive before it tak
   missing, the save is refused, because the views are all that is left of it.
 - A reader skips a `cache/views.json` above 64 MiB (`entry_limit`) instead of refusing the drawing, so
   drawings that earlier versions saved this way open.
+
+## 49. The saved reply of a part has no geometry text (2027-01-02, additive)
+
+`response.tree` in a part's `cache.json` leaves out the `embedded_brep` of imports and has
+`omitted_geometry` instead (worker_rpc.md, "Replies without the geometry text of imports").
+`document.json` of the same file has the text, and every reader takes the tree from there. Files that
+carry the text in both places read as before.
+
+## 50. Documents with large imported geometry (2027-01-02, additive)
+
+An import keeps its geometry as base64 text in `embedded_brep`, 1.7 KB for each triangle of a curved mesh. From
+about 38,000 triangles on that took `document.json` past the 64 MiB of a required entry, so the part opened, could
+be worked on and could never be saved (§48).
+
+- `document.json`, `source/document.json` (of a `.draw+`) and `recovery/assembly_sources.json` may hold more than
+  64 MiB when the excess is geometry text, the string values of the key `embedded_brep`. All other bytes of such a
+  member are still limited to 64 MiB. Readers check that on the inflated bytes, before they parse them.
+- What these members hold above 64 MiB each is limited to 960 MiB (`kMaxGeometryTextBytes`) for the whole archive,
+  apart from the 256 MiB for everything else, of which each of them takes at most 64 MiB. So the budget of the caches
+  does not shrink. 960 MiB is a mesh of about 580,000 curved triangles, whose body needs 18 GB to build.
+- A document member above 64 MiB may inflate to at most 20 times its compressed size, in place of 200. Geometry text
+  has a ratio of about 3. A writer stores a member that deflates further, as in §48.
+- Every document up to 64 MiB is read and written exactly as before, and the container version stays. Readers from before
+  this section refuse a larger one from the archive's directory, before they inflate anything: `.step+ archive exceeds
+  per-entry expanded byte limit`. They never open it without its geometry. An assembly of theirs that refers to such
+  a part keeps the reference and reports that message for the component.
+- An import that would take a part past 960 MiB of geometry text fails with `geometry_too_large`, before it is
+  worked on ([feature_params.md](feature_params.md), last section).
+- `cache.brep` is left out when it does not fit the budget beside the required members, like the other caches, and
+  so are the built bodies of an assembly's recovery snapshot (`brep`, `brep_sha256` and `owner_map` of a row). The next open
+  builds them again. Before, the save was refused.
+- Beside a document above 64 MiB `geometry.step` does not count in the budget of the caches: no reader counts it, as an
+  open never inflates it. In every other file the writer still reserves its size.
+- Only a whole key counts, not one that ends in `"embedded_brep"` with its quotes, and only text that stands in the file
+  without escapes, as base64 does.
+- The app reads the parts of an assembly for the feature tree under the same limits and leaves the geometry text out
+  (`core/doc/geometry_text.h`, which it shares with the engine). Python readers use them through
+  `services/native_document.py`.

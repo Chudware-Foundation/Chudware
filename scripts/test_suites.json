@@ -323,7 +323,8 @@
       "test_source_problems",
       "test_graph_model",
       "test_markdown_doc",
-      "test_graph_thumbnail"
+      "test_graph_thumbnail",
+      "test_feature_tree_nested"
     ],
     "platform": [
       "test_async_rpc",
@@ -637,6 +638,7 @@
       "services/test_outside_env.py",
       "services/test_outside_programs.py",
       "services/test_paths_alias.py",
+      "services/test_native_document.py",
       "services/test_portable_ref.py",
       "services/test_tool_output_encoding.py",
       "services/test_worker_activity.py",

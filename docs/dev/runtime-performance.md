@@ -1685,10 +1685,94 @@ Peak of a new daemon with tcmalloc in MB (24 MB when it starts), and processor s
 | open surface, sewn | 20,000 | 296 | 392 → 407 | 735 → 736 | 18.9 → 18.6 |
 | curved, 4 GB limit | 998,000 | 476, as a reference | 476 | 410 | 1.7 |
 
-The app's reply still carries the text of the solid, 1.7 KB for each triangle. 400 random STL, OBJ, PLY
-and 3MF meshes (holes, noise, missing, doubled and turned triangles, several shells, other units) and
-STL exports of 15 imported parts gave the same replies, volumes and display meshes as before. 250
-curved bodies with one damaged face got the same verdict from `brep_valid` as from the kernel's check.
+400 random STL, OBJ, PLY and 3MF meshes (holes, noise, missing, doubled and turned triangles, several
+shells, other units) and STL exports of 15 imported parts gave the same replies, volumes and display meshes
+as before. 250 curved bodies with one damaged face got the same verdict from `brep_valid` as from the kernel's check.
+
+#### Working on a part with a large import
+
+An import keeps its solid as text in the document, 1.7 KB for each triangle of a mesh. Every open, edit, undo and
+change of tab sent that text to the app, which never reads it, and the service kept another copy for each open
+document to send with its events.
+
+* The app now asks for replies without it (`omit_geometry_text`, `contracts/worker_rpc.md`). The key is absent and
+  not empty, so parameters that come back from a dialog cannot replace the geometry. `omitted_geometry` carries
+  the identity of the whole document, which the app compares and saves with topology runs.
+* Events and the service's last reply of each document never hold the text. `cache.json` in a saved file had it a
+  second time, beside `document.json`.
+* The undo and the redo list each kept a whole copy of the document. The first entry of one now shares the text of
+  the other, and so do the snapshots for Cancel.
+* `json::dump()` of a large document needs up to three times its size while the string grows. `document_json` and
+  `DocumentJsonWriter` (`core/doc/geometry_text.h`) reserve the size or hash the text where it is stored. Hashes and
+  files stay the same to the byte.
+
+Service with tcmalloc, 24 MB when it starts: peak in MB and seconds of each step, before and after. Both were
+measured without the change under [Memory while saving and opening a part](#memory-while-saving-and-opening-a-part).
+
+| Step | 19,320 triangles | 48,840 triangles | STEP file of 4 MB |
+| --- | ---: | ---: | ---: |
+| import | 316 → 196, 2.2 → 1.8 s | 746 → 444, 6.1 → 5.1 s | 159 → 160 |
+| small edit | 451 → 229, 0.9 → 0.25 s | 1,237 → 618, 2.0 → 0.7 s | 137 → 126 |
+| undo | 451 → 350, 1.1 → 0.6 s | 1,196 → 771, 2.5 → 1.4 s | 133 → 114 |
+| change of tab | 483 → 161, 0.7 → 0.1 s | 1,135 → 363, 1.5 → 0.3 s | 110 → 87 |
+| save | 703 → 576, 5.1 → 3.8 s | refused, see [below](#saving-a-part-with-a-large-import) | 149 → 138 |
+| open again | 414 → 345, 1.3 → 0.8 s | | 113 → 106 |
+| at rest after the edits | 218 → 155 | 505 → 345 | 93 → 87 |
+
+The app itself, 138 MB when it starts, with edits from a second client and its own undo and redo:
+
+| App | 19,320 triangles | 48,840 triangles |
+| --- | ---: | ---: |
+| highest during an edit | 452 → 195 | 533 → 274 |
+| at rest after the edits | 390 → 193 | 524 → 267 |
+| highest during undo or redo | 490 → 196 | not measured |
+
+An ordinary part takes the same memory and time as before, and the 3D view and the feature tree show the same picture.
+
+510 random documents with imported meshes and STEP files went through edits, refused edits, undo, redo, copy and
+paste, configurations, saving and opening in the old engine, the new one, and the new one with short replies.
+Replies and files were the same apart from the text, and each engine opened the files of the other.
+
+Tools of the agent still get the text in their replies.
+
+#### Saving a part with a large import
+
+The geometry text of an import took `document.json` past the 64 MiB a file may have in one entry from about 38,000
+curved triangles on. Such a part opened and could be edited, but saving failed after 9 s (`required document and
+build-state payloads exceed archive limits`), and so did every autosave, which only the log of the service said.
+After a crash nothing was left of it.
+
+* A document may now be larger by the geometry text it holds, up to 960 MiB of it (`contracts/stepplus.md` §50).
+  Everything else in a file has the limits it had, and a document up to 64 MiB is written as before, to the byte.
+* The reader takes the text out of the document before it parses the rest (`parse_document`,
+  `core/doc/geometry_text.h`), because `json::parse` holds a long string three times over.
+* The feature tree of an assembly reads the document of each part in the app. It now leaves the text out: for a part of
+  48,840 triangles that takes 87 MB and 0.35 s in place of 335 MB and 0.96 s, and the rows no longer keep the text.
+* An import that would exceed the new limit is refused when it is opened, as a mesh reference for STL, OBJ and PLY.
+
+Service with tcmalloc, 24 MB when it starts, parts from a curved closed STL: peak in MB and seconds. Left of the
+arrow is the version before "Working on a part with a large import" and "The STEP snapshot", whose savings are
+included. The autosave comes right after the import, the save six seconds later.
+
+| Step | 19,880 triangles | 40,000 | 48,840 | 64,512 | 99,856 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| import | 355 → 200, 2.0 → 1.9 s | 689 → 376, 4.7 → 3.4 s | 791 → 452, 5.2 → 4.4 s | 588, 5.6 s | 895, 9.1 s |
+| autosave | 684 → 382, 3.7 → 3.7 s | refused → 722, 5.9 s | refused → 866, 7.4 s | 1,151, 9.4 s | 1,716, 14.9 s |
+| save | 711 → 382, 4.0 → 3.0 s | refused → 711, 5.8 s | refused → 761, 7.7 s | 1,105, 9.3 s | 1,770, 15.2 s |
+| save again | 601 → 382, 2.0 → 1.4 s | 789, 2.7 s | 759, 3.4 s | 1,026, 4.4 s | 1,757, 7.5 s |
+| open again | 458 → 210, 1.4 → 0.5 s | 353, 1.0 s | 504, 1.3 s | 651, 1.7 s | 986, 2.5 s |
+| `document.json`, in the file | 34.1, 10.2 MB | 69.4, 19.7 MB | 84.6, 25.9 MB | 111.8, 34.5 MB | 173.1, 53.8 MB |
+| file | 50.7 → 40.4 MB | 80.1 MB | 100.3 MB | 132.8 MB | 206.0 MB |
+
+Beside a document above 64 MiB the writer does not count `geometry.step` in the budget of the caches, as no reader
+does. When it did, parts of 64,512 triangles and more lost their display mesh and were meshed again when they opened:
+99,856 triangles took 2,246 MB and 7.2 s. Smaller documents keep that reserve, so that their files do not change.
+
+Compressing the text in the document, or a member of its own for it, was ruled out. With the B-rep deflated before
+base64 the document of 49,950 triangles has 27 MB in place of 86, but earlier versions would open such a file
+without its geometry unless the container version changed, and a file they can read must not change. The file itself
+would shrink by no more than 8 MB, as the archive compresses the text already.
+
 ### Chamfers and fillets on plates with many holes
 
 OCCT's blend builder and its self-intersection check go through every edge of a flat face for each
@@ -2801,6 +2885,55 @@ edited and saved the files of the other with the same replies and meshes.
 The display mesh (`cache.aicm`, 34 MB of the 39 MB file of the patterned plate) is stored
 uncompressed, as the contract says. Deflate would make it 7.8 MB for 0.10 s a save and 0.04 s an
 open.
+
+#### The STEP snapshot
+
+`geometry.step` was the peak of most saves. The kernel's model of it takes about 6 KB for each planar
+face with three edges, and as much again was spent beside it:
+
+- The kernel made a graph of the entities, which only `STEPControl_Writer::Write` needs.
+- Its text writer keeps every line as an object of its own until the last one is done, three times the
+  text. `write_step_model` writes 4,096 entities at a time. The bytes are the same.
+- The table of every face and edge the writer has transferred lived until the end. The model now outlives
+  the writer. OCCT's session empties its model when it goes, so it gets another one first.
+- The reply for `cache.json` was there before the snapshot was made. It is now made after it. The B-rep
+  cache stays in front: the STEP writer changes a flag of the curves that the cache stores.
+
+The hash of every document, and its size for the archive, are now taken while `write_document_json` makes
+the text, without keeping it. For 900 features that takes 1.6 ms instead of 2.7. An autosave no longer
+copies the document of a part.
+
+After a snapshot of more than 4 MB the engine returns free memory to the system. The model lay in small
+pieces that the large blocks of the rest of the save do not fit in.
+
+Peak of a new daemon with tcmalloc in MB (24 when it starts). The autosave comes right after the
+import, the save six seconds later. The meshes are compared with the engine that already leaves the geometry
+text out of replies (see "Working on a part with a large import"), the plates with the one before it:
+
+| Document | Autosave | First save | Save of the same again |
+| --- | ---: | ---: | ---: |
+| curved mesh, 29,240 triangles | 861 → 543 | 752 → 483 | 452 → 418 |
+| curved mesh, 19,320 triangles | 568 → 365 | 539 → 345 | 317 → 303 |
+| plate, 1,600 holes in a pattern | 254 → 226 | 215 → 205 | 179 → 178 |
+| plate, 400 hole features | 126 → 124 | 129 → 126 | 122 → 122 |
+
+Saves take no longer. In two engines that saved in turns the new one was ahead by 0.3 ms of 10 for a
+plate with one hole, 15 of 288 ms for 400 holes and 0.2 of 3.9 s for the smaller mesh.
+
+A document that no file can hold was refused only after the save had built the rest, with a peak of 1,836 MB
+for an imported mesh of 48,840 triangles. It is now refused first (`require_savable_size`), with the same message.
+That mesh itself can be saved since [Saving a part with a large import](#saving-a-part-with-a-large-import).
+
+400 random sets of bodies (mirrored, nested, reversed, open, invalid, empty) gave the same text as the
+kernel's writer. So did the files of 250 random histories (edits, face colours, names with accents and
+Japanese, assemblies of repeated, mirrored and nested parts) and of 16 imported parts, in which every other
+entry was the same as well. To compare nested assemblies, give each run an empty `XDG_CACHE_HOME`: a
+subassembly read from the assembly cache has solids of its own, so a part used inside and beside it is
+written twice. After a reopen that can still go either way, from run to run of one engine.
+
+Windows gets all of this except the return of free memory. Ruled out: writing one face at a time, which
+would also save the 6 KB a face. The kernel numbers the entities from the root down, and the curves of an
+edge name the surfaces of both its faces, so it takes a STEP writer of our own.
 
 ### 3D models of circuit boards
 

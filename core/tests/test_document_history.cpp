@@ -5,6 +5,7 @@
 #include "doc/document.h"
 #include "doc/picks.h"
 #include "doc/session.h"
+#include "doc/session_internal.h"
 #include "doc/build_watch.h"
 #include "doc/mesh_ahead.h"
 #include "doc/stepplus.h"
@@ -135,6 +136,35 @@ TEST_CASE("large snapshots share unchanged bytes and survive arbitrary predecess
     stack.push_back(JsonSnapshot("small", &stack.back()));
     CHECK(stack.back().text() == "small");
     CHECK(stack.back().resident_bytes(nullptr) < 1024);
+}
+
+TEST_CASE("undo, redo and cancel snapshots of one document share its text") {
+    using namespace chudware::doc;
+    const auto id = doc_new("part", "shared history").at("doc_id").get<std::string>();
+    // A long expression makes the document larger than the blocks that are shared.
+    doc_apply_ops(id, 0, json::array({{{"op", "add_feature"}, {"feature", {{"type", "box"},
+        {"name", std::string(200000, 'n')}, {"refs", json::object()},
+        {"params", {{"length", 1}, {"width", 1}, {"height", 1}}}}}}}), false);
+    const auto edit = [&](int length) {
+        doc_apply_ops(id, -1, json::array({{{"op", "edit_feature"}, {"id", "f1"},
+                                           {"params", {{"length", length}}}}}), false);
+    };
+    const auto session = session_detail::pin_session(id);
+    REQUIRE(session);
+    edit(2);
+    CHECK(session->undo_stack.back().snapshot.resident_bytes(nullptr) > 200000);
+    doc_checkpoint(id);
+    CHECK(session->checkpoints.rbegin()->second.resident_bytes(&session->undo_stack.back().snapshot) < 4096);
+    edit(3);
+    doc_undo(id);
+    REQUIRE(session->redo_stack.size() == 1);
+    CHECK(session->redo_stack[0].snapshot.resident_bytes(&session->undo_stack.back().snapshot) < 4096);
+    const auto two = doc_undo(id);
+    CHECK(two.at("tree").at("features")[0].at("params").at("length") == 1);
+    doc_redo(id);
+    CHECK(doc_redo(id).at("tree").at("features")[0].at("params").at("length") == 3);
+    CHECK(doc_undo(id).at("tree").at("features")[0].at("params").at("length") == 2);
+    doc_close(id);
 }
 
 TEST_CASE("study edits retain 100 undo steps and independent cancel checkpoints") {

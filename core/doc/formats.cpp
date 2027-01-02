@@ -4593,7 +4593,7 @@ bool repeats_a_solid(const std::vector<TopoDS_Shape>& units) {
 
 bool transfer_step_assembly(STEPControl_Writer& writer, DESTEP_Parameters params,
                             const std::vector<TopoDS_Shape>& units,
-                            const std::vector<std::string>& labels) {
+                            const std::vector<std::string>& labels, bool graph) {
     // One assembly per parametric-curve setting (it is a per-transfer parameter).
     TopoDS_Compound groups[2];
     std::vector<std::string> names[2];
@@ -4615,7 +4615,7 @@ bool transfer_step_assembly(STEPControl_Writer& writer, DESTEP_Parameters params
         const int previous = labels.empty() ? 0 : writer.Model()->NbEntities();
         params.WriteSurfaceCurMode = g == 1;
         choose_step_preparation(writer, {groups[g]});
-        if (writer.Transfer(groups[g], STEPControl_AsIs, params, g == 1 || !used[1]) !=
+        if (writer.Transfer(groups[g], STEPControl_AsIs, params, graph && (g == 1 || !used[1])) !=
             IFSelect_RetDone)
             return false;
         if (!labels.empty()) label_step_occurrences(writer.Model(), previous, names[g]);

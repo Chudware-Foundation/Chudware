@@ -55,7 +55,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Iterable
 
-from services import file_lock
+from services import file_lock, native_document
 from services.plm import snapshot
 
 ORIGIN_EXTRACTED = "extracted"
@@ -1818,24 +1818,11 @@ def _read_container(path: Path) -> tuple[dict | None, list[str], str | None]:
                     document = info
             if document is None or document.is_dir():
                 return None, [], None
-            if (document.file_size > snapshot._MAX_MEMBER_BYTES
+            if (not native_document.admitted(document)
                     or document.file_size > max(1, document.compress_size)
                     * snapshot._MAX_COMPRESSION_RATIO):
                 return None, [], None
-            doc_bytes = bytearray()
-            with zf.open(document) as member:
-                while True:
-                    chunk = member.read(min(
-                        snapshot._READ_CHUNK_BYTES,
-                        snapshot._MAX_MEMBER_BYTES - len(doc_bytes) + 1,
-                    ))
-                    if not chunk:
-                        break
-                    if len(doc_bytes) + len(chunk) > snapshot._MAX_MEMBER_BYTES:
-                        return None, [], None
-                    doc_bytes.extend(chunk)
-            if len(doc_bytes) != document.file_size:
-                return None, [], None
+            doc_bytes = native_document.read(zf, document, snapshot._READ_CHUNK_BYTES)
             doc_hash = hashlib.blake2b(doc_bytes, digest_size=8).hexdigest()
             doc = json.loads(doc_bytes.decode("utf-8"))
             study_ids = []

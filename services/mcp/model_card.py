@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from services import file_lock
+from services import file_lock, native_document
 
 NATIVE_FORMATS = ("step+", "draw+", "cam+")
 #: 3D exchange formats the engine's doc_open imports (and so can render a thumbnail of).
@@ -31,7 +31,7 @@ EXCHANGE_3D_FORMATS = ("step", "stp", "iges", "igs", "brep", "stl", "3mf", "obj"
                        "glb", "gltf")
 _MAX_HASHED_BYTES = 32 * 1024 * 1024
 _MAX_MESH_BYTES = 96 * 1024 * 1024
-_MAX_DOCUMENT_BYTES = 64 * 1024 * 1024
+_MAX_MEMBER_BYTES = 64 * 1024 * 1024
 _MAX_ASCII_STL_BYTES = 48 * 1024 * 1024
 _CACHE_MAX = 512
 _CACHE: "OrderedDict[tuple, dict]" = OrderedDict()
@@ -102,8 +102,13 @@ def _file_key(p: Path, st) -> str:
 # --------------------------------------------------------------------------- native
 
 
-def read_member(zf: zipfile.ZipFile, name: str, limit: int = _MAX_DOCUMENT_BYTES) -> bytes:
-    """One archive entry, never inflating more than ``limit`` whatever size the entry claims."""
+def read_member(zf: zipfile.ZipFile, name: str, limit: Optional[int] = None) -> bytes:
+    """One archive entry, never inflating more than ``limit`` whatever size the entry claims.
+    Without a limit of its own a document has the one of the engine, any other entry 64 MB."""
+    if limit is None:
+        if name in native_document.MEMBERS:
+            return native_document.read(zf, zf.getinfo(name))
+        limit = _MAX_MEMBER_BYTES
     out = bytearray()
     if zf.getinfo(name).file_size <= limit:
         with zf.open(name) as member:
@@ -122,7 +127,7 @@ def _native(p: Path, card: dict[str, Any]) -> None:
         meta = _zip_json(zf, "meta.json", names) or {}
         card["kind"] = meta.get("kind") or {"draw+": "drawing", "cam+": "cam"}.get(card["format"])
         card["name"] = meta.get("name")
-        if "document.json" in names and zf.getinfo("document.json").file_size <= _MAX_DOCUMENT_BYTES:
+        if "document.json" in names and native_document.admitted(zf.getinfo("document.json")):
             raw = read_member(zf, "document.json")
             card["content_key"] = hashlib.blake2b(raw, digest_size=8).hexdigest()
             try:

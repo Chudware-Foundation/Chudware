@@ -710,3 +710,52 @@ TEST_CASE("a closed mesh that does not fit in memory as a body opens as a mesh r
     CHECK(doc_summary(id).at("feature_count") == 0);
     CHECK(doc_summary(id).at("mesh_reference_count") == 1);
 }
+
+// The geometry of an import is text in the document, and a file holds only so much of it. What could not
+// be saved is refused when it is imported, not when the work on it is saved.
+TEST_CASE("an import too large for a file is refused before it is worked on") {
+    Fixture f;
+    struct Limit {
+        std::size_t previous;
+        explicit Limit(std::size_t bytes) : previous(doc::set_geometry_text_limit(bytes)) {}
+        ~Limit() { doc::set_geometry_text_limit(previous); }
+    };
+    const fs::path step = f.dir / "box.step";
+    const std::string part = f.box();
+    doc::doc_export_file(part, step.string(), "step");
+    const auto refused = [](const auto& import) {
+        try {
+            import();
+            FAIL("was imported");
+        } catch (const doc::OpError& e) {
+            CHECK(e.code == "geometry_too_large");
+            CHECK(e.detail.at("reason") == "file_size");
+            CHECK(std::string(e.what()).find("could not be saved") != std::string::npos);
+        }
+    };
+    {
+        Limit limit(1000);
+        const json opened = doc::doc_open(f.source.string());  // a closed mesh
+        const std::string id = f.remember(opened);
+        CHECK(opened.at("import_fidelity") == "mesh_reference");
+        const std::string warning = opened.at("warnings").at(0);
+        CHECK(warning.find("too large to save") != std::string::npos);
+        CHECK(doc_summary(id).at("feature_count") == 0);
+        doc::doc_save(id, (f.dir / "reference.step+").string());
+        refused([&] { doc::doc_open(step.string()); });
+        refused([&] { doc::doc_import_file(step.string(), part, false, ""); });
+        CHECK(doc_summary(part).at("feature_count") == 1);
+    }
+    // One fits, two do not, neither as a second import nor as a copy of the first.
+    const json imported = doc::doc_open(step.string());
+    const std::string id = f.remember(imported);
+    const json feature = imported.at("tree").at("features").at(0);
+    Limit limit(feature.at("params").at("embedded_brep").get_ref<const std::string&>().size() * 3 / 2);
+    refused([&] { doc::doc_import_file(step.string(), id, false, ""); });
+    refused([&] {
+        doc::doc_apply_ops(id, -1, json::array({{{"op", "add_feature"},
+            {"feature", {{"type", "import"}, {"name", "copy"}, {"params", feature.at("params")}}}}}), false);
+    });
+    CHECK(doc_summary(id).at("feature_count") == 1);
+    doc::doc_save(id, (f.dir / "one.step+").string());
+}
