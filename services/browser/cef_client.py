@@ -170,7 +170,8 @@ def _spawn_daemon_detached(cef_bin: Path, sock: str, idle_s: int) -> Optional[su
     if not Path(cef_bin).is_file():
         raise _helper_missing(Path(cef_bin))
     lock_path = Path(sock).with_suffix(".spawn.lock")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    # Private, because chudware-hostd shares this folder and refuses one that others can read.
+    lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(lock_path, "a+") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

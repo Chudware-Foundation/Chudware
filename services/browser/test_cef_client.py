@@ -142,3 +142,17 @@ def test_a_browser_that_will_not_start_is_not_the_vendors_fault(reason):
     from services.browser import session
     error = cef_client.CefDaemonError(f"{reason}: it timed out", reason)
     assert session._exception_reason(error) == ("browser_unavailable", False)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+def test_the_runtime_folder_it_shares_with_the_engine_is_private(tmp_path):
+    """chudware-hostd refuses a folder others can read, so a part search first must not make one."""
+    sock = tmp_path / "chudware" / "cefd-x.sock"
+    previous = os.umask(0o022)
+    try:
+        process = cef_client._spawn_daemon_detached(Path("/bin/true"), str(sock), 1)
+    finally:
+        os.umask(previous)
+    if process:
+        process.wait(10)
+    assert sock.parent.stat().st_mode & 0o077 == 0
