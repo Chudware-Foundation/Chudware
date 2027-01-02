@@ -1630,7 +1630,7 @@ TEST_CASE("a mesh whose body does not fit in the free memory is refused before i
     namespace governor = chudware::governor;
     using chudware::doc::MeshMemory;
     using chudware::doc::OpError;
-    constexpr std::uint64_t kGb = 1ull << 30;
+    static constexpr std::uint64_t kGb = 1ull << 30;
     struct Probe {
         governor::HostMemoryProbe previous;
         explicit Probe(governor::HostMemoryProbe probe)
