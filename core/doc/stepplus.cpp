@@ -874,8 +874,11 @@ mz_uint64 optional_cache_budget(std::size_t document_bytes, std::size_t meta_byt
     reserve_payload(budgeted_bytes("document.json", document_bytes));
     reserve_payload(meta_bytes);
     reserve_payload(thumb_bytes);
+    // No reader counts geometry.step, which an open never inflates. Files that older versions read
+    // keep the reserve, so that they get the caches they always had.
+    const bool reserve_step = owns_geometry_step && document_bytes <= kMaxEntryExpandedBytes;
     for (const auto& [name, data] : members) {
-        if ((owns_geometry_step && name == "geometry.step") ||
+        if ((reserve_step && name == "geometry.step") ||
             (!is_known_entry(name, owns_geometry_step) &&
              !(owns_geometry_step && is_optional_cache(name))))
             reserve_payload(budgeted_bytes(name, data.size()));
@@ -2643,15 +2646,19 @@ BuildStateWriteback stepplus_write_build_state(const std::string& path,
     auto reserve = [&budget](mz_uint64 bytes) { budget = bytes > budget ? 0 : budget - bytes; };
     std::vector<mz_uint> kept;
     kept.reserve(count);
+    bool large_document = false;
     for (mz_uint i = 0; i < count; ++i) {
         mz_zip_archive_file_stat st;
         if (!mz_zip_reader_file_stat(&src, i, &st)) return refuse("io_error: bad archive metadata");
         if (is_build_state(st.m_filename)) continue;
         reserve(budgeted_bytes(st.m_filename, st.m_uncomp_size));
+        large_document |= std::strcmp(st.m_filename, "document.json") == 0 &&
+                          st.m_uncomp_size > kMaxEntryExpandedBytes;
         kept.push_back(i);
     }
     for (const auto& [name, data] : entries)
-        if (!is_optional_cache(name)) reserve(data.size());
+        if (!is_optional_cache(name) && !(large_document && name == "geometry.step"))  // as a save does
+            reserve(data.size());
     reserve(2048); // bounded provenance envelope
 
     static std::atomic<uint64_t> serial{0};

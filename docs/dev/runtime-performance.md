@@ -1748,19 +1748,23 @@ After a crash nothing was left of it.
   because `json::parse` holds a long string three times over.
 * An import that would exceed the new limit is refused when it is opened, as a mesh reference for STL, OBJ and PLY.
 
-Service with tcmalloc, 24 MB when it starts, parts from a curved closed STL: peak in MB and seconds.
+Service with tcmalloc, 24 MB when it starts, parts from a curved closed STL: peak in MB and seconds. Left of the
+arrow is the version before "Working on a part with a large import" and "The STEP snapshot", whose savings are
+included. The autosave comes right after the import, the save six seconds later.
 
-| Step | 19,880 triangles | 40,000 | 49,950 | 99,856 |
-| --- | ---: | ---: | ---: | ---: |
-| autosave | 593, 3.8 → 593, 4.2 s | refused → 1,177, 8.7 s | refused → 1,463, 11.0 s | 2,868, 21.7 s |
-| save | 607, 3.9 → 593, 4.2 s | refused → 1,203, 8.0 s | refused → 1,463, 10.5 s | 2,871, 22.0 s |
-| save again | 469, 1.5 → 544, 1.5 s | 1,202, 3.1 s | 1,477, 3.7 s | 1,666, 7.2 s |
-| open again | 365, 0.8 → 221, 0.6 s | 393, 1.3 s | 514, 1.3 s | 2,246, 7.2 s |
-| `document.json`, in the file | 34.1, 10.2 MB | 69.4, 19.7 MB | 86.4, 28.4 MB | 173.1, 53.8 MB |
-| file | 40.4 MB | 80.1 MB | 109.7 MB | 123.2 MB |
+| Step | 19,880 triangles | 40,000 | 48,840 | 64,512 | 99,856 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| import | 355 → 200, 2.0 → 1.9 s | 689 → 376, 4.7 → 3.4 s | 791 → 452, 5.2 → 4.4 s | 588, 5.6 s | 895, 9.1 s |
+| autosave | 684 → 382, 3.7 → 3.7 s | refused → 722, 5.9 s | refused → 866, 7.4 s | 1,151, 9.4 s | 1,716, 14.9 s |
+| save | 711 → 382, 4.0 → 3.0 s | refused → 711, 5.8 s | refused → 761, 7.7 s | 1,105, 9.3 s | 1,770, 15.2 s |
+| save again | 601 → 382, 2.0 → 1.4 s | 789, 2.7 s | 759, 3.4 s | 1,026, 4.4 s | 1,757, 7.5 s |
+| open again | 458 → 210, 1.4 → 0.5 s | 353, 1.0 s | 504, 1.3 s | 651, 1.7 s | 986, 2.5 s |
+| `document.json`, in the file | 34.1, 10.2 MB | 69.4, 19.7 MB | 84.6, 25.9 MB | 111.8, 34.5 MB | 173.1, 53.8 MB |
+| file | 50.7 → 40.4 MB | 80.1 MB | 100.3 MB | 132.8 MB | 206.0 MB |
 
-The peak of a save is the STEP model of `geometry.step`, not the document. The part of 99,856 triangles has no room
-left for its display mesh in the 256 MiB a file may hold beside the geometry text, and is meshed when it opens.
+Beside a document above 64 MiB the writer does not count `geometry.step` in the budget of the caches, as no reader
+does. When it did, parts of 64,512 triangles and more lost their display mesh and were meshed again when they opened:
+99,856 triangles took 2,246 MB and 7.2 s. Smaller documents keep that reserve, so that their files do not change.
 
 Compressing the text in the document, or a member of its own for it, was ruled out. With the B-rep deflated before
 base64 the document of 49,950 triangles has 27 MB in place of 86, but earlier versions would open such a file

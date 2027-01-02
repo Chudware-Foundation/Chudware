@@ -782,4 +782,6 @@ be worked on and could never be saved (§48).
 - `cache.brep` is left out when it does not fit the budget beside the required members, like the other caches, and
   so are the built bodies of an assembly's recovery snapshot (`brep`, `brep_sha256` and `owner_map` of a row). The next open
   builds them again. Before, the save was refused.
+- Beside a document above 64 MiB `geometry.step` does not count in the budget of the caches: no reader counts it, as an
+  open never inflates it. In every other file the writer still reserves its size.
 - Python readers use the same limits through `services/native_document.py`.

@@ -782,6 +782,14 @@ TEST_CASE("a document passes the entry limit by the geometry text of its imports
     CHECK(loaded.extra.at("future/user.bin") == "kept");
     // It takes no more of the limit for the whole file than any entry may.
     CHECK(chudware::doc::stepplus_optional_cache_budget(doc, extra) > 190u * 1024u * 1024u);
+    // Nor does the STEP snapshot, which no open reads, take the room of its caches.
+    const auto room = chudware::doc::stepplus_optional_cache_budget(doc, extra);
+    extra["geometry.step"] = std::string(1000, ' ');
+    CHECK(chudware::doc::stepplus_optional_cache_budget(doc, extra) == room);
+    const json ordinary = imported_part("AAAA");
+    const auto ordinary_room = chudware::doc::stepplus_optional_cache_budget(ordinary, extra);
+    extra.erase("geometry.step");
+    CHECK(chudware::doc::stepplus_optional_cache_budget(ordinary, extra) == ordinary_room + 1000);
     std::error_code ec;
     fs::remove(path, ec);
 }
@@ -829,8 +837,8 @@ TEST_CASE("a document above the entry limit is refused for anything but plausibl
 
 TEST_CASE("a save refuses an oversized document without geometry and keeps the file") {
     const fs::path path = tmp_path("oversized_notes.step+");
-    const json small = {{"schema", "aicad.part/1"}, {"name", "Before"}};
-    chudware::doc::stepplus_save(small, path.string(), {});
+    const json before = {{"schema", "aicad.part/1"}, {"name", "Before"}};
+    chudware::doc::stepplus_save(before, path.string(), {});
     json doc = imported_part("AAAA");
     doc["note"] = geometry_text(kEntryLimit);
     try {
@@ -840,7 +848,7 @@ TEST_CASE("a save refuses an oversized document without geometry and keeps the f
         CHECK(e.code == "io_error");
         CHECK(std::string(e.what()).find("exceed archive limits") != std::string::npos);
     }
-    CHECK(chudware::doc::stepplus_open(path.string()).doc == small);
+    CHECK(chudware::doc::stepplus_open(path.string()).doc == before);
     std::error_code ec;
     fs::remove(path, ec);
 }
