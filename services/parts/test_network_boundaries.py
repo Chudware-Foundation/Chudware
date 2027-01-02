@@ -192,8 +192,8 @@ def test_catalog_adapters_refuse_existing_symlink_escape(
 
 def _acquire_mcmaster_file(monkeypatch, file_path):
     from services.browser.adapters import mcmaster
-    monkeypatch.setattr(session, "browser_interact", lambda *_: {
-        "ok": True, "content": '<div id="__aicad_capture" data-status="ok" data-fp="'
+    monkeypatch.setattr(session, "browser_interact", lambda *_, **__: {
+        "ok": True, "content": '<div id="__aicad_capture" data-status="ok" data-url="https://www.mcmaster.com/91290A115/" data-file="'
         + html.escape(file_path, quote=True) + '"></div>'})
     return mcmaster.ADAPTER.acquire(
         {"url": "https://www.mcmaster.com/91290A115/", "part_number": "91290A115"})

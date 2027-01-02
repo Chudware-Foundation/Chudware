@@ -288,6 +288,7 @@ def _record_to_item(rec: dict) -> dict:
         "family":      family,
         "designation": designation,
         "kind":        "" if rec.get("domain") == "library" else str(params.get("kind") or ""),
+        "lists_parts": bool(params.get("lists_parts")),
         "thumbnail_url": image_url,
         "mpn":         str(params.get("mpn") or ""),
         "manufacturer": str(params.get("manufacturer") or ""),
@@ -600,6 +601,12 @@ def _compute_routing(p: dict) -> dict:
         elif "://" in query:
             # Do not forward a mismatched or unsupported product URL to other suppliers.
             route_sites = []
+    elif "://" in query:
+        # The address of a series or category: only its own vendor can list the parts in it.
+        from services.browser.adapters import get_adapter, site_of
+        found = site_of(query)
+        site = found if getattr(get_adapter(found), "opens_addresses", False) else None
+        domain, route_sites = "catalog", [site] if site else []
     if len(route_sites) > 1:
         # GrabCAD holds the most solid models: behind every shop it ran out of time.
         route_sites = sorted(route_sites, key=lambda key: (key != "grabcad", key not in US_DISTRIBUTION))
@@ -1189,10 +1196,12 @@ def vendor_cache_purge(site: str | None = None) -> int:
 def _own_search_page(site: str, query: str) -> str:
     """This search on the vendor's own site, for the user to open; "" when it has no such page."""
     import sys
-    from services.browser.adapters import get_adapter, quote_query
+    from services.browser.adapters import get_adapter, quote_query, site_of
     adapter = get_adapter(site)
     if adapter is None or not query.strip():
         return ""
+    if "://" in query:
+        return query.strip() if query.startswith("https://") and site_of(query) == site else ""
     template = getattr(sys.modules[type(adapter).__module__], "SEARCH_URL_TMPL", "")
     if hasattr(adapter, "search_url"):
         url = str(adapter.search_url(query))

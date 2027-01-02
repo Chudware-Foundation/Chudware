@@ -245,6 +245,7 @@ def test_misumi_kind_of_part_lists_its_series(misumi_mods, monkeypatch):
     assert hit["url"] == "https://us.misumi-ec.com/vona2/selector/linear-shafts/round-linear-shafts/"
     assert hit["description"] == "Precision-machined shafts. 1005 parts."
     assert hit["thumbnail"] == "https://us.misumi-ec.com/web/ec_ctgr/round.jpg"
+    assert hit["lists_parts"] is True
 
 
 def test_misumi_series_address_gives_its_part_number_starts(misumi_mods, monkeypatch):
@@ -258,6 +259,7 @@ def test_misumi_series_address_gives_its_part_number_starts(misumi_mods, monkeyp
     hit, = misumi.ADAPTER.search(address)
     assert asked == [address] and hit["url"] == address
     assert hit["description"] == "3 parts. Part numbers start with SFJ, PSFJ."
+    assert hit["lists_parts"] is False  # its own page again would only repeat it
 
 
 @pytest.mark.parametrize(("sku", "kind"), [("SFJ10-[15-1200/1]", "series"), ("SFJ10-200", "product")])

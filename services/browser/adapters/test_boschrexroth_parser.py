@@ -39,15 +39,15 @@ def test_search_classifies_results_and_keeps_metadata(monkeypatch):
         calls.append(url) or {"ok": True, "content": SEARCH}))
     hits = bosch.ADAPTER.search("rail & 3/8 #1")
     assert "?q=rail+%26+3%2F8+%231" in calls[0]
-    assert [hit["kind"] for hit in hits] == ["product", "category", "series", "document", "page"]
+    assert [hit["kind"] for hit in hits] == ["product", "series", "category", "page", "document"]
     first = hits[0]
     assert first["title"] == "Ball Rail Runner Block"
     assert first["url"] == "https://www.boschrexroth.com/en/us/product/runner-block/"
     assert first["thumbnail"] == "https://www.boschrexroth.com/images/runner.jpg"
     assert (first["sku"], first["mpn"], first["manufacturer"]) == ("R1623", "R1623", "Bosch Rexroth")
     assert (first["price"], first["currency"], first["stock"]) == (89.10, "EUR", 4)
-    assert hits[1]["thumbnail"] is None and hits[1]["price"] is None
-    assert hits[3]["model"]["available"] is None
+    assert hits[2]["thumbnail"] is None and hits[2]["price"] is None
+    assert hits[4]["model"]["available"] is None
 
 
 def test_jsonld_fallback_keeps_product_fields(monkeypatch):
@@ -123,3 +123,13 @@ def test_transport_failure_and_empty(monkeypatch):
         "ok": False, "reason": "timeout", "status": 504, "hint": "deadline"})
     out = bosch.ADAPTER.search("rail")[0]
     assert out["reason"] == "timeout" and out["status"] == 504 and out["hint"] == "deadline"
+
+
+def test_the_site_lists_brochures_first_and_chudware_last(monkeypatch):
+    """ "linear rail", 2027-01-02: ten data sheets named like "p901749_en.pdf" before any product."""
+    content = "".join(f'<div class="search-result-item"><a class="item-headline" href="/en/us/{path}">{title}</a></div>'
+                      for path, title in (("media-details/b50fd93e", "p901749_en.pdf"), ("linear-motion/", "Cleanroom"),
+                                          ("c/linear-guides/", "Linear guides")))
+    monkeypatch.setattr(session, "browser_fetch", lambda *_: {"ok": True, "content": content})
+    assert [(hit["title"], hit["kind"]) for hit in bosch.ADAPTER.search("linear rail")] == [
+        ("Linear guides", "category"), ("Cleanroom", "page"), ("p901749_en.pdf", "document")]

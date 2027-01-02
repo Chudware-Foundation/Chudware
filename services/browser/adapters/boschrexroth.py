@@ -45,9 +45,9 @@ class BoschRexrothAdapter(_IndustrialAdapter):
             except ValueError:
                 continue
             text = _text(title).lower()
-            if path.endswith(".pdf") or re.search(r"\b(?:datasheet|data sheet|brochure|catalogue|catalog)\b", text):
+            if path.endswith(".pdf") or "/media-details/" in path or re.search(r"\b(?:datasheet|data sheet|brochure|catalogue|catalog)\b", text):
                 kind = "document"
-            elif any(segment in path for segment in ("/category/", "/categories/", "/products/")):
+            elif any(segment in path for segment in ("/c/", "/category/", "/categories/", "/products/")):
                 kind = "category"
             elif "/product/" in path:
                 kind = _kind_from_title(title)
@@ -56,7 +56,8 @@ class BoschRexrothAdapter(_IndustrialAdapter):
             hit = _card_hit(self.key, block, base, href, title, kind=kind, manufacturer=self.manufacturer)
             if hit:
                 hits.append(hit)
-        return hits
+        # The site lists the brochures that mention a product before the product.
+        return sorted(hits, key=lambda hit: {"category": 1, "page": 2, "document": 3}.get(hit["kind"], 0))
 
 
 ADAPTER = register(BoschRexrothAdapter())

@@ -36,6 +36,10 @@ _RESULT_RE = re.compile(
     r'(?P<title>.*?)</div>', re.I | re.S)
 
 
+#: An AS568 O-ring size: "AS568-214", "AS568A-214", "AS 568 214".
+_AS568_RE = re.compile(r"\bAS\s?568[A-Z]?[\s-]*(\d{3})\b", re.I)
+
+
 def _text(value: str) -> str:
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", value))).strip()
 
@@ -194,8 +198,11 @@ class _IndustrialAdapter:
             return result
         return source_failure(self.key, op, login_required(self.key, url), url=url)
 
+    def search_url(self, query: str) -> str:
+        return self.search_url_tmpl.format(query=quote_query(query))
+
     def search(self, query: str) -> list[dict]:
-        url = self.search_url_tmpl.format(query=quote_query(query))
+        url = self.search_url(query)
         page = _session.browser_fetch(url, self.key)
         if not page.get("ok"):
             return [source_failure(self.key, "search", page, url=url)]
@@ -371,6 +378,18 @@ class ParkerAdapter(_IndustrialAdapter):
     login_markers = ("Please log in", "Log in to download", "Sign in to your account")
     result_kinds = ("product", "series")
 
+    def search_url(self, query: str) -> str:
+        # Parker numbers a standard O-ring size "2-214", and finds only leaflets under its AS568 name.
+        return super().search_url(_AS568_RE.sub(r"2-\1", query))
+
+    def search(self, query: str) -> list[dict]:
+        hits = super().search(query)
+        size = _AS568_RE.search(query)
+        for hit in hits if size else ():
+            if hit.get("ok") is not False and re.search(rf"(?<![\w-])2-{size.group(1)}\b", hit["title"]):
+                hit["description"] = f"O-ring size AS568-{size.group(1)}"
+        return hits
+
     def parse_search(self, content: str, base: str) -> list[dict]:
         blocks = (card_blocks(content, "div", "product-card") or
                   card_blocks(content, "div", "search-result") or
@@ -378,7 +397,7 @@ class ParkerAdapter(_IndustrialAdapter):
         hits = []
         for block in blocks:
             match = _RESULT_RE.search(block)
-            if match:
+            if match and match.group("href") != "#":  # a leaflet that opens by script has no address
                 hit = _card_hit(self.key, block, base, match.group("href"), match.group("title"),
                                 kind=_kind_from_title(match.group("title")), manufacturer=self.manufacturer)
                 if hit:

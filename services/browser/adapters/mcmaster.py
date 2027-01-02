@@ -48,6 +48,8 @@ from ._retail import priced
 
 SITE = "mcmaster"
 BASE_URL = "https://www.mcmaster.com"
+#: For a person to open. It ignores sizes, so Chudware itself uses the search box.
+SEARCH_URL_TMPL = BASE_URL + "/{query}/"
 LICENSE_NOTE = (
     "McMaster-Carr CAD models are provided for the customer's own use in "
     "designing/manufacturing products they purchase McMaster parts for, under "
@@ -152,7 +154,7 @@ def _tiles(content: str) -> list[dict]:
     """Product families, then catalog sections, that the page script listed."""
     sentinel = first(parse(content), lambda n: n.attrs.get("id") == "__aicad_capture")
     hits = [make_hit(SITE, title=link.attrs["title"], url=link.attrs["href"], kind=link.attrs["data-kind"],
-                     thumbnail=link.attrs.get("data-image"))
+                     thumbnail=link.attrs.get("data-image"), extra={"lists_parts": True})
             for link in sentinel.find_all(lambda n: n.tag == "a")] if sentinel else []
     return sorted(hits, key=lambda hit: hit["kind"] != "series")
 
@@ -291,6 +293,7 @@ def _page_failure(content: str, url: str, op: str) -> dict | None:
 
 class McMasterAdapter:
     key = SITE
+    opens_addresses = True
     hosts = ("mcmaster.com",)
     result_kinds = ("product", "series", "category")
     cad_acquisition = True

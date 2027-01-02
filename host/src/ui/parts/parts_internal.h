@@ -55,6 +55,7 @@ struct PartsItem {
     bool        downloaded = false;
     bool        downloadable = false;
     bool        placeable  = false;
+    bool        listsParts = false; // a vendor's series or category: searching its address lists its parts
     std::string productUrl;
     bool        saved = false;          // one of the user's own saved parts; the fields below
     bool        savedFromFolder = false; // are what the user typed (contracts/parts.md §15)

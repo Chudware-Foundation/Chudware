@@ -91,12 +91,11 @@ def _category_hits(page_props: dict, page_url: str) -> list[dict]:
     if not isinstance(data, dict):
         return []
     base = abs_url(BASE_URL + "/", path) or page_url
-    series = [(item, abs_url(base, f"{item['urlstub']}/")) for item in data.get("subcategories") or []
+    sections = [(item, abs_url(base, f"{item['urlstub']}/")) for item in data.get("subcategories") or []
               if isinstance(item, dict) and item.get("name") and item.get("urlstub")]
-    if not series and data.get("name"):
-        series = [(data, base)]
     hits = []
-    for item, url in series:
+    # A page without sections is a single series, which MISUMI sells by configuring it.
+    for item, url in sections or ([(data, base)] if data.get("name") else []):
         # The first letters of its part numbers; a search for "SFJ10" opens that part's page.
         codes = next((spec["values"] for spec in item.get("specs") or []
                       if isinstance(spec, dict) and spec.get("name") == "typeCode"), [])
@@ -104,7 +103,8 @@ def _category_hits(page_props: dict, page_url: str) -> list[dict]:
         facts = [item.get("desc_short"), f"{item['part_cnt']} parts" if item.get("part_cnt") else None,
                  f"Part numbers start with {', '.join(codes)}" if codes else None]
         hits.append(make_hit(SITE, title=item["name"], url=url, kind="series", thumbnail=item.get("img"),
-                             extra={"description": " ".join(f"{fact.rstrip('.')}." for fact in facts if fact)}))
+                             extra={"description": " ".join(f"{fact.rstrip('.')}." for fact in facts if fact),
+                                    "lists_parts": bool(sections)}))
     return hits
 
 
@@ -124,6 +124,7 @@ def _part_hit(content: str, page_url: str) -> dict | None:
 
 class MisumiAdapter:
     key = SITE
+    opens_addresses = True
     hosts = ("misumi-ec.com",)
     result_kinds = ("product", "series")
     cad_acquisition = True

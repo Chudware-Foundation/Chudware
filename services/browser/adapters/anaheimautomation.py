@@ -77,7 +77,7 @@ def _tiles(content: str, base: str) -> list[dict]:
         points = [item.text() for item in facts.find_all(lambda n: n.tag == "li")] if facts else []
         hits.append(make_hit(SITE, title=title.text(), url=url, kind="series", manufacturer="Anaheim Automation",
                              thumbnail=image.attrs.get("src") if image else None,
-                             extra={"description": ", ".join(points)} if points else None))
+                             extra={"description": ", ".join(points), "lists_parts": True}))
     return hits
 
 
@@ -110,6 +110,7 @@ def _series_rows(content: str, base: str) -> list[dict]:
 
 class AnaheimAutomationAdapter(MotorAdapter):
     key = SITE
+    opens_addresses = True
     license_note = LICENSE_NOTE
     login_markers = _LOGIN_WALL_MARKERS
     LOGIN_URL = LOGIN_URL

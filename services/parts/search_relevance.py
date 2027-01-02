@@ -184,6 +184,8 @@ def _has_solid(rec: dict) -> bool:
 def sort_key(rec: dict, query: str, score: int | None = None) -> tuple:
     """Best first: score, then nearest size, then a model known to be a solid, then the
     plainest name ("Flat Washer" before "Split Lock Washer" for a query that names neither)."""
+    if "://" in query:
+        return ()  # keep the page's own order
     error = _size_error(rec, query)
     name, extra = canonical_names(query), float("inf")
     title = str(rec.get("title") or "").casefold()
@@ -198,6 +200,8 @@ def sort_key(rec: dict, query: str, score: int | None = None) -> tuple:
 
 def unmatched_words(records: list[dict], query: str) -> list[str]:
     """Descriptive query words missing from the best of ``records``."""
+    if "://" in query:
+        return []
     sizes, rest = _query_sizes(canonical_names(query))
     words = _query_parts(rest if sizes else canonical_names(query))[1]
     texts = [_identity_text(rec) for rec in records]
@@ -236,7 +240,7 @@ def live_relevant(rec: dict, query: str) -> bool:
     Unidentified live results are never substituted for an explicitly requested
     designation; local neighboring sizes may still fill unused result slots.
     """
-    if not query.strip():
+    if not query.strip() or "://" in query:  # an address asks for everything on its page
         return True
     identifiers, words = _query_parts(query)
     text = _identity_text(rec)

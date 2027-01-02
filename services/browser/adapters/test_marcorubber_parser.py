@@ -1,14 +1,5 @@
-"""Fixture-based parser test for the Marco Rubber search adapter.
-
-MR_SEARCH_HTML holds two VERBATIM result anchors from the Angular search-results
-route ``/search-results?search=viton`` fetched live 2026-07-10 (HTTP 200). The
-SPA renders each hit as ``<a class="search-header" href="…">Title</a>`` (query
-highlighted with ``<b>`` — the adapter strips tags); relative hrefs are joined
-onto the base URL. The header "Sign In" link (no password field) is a confirmed
-false login-wall positive and must NOT trip the wall.
-
-Offline style mirrors test_cui_parser.py: session.browser_fetch monkeypatched.
-"""
+"""Search of the Marco Rubber shop. The card is from ``/store?searchQuery=viton+214``, fetched
+2027-01-02, without its icons and Angular attributes."""
 from __future__ import annotations
 
 import importlib
@@ -16,15 +7,16 @@ import importlib
 import pytest
 
 
-MR_SEARCH_HTML = r"""<div class="column result-wrapper">
-  <a _ngcontent-exp-web-ui-c3674750892="" class="search-header pointer" href="/store?searchQuery=viton"><b>Viton</b> O-ring Products - Check Stock and Buy Online</a>
-  <div class="search-link"><a class="search-link-color pointer" href="/store?searchQuery=viton">https://www.marcorubber.com/store/</a></div>
-</div>
-<div class="column result-wrapper">
-  <a _ngcontent-exp-web-ui-c3674750892="" class="search-header pointer" href="/viton-o-rings.htm"><b>Viton</b>® (FKM) Compounds &amp; Reference</a>
-  <div class="search-link"><a class="search-link-color pointer" href="/viton-o-rings.htm">https://www.marcorubber.com/viton-o-rings.htm</a></div>
-</div>"""
-
+CARD = """<app-product-results-card><div class="card product-results-card align-items-stretch"><div class="card-body">
+<h5><a class="text-primary" href="/product/V1000-214">V1000-214</a></h5>
+<img class="product-thumbnail w-100" src="/product-images/thumb/V1000-214-thumb-BLK.png">
+<div class="col"><b>Material Type</b><br> FKM (Viton®) </div><hr>
+<div class="col"><b>CS: </b><span>3.53mm</span><br></div><div class="col"><fa-icon></fa-icon><span>205 °C</span></div>
+<div class="col"><b>ID: </b><span>24.99mm</span><br></div><div class="col"><fa-icon></fa-icon><span>-30 °C</span></div>
+<div class="col"><b class="pt-2">Properties</b><br> General Purpose<br><a href="/product/V1000-214">More</a></div></div>
+<div class="mt-auto product-card-footer"><b class="pr-1">Color:</b> Black <b class="pr-1 ml-auto">Hardness:</b> 75
+<rating><span class="sr-only">(*)</span><span class="dollar">$</span></rating><span>In Stock</span><button>Buy</button>
+</div></div></app-product-results-card>"""
 
 @pytest.fixture()
 def mr_mod(tmp_path, monkeypatch):
@@ -43,35 +35,26 @@ def mr_mod(tmp_path, monkeypatch):
     importlib.reload(engine_paths)
 
 
-def test_mr_search_parses_result_anchors(mr_mod, monkeypatch):
+def _answer(monkeypatch, session, content):
+    asked = []
+    monkeypatch.setattr(session, "browser_fetch", lambda url, site: asked.append(url) or {"ok": True, "content": content})
+    return asked
+
+
+def test_a_standard_size_finds_the_items_of_the_shop(mr_mod, monkeypatch):
     session, mr = mr_mod
-    monkeypatch.setattr(session, "browser_fetch",
-                        lambda url, s: {"ok": True, "content": MR_SEARCH_HTML})
-
-    hits = mr.ADAPTER.search("viton")
-
-    assert len(hits) == 2
-    assert all(h["ok"] is True and h["site"] == "marcorubber" for h in hits)
-    assert all(h["kind"] == "page" and h["sku"] is None for h in hits)
-
-    first = hits[0]
-    assert first["title"] == "Viton O-ring Products - Check Stock and Buy Online"
-    assert first["url"] == "https://www.marcorubber.com/store?searchQuery=viton"
-
-    second = hits[1]
-    assert second["title"] == "Viton® (FKM) Compounds & Reference"
-    assert second["url"] == "https://www.marcorubber.com/viton-o-rings.htm"
+    asked = _answer(monkeypatch, session, CARD)
+    hit, = mr.ADAPTER.search("viton AS568-214")
+    assert asked == ["https://www.marcorubber.com/store?searchQuery=viton+214"]  # its own name for the size
+    assert (hit["title"], hit["sku"], hit["kind"]) == ("V1000-214 O-Ring, FKM (Viton®)", "V1000-214", "product")
+    assert hit["url"] == "https://www.marcorubber.com/product/V1000-214"
+    assert hit["thumbnail"] == "https://www.marcorubber.com/product-images/thumb/V1000-214-thumb-BLK.png"
+    assert hit["material"] == "FKM (Viton®)" and hit["price"] is None
+    assert hit["description"] == ("Size AS568-214, ID 24.99mm, CS 3.53mm, Black, hardness 75, -30 °C to 205 °C, "
+                                  "General Purpose, In stock")
 
 
-def test_mr_search_url_is_search_results_route():
-    from services.browser.adapters import marcorubber
-    assert "search-results?search=" in marcorubber.SEARCH_URL_TMPL
-
-
-def test_mr_header_signin_is_not_a_wall(mr_mod, monkeypatch):
+def test_nothing_in_the_shop_is_no_results(mr_mod, monkeypatch):
     session, mr = mr_mod
-    page = "Sign In" + MR_SEARCH_HTML
-    monkeypatch.setattr(session, "browser_fetch",
-                        lambda url, s: {"ok": True, "content": page})
-    hits = mr.ADAPTER.search("viton")
-    assert len(hits) == 2 and all(h.get("ok") for h in hits)
+    _answer(monkeypatch, session, "<b>0 Results</b><p>Sorry, no product results were found matching your criteria.</p>")
+    assert mr.ADAPTER.search("socket head screw") == []

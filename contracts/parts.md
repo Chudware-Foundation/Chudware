@@ -619,3 +619,10 @@ Search rows carry `cad_formats` when the site says which formats a model has. Gr
 for models with a STEP or IGES file first, most downloaded first, and for any other only when
 there is none. A live model known to be a solid ranks before one that is not, and never before
 an exact part of the library. A category guessed from the wording never hides `library:` parts.
+
+## 17. Series and categories of a vendor (additive)
+
+Some vendors answer a search with series or catalog sections before parts. Such a live record has
+`params.lists_parts: true`; GUI items carry `lists_parts`, and compact `part_search` rows carry
+`kind` and `address`. A query that is that `https` address asks only that vendor and returns what
+is on the page, in the page's order. An address no adapter can open asks nobody.

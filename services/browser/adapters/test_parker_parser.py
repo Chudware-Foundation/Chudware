@@ -155,3 +155,16 @@ def test_multiple_downloads_require_explicit_selection(monkeypatch, destination)
         "ok": True, "content": '<a href="/cad/A.step">A</a>'})
     product = {"url": parker.BASE_URL + "/product/valves", "kind": "product", "sku": "B"}
     assert parker.ADAPTER.acquire(product)["reason"] == "unsupported" and not calls
+
+
+def test_an_as568_size_is_asked_for_by_parkers_own_number(monkeypatch):
+    """Under "AS568-214" Parker finds leaflets only, whose links are "#" (2027-01-02)."""
+    def card(href, title):
+        return (f'<a class="nav-link-text support-list" href="{href}"><div class="SelectorContainer">'
+                f'<div class="SelectorContainerInner-1">{title}</div></div></a>')
+    asked = []
+    page = card("#", "FF580 Material Test Report") + card("/us/en/product/ff362-2-214", "FF362 2-214 | O-Ring")
+    monkeypatch.setattr(session, "browser_fetch", lambda url, site: asked.append(url) or {"ok": True, "content": page})
+    hit, = parker.ADAPTER.search("AS568A-214 o-ring")
+    assert "searchbox=2-214+o-ring&" in asked[0]
+    assert (hit["title"], hit["description"]) == ("FF362 2-214 | O-Ring", "O-ring size AS568-214")

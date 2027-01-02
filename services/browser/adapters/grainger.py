@@ -61,6 +61,8 @@ class GraingerAdapter(RetailAdapter):
             text = card.text()
             price = re.search(r"\$\s*([\d,]+(?:\.\d{2})?)", text)
             hit = {"title": link.text(), "url": link.attrs["href"],
+                   "sku": image.attrs.get("alt") if image and link.attrs["href"].endswith(
+                       "-" + (image.attrs.get("alt") or "?")) else None,
                    "thumbnail": image.attrs.get("src") if image else None, "price": None}
             if price:
                 # "$12.34 / pkg of 100" or "/ each": anything else stays a listed price.

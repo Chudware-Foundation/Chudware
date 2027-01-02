@@ -64,7 +64,8 @@ def abs_url(base: str, href: str | None) -> str | None:
 
 
 def own_address(query: str, *hosts: str) -> str:
-    """``query`` when it is a page of one of ``hosts``, so a category a search found can be opened."""
+    """``query`` when it is a page of one of ``hosts``: an adapter with ``opens_addresses`` lists
+    the parts on a series or category page that a search found."""
     try:
         parsed = urlparse(query.strip())
     except ValueError:
@@ -213,6 +214,18 @@ def get_adapter(key: str) -> "SourceAdapter | None":
 
 def all_adapters() -> list["SourceAdapter"]:
     return list(_REGISTRY.values())
+
+
+def site_of(url: str) -> str:
+    """Key of the adapter whose site ``url`` is on, or an empty string."""
+    try:
+        host = (urlparse(url.strip()).hostname or "").lower().removeprefix("www.")
+    except ValueError:
+        return ""
+    owned = [(len(domain), adapter.key) for adapter in all_adapters()
+             for domain in (name.lower().removeprefix("www.") for name in adapter.hosts)
+             if host == domain or host.endswith("." + domain)]
+    return max(owned, key=lambda item: item[0])[1] if owned else ""
 
 
 # Sites where the login wizard provisions a session needed to **download importable

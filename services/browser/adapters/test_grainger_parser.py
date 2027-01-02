@@ -31,7 +31,7 @@ def test_jsonld_search_contract(monkeypatch):
 def test_rendered_search_card(monkeypatch):
     html = '''<div data-testid="product-detail-wrapper">
       <a data-testid="product-detail-image-holder" href="/product/Aluminum-Flat-Bar-Stock-6061-2EYV4">
-        <img data-testid="scaled-image" src="https://static.grainger.com/rp/s/is/image/Grainger/2EZA3-R2030-1_v1"></a>
+        <img alt="2EYV4" data-testid="scaled-image" src="https://static.grainger.com/rp/s/is/image/Grainger/2EZA3-R2030-1_v1"></a>
       <a data-testid="product-detail-title" href="/product/Aluminum-Flat-Bar-Stock-6061-2EYV4">Aluminum Flat Bar Stock: 6061</a>
       <span>Web Price</span><span>$9.99</span><span> / each</span></div>
       <div data-testid="product-detail-wrapper">
@@ -45,6 +45,7 @@ def test_rendered_search_card(monkeypatch):
     assert (hit["kind"], hit["title"], hit["url"]) == ("product", "Aluminum Flat Bar Stock: 6061",
         "https://www.grainger.com/product/Aluminum-Flat-Bar-Stock-6061-2EYV4")
     assert hit["thumbnail"] == "https://static.grainger.com/rp/s/is/image/Grainger/2EZA3-R2030-1_v1"
+    assert (hit["sku"], pack["sku"]) == ("2EYV4", None)
     assert (hit["price"], hit["currency"], hit["price_basis"]) == (9.99, "USD", "unit")
     assert (pack["price"], pack["pack_qty"], pack["pack_price"]) == (0.2468, 50, 12.34)
     assert (unknown["price"], unknown["listed_price"]) == (None, 4.10)

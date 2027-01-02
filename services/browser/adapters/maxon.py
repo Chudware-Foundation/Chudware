@@ -20,7 +20,7 @@ from services.browser.challenge import classify_challenge
 from .. import session as _session
 from . import (abs_url, download_path, fail, is_login_wall, login_required, make_hit,
                own_address, provenance_envelope, register, source_failure)
-from ._rendered_cards import first, parse
+from ._rendered_cards import first, parse, spaced
 from ._retail import _price
 
 SITE = "maxon"
@@ -300,11 +300,6 @@ def _filters(content: str, query: str) -> dict:
     return chosen
 
 
-def _spaced(node) -> str:
-    parts = [child if isinstance(child, str) else _spaced(child) for child in node.children]
-    return " ".join(" ".join(parts).split())
-
-
 def _rows(content: str, page_url: str) -> list[dict]:
     hits = []
     for row in parse(content).find_all(lambda n: n.tag == "tr"):
@@ -317,8 +312,8 @@ def _rows(content: str, page_url: str) -> list[dict]:
         about = first(row, lambda n: n.tag == "div" and "productInfo" in n.attrs.get("class", "").split("__")[-1:])
         note = about.text().removeprefix(name.text()).strip() if about else ""
         # Each further cell holds a name and a value: "Diameter", "16 mm".
-        facts = [_spaced(cell) for cell in row.children if getattr(cell, "tag", "") == "td"]
-        cost = re.search(r"Price per item\s*\$\s*([\d,.]+)", _spaced(row))
+        facts = [spaced(cell) for cell in row.children if getattr(cell, "tag", "") == "td"]
+        cost = re.search(r"Price per item\s*\$\s*([\d,.]+)", spaced(row))
         price = _price(cost.group(1)) if cost else None
         facts = [fact for fact in facts if fact and "Price per item" not in fact and not fact.endswith("-")]
         hits.append(make_hit(
@@ -331,6 +326,7 @@ def _rows(content: str, page_url: str) -> list[dict]:
 
 class MaxonAdapter(MotorAdapter):
     key = SITE
+    opens_addresses = True
     hosts = ("maxongroup.com", "maxongroup.us")
     license_note = LICENSE_NOTE
     login_markers = _LOGIN_WALL_MARKERS
