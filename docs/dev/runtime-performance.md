@@ -2713,6 +2713,52 @@ The display mesh (`cache.aicm`, 34 MB of the 39 MB file of the patterned plate) 
 uncompressed, as the contract says. Deflate would make it 7.8 MB for 0.10 s a save and 0.04 s an
 open.
 
+#### The STEP snapshot
+
+`geometry.step` was the peak of most saves. The kernel's model of it takes about 6 KB for each planar
+face with three edges, and as much again was spent beside it:
+
+- The kernel made a graph of the entities, which only `STEPControl_Writer::Write` needs.
+- Its text writer keeps every line as an object of its own until the last one is done, three times the
+  text. `write_step_model` writes 4,096 entities at a time. The bytes are the same.
+- The table of every face and edge the writer has transferred lived until the end. The model now outlives
+  the writer. OCCT's session empties its model when it goes, so it gets another one first.
+- The reply for `cache.json` was there before the snapshot was made. It is now made after it. The B-rep
+  cache stays in front: the STEP writer changes a flag of the curves that the cache stores.
+
+In a document with an imported mesh, `document.json` holds the text of the solid. The save copied that
+text for the document hash and for the size of the archive, and an autosave for the document it writes.
+Hash and size are now taken while the text is made (`CanonicalText`), without keeping it.
+
+After a snapshot of more than 4 MB the engine returns free memory to the system. The model lay in small
+pieces that the large blocks of the rest of the save do not fit in.
+
+Peak of a new daemon with tcmalloc in MB (24 when it starts). The autosave comes right after the
+import, the save six seconds later:
+
+| Document | Autosave | First save | Save of the same again |
+| --- | ---: | ---: | ---: |
+| curved mesh, 29,240 triangles | 1,040 → 728 | 1,046 → 666 | 727 → 653 |
+| curved mesh, 19,320 triangles | 686 → 573 | 647 → 495 | 469 → 448 |
+| plate, 1,600 holes in a pattern | 254 → 226 | 215 → 205 | 179 → 178 |
+| plate, 400 hole features | 126 → 124 | 129 → 126 | 122 → 122 |
+
+Saves take no longer. In two engines that saved in turns the new one was ahead by 0.3 ms of 10.8 for a
+plate with one hole, 1 of 20 ms for 25 holes, 10 of 227 ms for 400 and 0.4 of 4.6 s for the smaller mesh.
+
+Imported curved meshes from about 38,000 triangles cannot be saved: their `document.json` is above 64 MiB.
+The save failed only after it had built the rest, with a peak of 1,836 MB for 48,840 triangles. It now
+fails first (`require_savable_size`), with the same message.
+
+400 random sets of bodies (mirrored, nested, reversed, open, invalid, empty) gave the same text as the
+kernel's writer. So did 632 files of 150 random histories (edits, face colours, names with accents and
+Japanese, assemblies of repeated, mirrored and nested parts) and 16 imported parts, in which every other
+entry was the same as well. Both engines read both sets with the same replies.
+
+Windows gets all of this except the return of free memory. Ruled out: writing one face at a time, which
+would also save the 6 KB a face. The kernel numbers the entities from the root down, and the curves of an
+edge name the surfaces of both its faces, so it takes a STEP writer of our own.
+
 ### 3D models of circuit boards
 
 `ecad_to_3d` drills the board, writes it to STEP with a box for each component and imports that file.
