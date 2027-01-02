@@ -304,6 +304,8 @@ def test_a_category_keeps_the_parts_its_vendors_sell_under_other_names(category_
     ("lowes", "https://www.lowes.com/search?searchTerm=608+bearing"),
     ("amazon", "https://www.amazon.com/s?k=608+bearing"),
     ("mcmaster", "https://www.mcmaster.com/608%20bearing/"),
+    ("makerworld", "https://makerworld.com/en/search/models?keyword=608+bearing"),
+    ("printables", "https://www.printables.com/search/models?q=608+bearing"),
     ("freecadlibrary", ""),  # a file index, not a page to read
     ("no_such_vendor", ""),
 ])
