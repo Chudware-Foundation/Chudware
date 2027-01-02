@@ -13,6 +13,7 @@
 #endif
 #include "doc/stepplus.h"
 #include "doc/foreign_shapes.h"
+#include "doc/geometry_text.h"
 #include "util/portable_ref.h"
 #include "doc/formats.h"
 
@@ -711,7 +712,7 @@ std::string iso_utc_now() {
 std::string canonical_doc_json(const json& doc,
                                const char* skip_root_key = nullptr) {
     if (skip_root_key == nullptr || !doc.is_object() || !doc.contains(skip_root_key))
-        return doc.dump(2);
+        return document_json(doc, 2);
     json filtered = json::object();
     for (const auto& [key, value] : doc.items())
         if (key != skip_root_key) filtered[key] = value;
@@ -1975,15 +1976,27 @@ json native_file_operations(const json& params) {
 namespace {
 // FNV-1a 64-bit — deterministic across runs/platforms (unlike std::hash), which matters
 // because this value is written into the file and compared on a later open.
-std::string fnv1a_hex(const std::string& s) {
-    uint64_t h = 1469598103934665603ULL;
-    for (unsigned char c : s) {
-        h ^= c;
-        h *= 1099511628211ULL;
+struct Fnv1a {
+    uint64_t at = 1469598103934665603ULL;
+    void add(const char* text, std::size_t size) {
+        uint64_t h = at;
+        for (std::size_t i = 0; i < size; ++i) {
+            h ^= static_cast<unsigned char>(text[i]);
+            h *= 1099511628211ULL;
+        }
+        at = h;
     }
-    char buf[17];
-    std::snprintf(buf, sizeof(buf), "%016llx", (unsigned long long)h);
-    return std::string(buf);
+    std::string hex() const {
+        char buf[17];
+        std::snprintf(buf, sizeof(buf), "%016llx", (unsigned long long)at);
+        return std::string(buf);
+    }
+};
+
+std::string fnv1a_hex(const std::string& s) {
+    Fnv1a hash;
+    hash.add(s.data(), s.size());
+    return hash.hex();
 }
 }  // namespace
 
@@ -1993,7 +2006,10 @@ std::string stepplus_doc_hash(const json& doc) {
     // the volatile top-level "id": doc_open re-stamps it to the new session id BEFORE the hash
     // check, and it never affects geometry — leaving it in would miss every cache. Nested "id"
     // keys remain part of the hash.
-    return fnv1a_hex(canonical_doc_json(doc, "id"));
+    if (!geometry_text_bytes(doc)) return fnv1a_hex(canonical_doc_json(doc, "id"));
+    Fnv1a hash;
+    write_document_json(doc, [&hash](const char* text, std::size_t size) { hash.add(text, size); }, 2, "id");
+    return hash.hex();
 }
 
 std::string brep_cache_encode(const std::vector<TopoDS_Shape>& bodies) {

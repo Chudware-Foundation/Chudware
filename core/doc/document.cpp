@@ -16,6 +16,7 @@
 // Every per-feature compile is wrapped in try/catch so an OCCT throw degrades to an
 // error status, never a crash — the compile_document never-raises contract.
 
+#include "doc/geometry_text.h"
 #include "doc/document.h"
 #include "doc/document_internal.h"
 
@@ -345,6 +346,14 @@ static bool placed_sketch_constraints(const json& feature) {
 // cc_fnv1a of value.dump() without building the text, which can be a hundred megabytes for an
 // imported mesh.
 static uint64_t cc_hash_json(const json& value, uint64_t seed) {
+    if (geometry_text_holder(value)) {
+        DocumentJsonWriter([&seed](const char* text, std::size_t size) {
+            uint64_t at = seed;
+            for (std::size_t i = 0; i < size; ++i) at = cc_fnv1a_byte(at, text[i]);
+            seed = at;
+        }).feature(value, 0);
+        return seed;
+    }
     struct Hash : std::streambuf {
         uint64_t at;
         explicit Hash(uint64_t from) : at(from) {}

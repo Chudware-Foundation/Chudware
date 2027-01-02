@@ -9,6 +9,7 @@
 #include <string>
 
 #include "doc_mirror.h"
+#include "doc/geometry_text.h"
 #include "async_rpc.h"
 #include "../worker_client.h"
 #include "cpp_core.h"  // strangler diagnostic: parity probe against libchudware.dll
@@ -595,6 +596,7 @@ OpsResponse DocMirror::applyOps(WorkerClient& w, const nlohmann::json& ops, bool
         {"ops", ops},
         {"coalesce", coalesce},
         {"with_exact", false},  // the GUI never reads the B-rep statistics; they cost a full integration
+        {chudware::doc::kOmitGeometryText, true},  // set here too: no second copy of a pasted import
         {"_mutation_origin", "gui"}
     };
     if (sketchSession) params["sketch_session_id"] = sketchSession;
@@ -664,6 +666,7 @@ void DocMirror::applyOpsAsync(AsyncRpc& rpc, WorkerClient& w, const nlohmann::js
         {"ops", ops},
         {"coalesce", coalesce},
         {"with_exact", false},
+        {chudware::doc::kOmitGeometryText, true},
         {"_mutation_origin", "gui"}
     };
     if (!previewThrough.empty()) params["preview_through"] = previewThrough;

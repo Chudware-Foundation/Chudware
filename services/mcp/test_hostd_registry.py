@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import uuid
+import zipfile
 
 import pytest
 
@@ -2521,3 +2522,143 @@ def test_a_last_resort_restart_saves_open_parts_first(scratch_daemon, monkeypatc
     monkeypatch.delenv("CHUDWARE_HOSTD_TEST_STALL_MS")
     after = _recovered_daemon(scratch_daemon, pid)
     assert "saved-in-time" in {e["name"] for e in after.call("recovery_list", {})["entries"]}
+
+
+# ------------------------------------------- imports: replies without geometry text
+
+
+def _import_tetra(client, tmp_path, name="scan", size=10, **params):
+    corners = [(0, 0, 0), (size, 0, 0), (0, size, 0), (0, 0, size)]
+    lines = [f"solid {name}"]
+    for face in ((0, 2, 1), (0, 1, 3), (0, 3, 2), (1, 2, 3)):
+        lines += ["facet normal 0 0 0", "outer loop"]
+        lines += ["vertex %g %g %g" % corners[i] for i in face]
+        lines += ["endloop", "endfacet"]
+    path = tmp_path / (name + ".stl")
+    path.write_text("\n".join([*lines, f"endsolid {name}", ""]), encoding="ascii")
+    reply = client.call("import_file", {"path": str(path), "as_solid": True, **params})
+    assert not reply.get("_is_error"), reply
+    path.unlink()  # The document is all that is left of the geometry.
+    return reply
+
+
+def _texts(client, doc):
+    tree = client.call("doc_tree", {"doc_id": doc})["tree"]
+    return [f["params"]["embedded_brep"] for f in tree["features"] if f["type"] == "import"]
+
+
+def _geometry_key(tree):
+    """FNV-1a over the members of a whole document: the key the app saves with its runs."""
+    value = 14695981039346656037
+    for key in sorted(tree):
+        if key in ("id", "name", "studies"):
+            continue
+        for text in (key, json.dumps(tree[key], sort_keys=True, separators=(",", ":"), ensure_ascii=False)):
+            for byte in text.encode() + b"\0":
+                value = (value ^ byte) * 1099511628211 % 2**64
+    return f"{value:016x}"
+
+
+def _without_text(tree):
+    """What a reply without the geometry text has to show of a whole document."""
+    shown = json.loads(json.dumps(tree))
+    left_out = {f["id"]: len(f["params"].pop("embedded_brep")) for f in shown["features"] if f["type"] == "import"}
+    if left_out:
+        shown["omitted_geometry"] = {"key": _geometry_key(tree), "features": left_out}
+    return shown
+
+
+def test_edits_from_short_replies_keep_the_geometry(scratch_daemon, tmp_path):
+    a = _gui_client(scratch_daemon)
+    short = {"omit_geometry_text": True}
+
+    def call(method, **params):
+        reply = a.call(method, {**params, **short})
+        assert not reply.get("_is_error") and not reply.get("code"), (method, reply)
+        if "tree" in reply:
+            doc_id = reply.get("doc_id") or params["doc_id"]
+            whole = a.call("doc_tree", {"doc_id": doc_id})["tree"]
+            assert reply["tree"] == _without_text(whole), method
+        return reply
+
+    opened = _import_tetra(a, tmp_path, **short)
+    doc = opened["doc_id"]
+    assert "embedded_brep" not in str(opened)
+    assert opened["tree"]["omitted_geometry"]["features"]
+    text = _texts(a, doc)
+    assert len(text) == 1 and len(text[0]) > 1000
+    volume = a.call("doc_activate", {"doc_id": doc})["exact"]["volume_mm3"]
+    assert volume == pytest.approx(1000 / 6)
+
+    def ops(*rows, target=doc):
+        return call("doc_apply_ops", doc_id=target, ops=list(rows))
+
+    fid = opened["tree"]["features"][0]["id"]
+    ops(*_box_ops("beside"))
+    # An edit dialog sends back every parameter it was given.
+    shown = call("doc_activate", doc_id=doc)["tree"]["features"][0]
+    ops({"op": "edit_feature", "id": fid, "params": shown["params"], "refs": shown.get("refs", {})})
+    assert _texts(a, doc) == text
+    ops({"op": "rename", "id": fid, "name": "renamed"})
+    ops({"op": "set_suppressed", "id": fid, "value": True})
+    assert _texts(a, doc) == text
+    ops({"op": "set_suppressed", "id": fid, "value": False})
+    for method in ("doc_undo", "doc_undo", "doc_undo", "doc_redo", "doc_redo", "doc_redo", "doc_rebuild"):
+        call(method, doc_id=doc)
+        assert _texts(a, doc) == text, method
+    checkpoint = a.call("doc_checkpoint", {"doc_id": doc})["checkpoint"]
+    ops({"op": "delete_feature", "id": fid})
+    assert _texts(a, doc) == []
+    call("doc_revert", doc_id=doc, checkpoint=checkpoint)
+    assert _texts(a, doc) == text
+
+    # A bundle on the clipboard is the whole feature, for this document and for another one.
+    bundle = ops({"op": "copy_feature", "id": fid})["id_map"]["$bundle"]
+    ops({"op": "paste_feature", "bundle": bundle})
+    assert _texts(a, doc) == text * 2
+    other = a.call("doc_new", {"kind": "part", "name": "other"})["doc_id"]
+    ops({"op": "paste_feature", "bundle": bundle}, target=other)
+    assert _texts(a, other) == text
+    assert a.call("doc_activate", {"doc_id": other})["exact"]["volume_mm3"] == pytest.approx(volume)
+
+    for name in ("first.step+", "second.step+"):
+        path = tmp_path / name
+        call("doc_save", doc_id=doc, path=str(path))
+        with zipfile.ZipFile(path) as saved:
+            assert b"omitted_geometry" not in saved.read("document.json")
+            assert b"embedded_brep" not in saved.read("cache.json")
+        assert _texts(a, doc) == text * 2
+    a.call("doc_close", {"doc_id": doc, "discard": True})
+    again = call("doc_open", path=str(tmp_path / "second.step+"))
+    assert again.get("cache_hit", True), again
+    assert _texts(a, again["doc_id"]) == text * 2
+
+
+def test_events_carry_no_geometry_text_and_recovery_keeps_it(scratch_daemon, tmp_path):
+    a, b = DaemonClient(), DaemonClient()
+    a.connect()
+    b.connect()
+    b.call("subscribe", {"doc_ids": "*"})
+    full = _import_tetra(a, tmp_path)  # a client that does not ask gets the text
+    doc, text = full["doc_id"], full["tree"]["features"][0]["params"]["embedded_brep"]
+    edited = a.call("doc_apply_ops", {"doc_id": doc, "ops": _box_ops("beside")})
+    shown = _without_text(edited["tree"])
+    assert edited["tree"]["features"][0]["params"]["embedded_brep"] == text
+    changed = _events(b, "doc.changed")
+    assert changed and changed[-1]["data"]["tree"] == shown
+    assert "embedded_brep" not in str(changed)
+    assert b.call("doc_snapshot", {"doc_id": doc})["tree"] == shown
+
+    pid = _pid(a)
+    time.sleep(2.5)  # one autosave
+    os.kill(pid, _KILL)
+    assert _wait_daemon_gone(pid)
+    c = DaemonClient()
+    c.connect()
+    scratch_daemon.append(_pid(c))
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline and c.call("daemon_status").get("recovery") != "done":
+        time.sleep(0.2)
+    rows = c.call("recovery_open", {"all": True})["opened"]
+    recovered = next(row["doc_id"] for row in rows if row["original_doc_id"] == doc)
+    assert _texts(c, recovered) == [text]

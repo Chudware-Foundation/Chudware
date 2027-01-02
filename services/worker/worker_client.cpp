@@ -40,6 +40,7 @@
 #if defined(_WIN32)
 #include <filesystem>
 #endif
+#include "doc/geometry_text.h"
 #include "security/integrity.h"
 #include "util/packaged_spawn.h"
 #include "util/platform_paths.h"
@@ -1750,10 +1751,15 @@ bool WorkerClient::call(const std::string &method, const json &params,
   // The GUI never reads the `exact` B-rep statistics (exact mass and bounds
   // integration, 0.5-1.9 s on a fillet-heavy part), so every GUI activation, open
   // and import opts out unless a caller asks for them explicitly.
-  if ((method == "doc_activate" || method == "doc_open" || method == "import_file") &&
-      params.is_object() && !params.contains("with_exact")) {
+  // Nor does it read the geometry text of an import, 1.7 KB for each triangle of a mesh.
+  const bool exact = (method == "doc_activate" || method == "doc_open" || method == "import_file") &&
+                     params.is_object() && !params.contains("with_exact");
+  const bool text = chudware::doc::omits_geometry_text(method) && params.is_object() &&
+                    !params.contains(chudware::doc::kOmitGeometryText);
+  if (exact || text) {
     json p = params;
-    p["with_exact"] = false;
+    if (exact) p["with_exact"] = false;
+    if (text) p[chudware::doc::kOmitGeometryText] = true;
     return call(method, p, result, err, timeoutMs, onEvent);
   }
   static const char *tracePath = std::getenv("CHUDWARE_RPC_TRACE");

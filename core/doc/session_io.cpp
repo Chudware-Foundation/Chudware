@@ -1747,7 +1747,9 @@ static json persist_build_state(Session& s, const std::string& target, const jso
                 // integration is 0.5-1 s on a large part and a GUI build never asks for it.
                 // A warm open that wants it computes it from the hydrated session.
                 json cached = ops_response(s, cr, json::object(), /*with_tess=*/true, nullptr,
-                                           /*with_exact=*/!cr.exact_stats.is_null());
+                                           /*with_exact=*/!cr.exact_stats.is_null(),
+                                           /*with_tree=*/false);
+                cached["tree"] = without_geometry_text(s.doc);  // document.json has the text
                 if (cached.contains("tess") && cached["tess"].is_object()) {
                     cached["tess"].erase("aicm_path");  // machine/temp-specific
                     cached["tess"].erase("mesh_error");
@@ -2826,7 +2828,7 @@ static PartCacheOpen open_part_from_caches(Session& s,
             out.resp["mesh_error"] = "aicm_publication_failed";
         }
         out.resp["revision"] = s.revision;  // override the cached (save-time) revision
-        out.resp["tree"] = s.doc;
+        out.resp["tree"] = reply_tree(s.doc);
         out.resp["geometry_state"] = "current";
         out.resp["rebuild"]["ok"] = true;
         // Save-time work is not work performed by this warm open.
@@ -3723,7 +3725,7 @@ static json doc_open_impl(const std::string& path, bool as_solid, bool detach_pa
                         resp["mesh_error"] = "aicm_publication_failed";
                     }
                     resp["revision"] = stored.revision;
-                    resp["tree"] = stored.doc;
+                    resp["tree"] = reply_tree(stored.doc);
                     cache_hit = true;
                     warm = true;
                     stored.cached_assembly_response = resp;
@@ -4070,7 +4072,7 @@ json doc_reload(const std::string& doc_id, long expected_revision, long expected
         response["doc_id"] = doc_id;
         response["revision"] = revision;
         response["metadata_revision"] = live.metadata_revision;
-        response["tree"] = live.doc;
+        response["tree"] = reply_tree(live.doc);
         response["name"] = live.doc.value("name", std::string());
         if (live.is_assembly() && !live.asm_result && response.value("cache_hit", false))
             live.cached_assembly_response = response;

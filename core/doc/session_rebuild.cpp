@@ -1706,6 +1706,13 @@ const json& exact_geometry_stats(const CompileResult& r,
     return r.exact_stats;
 }
 
+// Set for each request, so a request that ended in a structured exception leaves nothing behind.
+static thread_local bool t_reply_geometry_text = true;
+
+json reply_tree(const json& doc) {
+    return t_reply_geometry_text ? doc : without_geometry_text(doc);
+}
+
 json ops_response(Session& s, const CompileResult& r, const json& id_map, bool with_tess,
                   const CompileResult* display_result, bool with_exact, bool with_tree) {
     const CompileResult* selected = display_result ? display_result : &r;
@@ -1730,7 +1737,7 @@ json ops_response(Session& s, const CompileResult& r, const json& id_map, bool w
     resp["revision"] = s.revision;
     resp["metadata_revision"] = s.metadata_revision;
     resp["id_map"] = id_map;
-    if (with_tree) resp["tree"] = s.doc;
+    if (with_tree) resp["tree"] = reply_tree(s.doc);
     cache_response_fields(s, resp);
     resp["geometry_state"] = last_good ? "last_good" : display.ok ? "current" : "incomplete";
     if (last_good) {
@@ -1816,21 +1823,28 @@ json ops_response(Session& s, const CompileResult& r, const json& id_map, bool w
     }
     return resp;
 }
+
+// A snapshot whose text the first entry of an empty stack can share, or null.
+const JsonSnapshot* newest_snapshot(const Session& s) {
+    if (!s.undo_stack.empty()) return &s.undo_stack.back().snapshot;
+    if (!s.redo_stack.empty()) return &s.redo_stack.back().snapshot;
+    return s.checkpoints.empty() ? nullptr : &s.checkpoints.rbegin()->second;
+}
+
 // Spill the oldest entries when the shared storage exceeds the stack
 // budget. Keep the newest resident, even for an oversized document.
-static void append_history(const std::string& doc_id, std::vector<HistoryEntry>& stack,
-                    std::string text) {
-    const auto* previous = stack.empty() ? nullptr : &stack.back().snapshot;
+static void append_history(Session& s, std::vector<HistoryEntry>& stack, std::string text) {
+    const auto* previous = stack.empty() ? newest_snapshot(s) : &stack.back().snapshot;
     stack.push_back({JsonSnapshot(std::move(text), previous), {}});
     if (stack.size() > kUndoLimit) stack.erase(stack.begin());
     const auto over = snapshot_overflow(stack, kUndoStackBytes,
         [](const HistoryEntry& entry) -> const JsonSnapshot& { return entry.snapshot; });
     for (std::size_t j = 0; j < over && j + 1 < stack.size(); ++j)
-        if (!spill_history_entry(doc_id, stack[j])) break;
+        if (!spill_history_entry(s.doc_id, stack[j])) break;
 }
 
 void push_undo_document(Session& s, const json& pre_edit_doc) {
-    append_history(s.doc_id, s.undo_stack, pre_edit_doc.dump());
+    append_history(s, s.undo_stack, document_json(pre_edit_doc));
     s.redo_stack.clear();
 }
 
@@ -1919,7 +1933,7 @@ static json config_commit(Session& s, json&& working) {
         s.revision = revision;
         s.dirty = dirty;
         json response = ops_response(s, r, json::object(), true, &ensure_compiled(s));
-        response["rejected_tree"] = std::move(rejected);
+        response["rejected_tree"] = reply_tree(rejected);
         return response;
     }
     push_undo_document(s, before);
@@ -2725,7 +2739,7 @@ json apply_ops_locked(Session& s, long base_revision, const json& input_ops, boo
         json response = ops_response(s, r, json::object(), with_tess,
                                      showing_view ? s.sketch_prefix.get() : &ensure_compiled(s),
                                      with_exact && !showing_view, with_tree);
-        response["rejected_tree"] = std::move(rejected_tree);
+        response["rejected_tree"] = reply_tree(rejected_tree);
         if (!rejected_cause.empty()) response["rejected_cause"] = std::move(rejected_cause);
         return response;
     }
@@ -2800,6 +2814,8 @@ json doc_eval_model_history(const std::string& doc_id, const json& params) {
     std::unique_ptr<HistoryLiveGuard> guard;
     return history_preview(s, s.doc, guard).report;
 }
+
+void doc_reply_geometry_text(bool keep) { t_reply_geometry_text = keep; }
 
 void doc_mark_history_published(const std::string& doc_id) {
     // Pin before taking the document lock, just as other registry readers do.
@@ -3015,17 +3031,18 @@ json doc_undo(const std::string& doc_id, std::uint64_t sketch_session) {
     if (s.undo_stack.empty())
         throw OpError("invalid_op", "nothing to undo", {{"reason", "empty undo stack"}});
     // Materialize and parse before changing either stack.
-    const std::string snap = materialize_history_entry(s.undo_stack.back());
+    std::string snap = materialize_history_entry(s.undo_stack.back());
     json restored;
     try {
         restored = json::parse(snap);
+        std::string().swap(snap);  // as large as the document
         if (!restored.is_object() || restored.value("schema", std::string()) !=
                                          s.doc.value("schema", std::string()))
             throw std::runtime_error("invalid document");
     } catch (const std::exception& e) {
         throw OpError("io_error", std::string("invalid undo history entry: ") + e.what());
     }
-    append_history(s.doc_id, s.redo_stack, s.doc.dump());
+    append_history(s, s.redo_stack, document_json(s.doc));
     s.undo_stack.pop_back();
     const bool reference_only = !s.is_assembly() && mesh_ref_only_change(s.doc, restored);
     const bool warm = s.compiled && s.compiled_rev == s.revision;
@@ -3041,7 +3058,7 @@ json doc_undo(const std::string& doc_id, std::uint64_t sketch_session) {
             s.compiled_rev = s.revision;
             return ops_response(s, *s.compiled, json::object(), /*with_tess=*/true);
         }
-        return json{{"doc_id", s.doc_id}, {"revision", s.revision}, {"tree", s.doc}};
+        return json{{"doc_id", s.doc_id}, {"revision", s.revision}, {"tree", reply_tree(s.doc)}};
     }
     if (s.is_assembly()) {
         s.asm_warm.clear();  // re-seed mate solve from the restored doc transforms
@@ -3056,17 +3073,18 @@ json doc_redo(const std::string& doc_id, std::uint64_t sketch_session) {
     Session& s = require_session(doc_id);
     if (s.redo_stack.empty())
         throw OpError("invalid_op", "nothing to redo", {{"reason", "empty redo stack"}});
-    const std::string snap = materialize_history_entry(s.redo_stack.back());
+    std::string snap = materialize_history_entry(s.redo_stack.back());
     json restored;
     try {
         restored = json::parse(snap);
+        std::string().swap(snap);  // as large as the document
         if (!restored.is_object() || restored.value("schema", std::string()) !=
                                          s.doc.value("schema", std::string()))
             throw std::runtime_error("invalid document");
     } catch (const std::exception& e) {
         throw OpError("io_error", std::string("invalid redo history entry: ") + e.what());
     }
-    append_history(s.doc_id, s.undo_stack, s.doc.dump());
+    append_history(s, s.undo_stack, document_json(s.doc));
     s.redo_stack.pop_back();
     const bool reference_only = !s.is_assembly() && mesh_ref_only_change(s.doc, restored);
     const bool warm = s.compiled && s.compiled_rev == s.revision;
@@ -3080,7 +3098,7 @@ json doc_redo(const std::string& doc_id, std::uint64_t sketch_session) {
             s.compiled_rev = s.revision;
             return ops_response(s, *s.compiled, json::object(), /*with_tess=*/true);
         }
-        return json{{"doc_id", s.doc_id}, {"revision", s.revision}, {"tree", s.doc}};
+        return json{{"doc_id", s.doc_id}, {"revision", s.revision}, {"tree", reply_tree(s.doc)}};
     }
     if (s.is_assembly()) {
         s.asm_warm.clear();  // re-seed mate solve from the restored doc transforms
