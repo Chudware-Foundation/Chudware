@@ -22,6 +22,7 @@ import concurrent.futures
 import errno
 import math
 import os
+import re
 import socket
 import ssl
 import tempfile
@@ -130,6 +131,8 @@ COOLDOWN_WAIT_BUDGET_S = _env_float("CHUDWARE_BROWSER_COOLDOWN_BUDGET_S", 20.0)
 def _browser_fail(site: str, op: str, reason: str, hint: str, *, url: str,
                   status: int | None = None, retry_after_s: float | None = None) -> dict:
     """C1 failure envelope without importing the adapter registry."""
+    # Playwright adds the browser's whole command line and log to its message.
+    hint = re.split(r"\n(?:Browser logs|Call log):", hint, maxsplit=1)[0].strip()
     return {"ok": False, "site": site, "op": op, "reason": reason, "hint": hint,
             "url": url, "status": status, "retry_after_s": retry_after_s,
             "ask_user": None}

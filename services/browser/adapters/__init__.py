@@ -376,7 +376,11 @@ def download_public_cad(url: str, dest: Path, *, max_bytes: int = 200 * 1024 * 1
         if response.status_code >= 400:
             return source_failure(urlparse(url).hostname or "", "download",
                                   {"ok": False, "reason": f"http_{response.status_code}",
-                                   "status": response.status_code}, url=url)
+                                   "status": response.status_code,
+                                   "hint": "The vendor refused the download. Open the product page, download the file "
+                                           "there and add it to your saved parts." if response.status_code == 403
+                                           else f"The vendor's server answered the download with HTTP {response.status_code}."},
+                                  url=url)
         checked = validate_cad(staging, requested_format=requested_format, requested_member=requested_member)
         if not checked["ok"]:
             site = urlparse(url).hostname or ""
