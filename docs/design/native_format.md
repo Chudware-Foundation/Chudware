@@ -61,7 +61,7 @@ This document extends what already ships. It does **not** invent a greenfield fo
 Canonical `document.json` rules (`doc_schema.md` Appendix A):
 
 - sorted keys, full round-trip numeric precision, indent=2, UTF-8 no BOM, **no wall-clock timestamps**.
-- C++: `canonical_doc_json()` uses `doc.dump(2)` without quantization (`stepplus.cpp`).
+- C++: `document_json()` writes `doc.dump(2)` without quantization (`geometry_text.h`).
 - Hash for cache validity: FNV-1a of that form with volatile top-level `id` stripped (`stepplus_doc_hash`).
 
 ### 1.3 Document kinds already carried by the container

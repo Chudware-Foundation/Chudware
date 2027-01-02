@@ -586,8 +586,8 @@ tolerances.
 
 ### Implementations
 
-- **C++** (`.step+` save path): `core/doc/stepplus.cpp::canonical_doc_json()` — calls
-  `doc.dump(2)`, omitting only an explicitly excluded root entry when requested.
+- **C++** (`.step+` save path): `document_json()` in `core/doc/geometry_text.h` — writes
+  `doc.dump(2)`; `write_document_json()` can omit one root entry, for the hash.
   `nlohmann::json` uses `std::map` → keys are already sorted.
 - **Python** (utility + ECAD already canonical): `services/plm/canonical.py::canonical_dump()` —
   calls `json.dumps(doc, indent=2, sort_keys=True)` without changing numbers.
