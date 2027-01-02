@@ -913,6 +913,38 @@ point. Processor seconds for a plate with n holes and a 3 mm cutter, medians of 
 Every digit of the toolpaths (23 million moves) and of the G-code for four controllers is the same for 800 random
 operations and for 172 on sections of 15 imported parts.
 
+### Toolpaths of large plates
+
+A CAM job with long toolpaths was copied at every step. Undo snapshots held the whole job as JSON, the meshes of 3D
+operations included. Posting, the audit and the setup sheet copied all moves, the program text was held four times over
+on its way out of the daemon, and the gouge check sent the part's mesh to the MCP server and back as JSON. Now:
+
+- copies of a job, which is what an undo step is, share the geometry of their operations (`Shared`, `OpGeometry`);
+- a post reads the moves where they are, and a move takes 96 bytes instead of 120;
+- `cam_simulate` reads the part itself (`part_doc_id`);
+- `describe_toolpaths` gets what it prints of the program (`include_gcode` false), not the program;
+- the app gets the moves as flat lists (`pack_moves`).
+
+Peak memory of the daemon and of the MCP server above where the call began, in MB, and seconds, for plates with 1,600
+holes, single runs on a busy computer. "Clearing" is pocket and adaptive clearing around the holes, 804,000 moves;
+"3D" is a raster and a roughing pass on the part's mesh, 522,000 moves:
+
+| | Clearing, before | now | 3D, before | now |
+| --- | ---: | ---: | ---: | ---: |
+| `cam_simulate` | 160 + 88, 2.2 s | 67 + 0, 0.6 s | 80 + 104, 2.1 s | 12 + 0, 0.6 s |
+| `cam_post` | 238 + 65, 0.8 s | 9 + 75, 0.6 s | 175 + 45, 0.6 s | 47 + 46, 0.4 s |
+| `describe_toolpaths` | 330 + 119, 3.2 s | 38 + 0, 0.7 s | 285 + 22, 1.7 s | 37 + 0, 0.5 s |
+| `cam_audit` | 293, 0.5 s | 29, 0.3 s | 329, 0.4 s | 13, 0.2 s |
+| `cam_generate` for the app | 469, 4.5 s | 246, 1.7 s | | |
+| `cam_save` | 5, 0.1 s | 3, 0.1 s | 141, 3.3 s | 66, 1.3 s |
+| ten edits of the job | | | 486, 1.4 s | 0, 0.02 s |
+
+Ten edits of the 3D job left the daemon at 662 MB and now leave it at 228. Every reply, program and simulation result
+is the same, byte for byte, for 1,120 random jobs (mills, 4 and 5 axes, lathes and cutters; 50,000 programs in all 22
+dialects), and so is the job inside every saved file. The file around it is compressed at the default level instead of
+the highest, which took most of the 3.3 s: 220 files are 2% smaller together, and the worst one is 3% larger. What is
+left is the moves themselves and, while they are generated, the growth of their list.
+
 ### Stress risers around holes
 
 `find_stress_risers` asks the engine for the distance from each hole to the nearest wall and to every other
