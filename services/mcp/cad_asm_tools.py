@@ -17,6 +17,7 @@ from .cad_common import (
     _ASM_QUERY_DOCS,
     _ASM_QUERY_LOCK,
     _asm_query_key,
+    close_own_doc,
     _CUR,
     _autosave,
     _resolve_material_density,
@@ -349,7 +350,7 @@ def _asm_component_doc(path: str, asm_doc: Optional[str] = None):
                 if stamp == saved_stamp and (tree.get("tree") or {}).get("schema") == "aicad.part/1":
                     yield d
                     return
-                cb.call("doc_close", {"doc_id": d})
+                close_own_doc(d)
                 readers.pop(p, None)
         # A cached read-only query must not reserve the source's save destination.
         opened = cb.call("doc_open", {"path": p, "internal": True, "detach_path": True})
