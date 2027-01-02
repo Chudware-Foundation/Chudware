@@ -253,12 +253,12 @@ def test_a_sheet_that_a_load_stretches_vibrates_faster(tools, pressure, warmer, 
 
 
 def test_a_strip_that_comes_to_rest_on_a_stop_gets_no_figures(tools):
-    """It sags 1.4 mm without the stop 0.3 mm below it. What the stop takes depends on how far the strip moved before, so nothing is known about its stretch."""
-    doc = _part(tools, "strip over a stop", _box("Strip", (100, 20, 1), (-50, -10, -0.5)), _box("Stop", (10, 20, 10), (-5, -10, -10.8)))
-    out = _contact_result(tools, _run(tools, "run_fea_contact", doc_id=doc, material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 15000}, max_gap_mm=0.5, mesh_size_mm=3,
+    """It sags 1.4 mm without the stop 0.6 mm below it. What the stop takes depends on how far the strip moved before, so nothing is known about its stretch."""
+    doc = _part(tools, "strip over a stop", _box("Strip", (100, 20, 1), (-50, -10, -0.5)), _box("Stop", (10, 20, 10), (-5, -10, -11.1)))
+    out = _contact_result(tools, _run(tools, "run_fea_contact", doc_id=doc, material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 15000}, max_gap_mm=0.8, mesh_size_mm=3,
                                       interface_size_mm=1, load=[{"face": {"near": [0, 0, 0.5]}, "pressure": 0.1}],
-                                      fixtures=[{"near": [-50, 0, 0]}, {"near": [50, 0, 0]}, {"near": [0, 0, -10.8]}]))
-    assert out["contact"]["contact_force_n"] > 20
+                                      fixtures=[{"near": [-50, 0, 0]}, {"near": [50, 0, 0]}, {"near": [0, 0, -11.1]}]))
+    assert out["reactions"]["supports"][2]["force_n"][2] > 20  # on the stop
     assert "max_disp_large_movement_mm" not in out["summary"]
 
 
