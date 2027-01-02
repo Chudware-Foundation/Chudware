@@ -4,6 +4,7 @@
 #include <gp_Ax2.hxx>
 
 #include <array>
+#include <memory>
 #include <vector>
 
 // Volumes shared by two bodies, measured without a Boolean. A Boolean between bodies that
@@ -38,7 +39,21 @@ struct PairLines {
     double bad = 0;
     std::vector<LineRegion> regions;  // largest first; not the slivers within the mesh error
 };
+// The meshes that `pair_lines` made, so that measuring one of the bodies again, with other lines
+// or against another body, does not mesh it again. For one thread at a time.
+class LineMeshes {
+public:
+    struct Mesh;
+    LineMeshes();
+    ~LineMeshes();
+    const Mesh& of(const TopoDS_Shape& body, double deflection, bool parallel);
+    int made() const;  // how many bodies it has meshed
+
+private:
+    struct Entry;
+    std::vector<Entry> entries_;
+};
 PairLines pair_lines(const TopoDS_Shape& a, const TopoDS_Shape& b, int count, double deflection,
-                     bool parallel);
+                     bool parallel, LineMeshes* meshes = nullptr);
 
 }  // namespace chudware::geom
