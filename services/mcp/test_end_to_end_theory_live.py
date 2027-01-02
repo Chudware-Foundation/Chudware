@@ -816,13 +816,14 @@ def test_heat_changes_how_far_a_thin_part_moves(tools, warmer, exact_mm, pull_n)
         assert pull == pytest.approx([-pull_n, pull_n], rel=0.03)
 
 
-@pytest.mark.parametrize("load, friction, exact_mm, exact_pull_n", [(100, None, 0.8849, 824.3), (400, None, 1.7565, 3184.8), (400, 0.2, 1.7565, 3184.8)])
-def test_a_strip_that_a_block_presses_on_stretches_too(tools, load, friction, exact_mm, exact_pull_n):
+@pytest.mark.parametrize("load, friction, gap, exact_mm, exact_pull_n", [
+    (100, None, 0, 0.8849, 824.3), (400, None, 0, 1.7565, 3184.8), (400, 0.2, 0, 1.7565, 3184.8), (400, None, 0.05, 1.7565, 3184.8)])
+def test_a_strip_that_a_block_presses_on_stretches_too(tools, load, friction, gap, exact_mm, exact_pull_n):
     """The strip between two walls again, from von Karman's equations with half the load at each edge of a loose block. Linear theory gives 1.38 and 5.53 mm and no pull."""
-    doc = _part(tools, f"pressed strip {load} {friction}", _box("Strip", (100, 20, 1), (-50, -10, -0.5)), _box("Block", (10, 20, 10), (-5, -10, 0.5)))
+    doc = _part(tools, f"pressed strip {load} {friction} {gap}", _box("Strip", (100, 20, 1), (-50, -10, -0.5)), _box("Block", (10, 20, 10), (-5, -10, 0.5 + gap)))
     side = [{"face": {"near": at}, "dofs": [axis]} for at, axis in (([20, -10, 0], 1), ([20, 10, 0], 1), ([-5, 0, 6], 0), ([0, 10, 6], 1))]
     out = _contact_result(tools, _run(tools, "run_fea_contact", doc_id=doc, material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 15000}, max_gap_mm=0.1, mesh_size_mm=3,
-                                      interface_size_mm=1, load=[{"face": {"near": [0, 0, 10.5]}, "force": [0, 0, -load]}],
+                                      interface_size_mm=1, load=[{"face": {"near": [0, 0, 10.5 + gap]}, "force": [0, 0, -load]}],
                                       fixtures=[{"near": [-50, 0, 0]}, {"near": [50, 0, 0]}, *side], **({"friction": friction} if friction else {})))
     assert any(text.startswith("large_movement") for text in out["warnings"])
     assert out["summary"]["max_disp_large_movement_mm"] == pytest.approx(exact_mm, rel=0.02)
@@ -841,6 +842,16 @@ def test_a_sheet_that_a_load_stretches_vibrates_faster(tools, pressure, warmer, 
                **({"temperature": {"uniform_c": 20 + warmer, "reference_c": 20, "alpha_per_k": 1.2e-5}} if warmer else {}))
     assert (out.get("frequencies_hz") or out.get("freqs_hz"))[:3] == pytest.approx(exact_hz, rel=0.02)
     assert any(text.startswith("large_movement") for text in out["warnings"])
+
+
+def test_a_strip_that_comes_to_rest_on_a_stop_gets_no_figures(tools):
+    """It sags 1.4 mm without the stop 0.3 mm below it. What the stop takes depends on how far the strip moved before, so nothing is known about its stretch."""
+    doc = _part(tools, "strip over a stop", _box("Strip", (100, 20, 1), (-50, -10, -0.5)), _box("Stop", (10, 20, 10), (-5, -10, -10.8)))
+    out = _contact_result(tools, _run(tools, "run_fea_contact", doc_id=doc, material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 15000}, max_gap_mm=0.5, mesh_size_mm=3,
+                                      interface_size_mm=1, load=[{"face": {"near": [0, 0, 0.5]}, "pressure": 0.1}],
+                                      fixtures=[{"near": [-50, 0, 0]}, {"near": [50, 0, 0]}, {"near": [0, 0, -10.8]}]))
+    assert out["contact"]["contact_force_n"] > 20
+    assert "max_disp_large_movement_mm" not in out["summary"]
 
 
 @pytest.mark.parametrize("yield_mpa", [15000, 250])

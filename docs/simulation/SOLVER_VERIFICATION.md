@@ -1607,8 +1607,8 @@ grip they change little.
 
 A static result says `large_movement` when this changes the movement by more than 2 %, or when the part moves more than a tenth of its own size. It gives
 no safety factor when it moves more than its size. A study with yielding gives the same figures while
-nothing yields, and the warning alone once something does. Not covered: a gap between parts
-that closes. A part that moves further than in the linear result has to be ten times below its buckling load, and one that moves less three times; nearer to it
+nothing yields, and the warning alone once something does. Not covered: a gap between bolted
+parts that closes. A part that moves further than in the linear result has to be ten times below its buckling load, and one that moves less three times; nearer to it
 `near_buckling` speaks alone. The pressure is taken to keep its direction.
 
 **With heat** the load finds a part that is pressed or pulled already. The heat alone moves it by `T` and leaves the stress `σ₀ = C(ε(T) − αΔT)`, which takes one more solve. The steps
@@ -1635,6 +1635,9 @@ strip with half the load at each edge of the block:
 | 100 N | 1.372 mm | 0.885 | 0.879 | 0 | 824 N | 823 |
 | 200 N | 2.745 mm | 1.280 | 1.267 | 0 | 1710 N | 1710 |
 | 400 N | 5.489 mm | 1.757 | 1.730 | 1 N | 3185 N | 3187 |
+
+A small gap that closes does not matter: with 0.05 mm below the block the 400 N give 1.730 mm and 3190 N. Where the strip comes to rest on a stop, the stop takes a part of the load
+that depends on the way there, and the 5 % rule leaves the figures out.
 
 A cover that lies on its supports without bolts can pull on them with no more than the friction there. That pull is not given. Checked by
 `services/mcp/test_end_to_end_theory_live.py::test_a_strip_that_a_block_presses_on_stretches_too`.

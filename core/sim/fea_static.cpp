@@ -5296,8 +5296,9 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                         prof.mark("large-movement check");
                     }
                     // Without bolts a sheet can still be held by its supports while another part presses on it. Parts that only touch slide on
-                    // each other as it stretches, so they do not hold it. Where they have to hold the linear result, nothing can be said.
-                    if (bolts.empty() && !closes && res.buckles_at && *res.buckles_at > 1.0) {
+                    // each other as it stretches, so they do not hold it. Where they have to hold the linear result, or where a gap that
+                    // closes takes up a good part of the movement, nothing can be said.
+                    if (bolts.empty() && res.buckles_at && *res.buckles_at > 1.0) {
                         std::vector<double> loose;
                         const double largest = moves(std::numeric_limits<double>::infinity(), loose, more, Hold::Nothing);
                         if (std::isfinite(largest) && std::abs(largest - uf.lpNorm<Eigen::Infinity>()) < 0.05 * largest)
