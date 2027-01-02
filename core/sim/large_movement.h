@@ -27,12 +27,15 @@ inline bool counts(const std::optional<LargeMovement>& large, const std::optiona
            *buckles_at >= (large->share < 1.0 ? 3.0 : 10.0);
 }
 
-// For ten-node tets without heat. `reduced` gives the row of each free 3 * node + axis and -1 for one that is held, `moved` the linear
+// For ten-node tets. `reduced` gives the row of each free 3 * node + axis and -1 for one that is held, `moved` the linear
 // movement under `forces`, `solve` K^-1 r, or an empty vector where it fails. Empty when that failed or no balance was found, which
 // happens near buckling. The load keeps its direction. Without a solve where the result cannot matter.
+// `held_heat` is FeaMaterials::held_heat_mpa, or empty; `forces` and `moved` hold its part too. That takes one more solve, and gives nothing
+// where the heat alone bends the part so far that it stretches.
 std::optional<LargeMovement> large_movement(const std::vector<double>& points, const std::vector<int>& tets, const std::vector<int>& reduced, int n_free,
                                             const std::vector<double>& forces, const std::function<Eigen::Matrix<double, 6, 6>(int)>& stiffness_of_element,
-                                            const std::vector<double>& moved, const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& solve, int threads);
+                                            const std::vector<double>& moved, const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& solve, int threads,
+                                            const std::vector<double>& held_heat = {});
 
 // K^-1 r by conjugate gradients, for a K without a factor (PressedPart::buckles_at names the arguments). Empty when it does not settle.
 Eigen::VectorXd solve_by_steps(const Eigen::SparseMatrix<double>& K, const std::function<void(const Eigen::MatrixXd&, Eigen::MatrixXd&)>& precondition,

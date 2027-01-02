@@ -5925,3 +5925,8 @@ too. `friction_needed_n` and `slip_safety_factor` of the clamped faces under `bo
 stretches. `contact.pairs[].friction` stays that of the linear solve.
 A study with `plasticity` and without contact gives the same fields while nothing yields. Once something does, it gives the
 warning `large_movement:` without them.
+
+## Sheets that stretch, with heat (append-only, 2027-01-02)
+
+Static studies with a temperature give `summary.max_disp_large_movement_mm`, `stretch_force_n` and the warning
+`large_movement:` too, unless the heat alone bends the part until it stretches.

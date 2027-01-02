@@ -786,6 +786,24 @@ def test_a_thin_part_says_how_far_it_really_moves(tools, part, load, exact_mm, w
         assert ends == pytest.approx([-pull_n, pull_n], rel=0.03)
 
 
+# The same strip after a change of temperature, from von Karman's equations. The heat pushes with P = E' h (1.3 alpha dT - stretch of the sag), E' = E / 0.91,
+# and a strip under a push P and a pressure q has a closed form. Linear theory gives 1.422 mm for all of them and the pull of the heat alone. The arm is free
+# to grow, so heat changes nothing.
+@pytest.mark.parametrize("warmer, exact_mm, pull_n", [(5, 0.9745, 676.1), (-20, 0.6401, 1812.9), (-50, 0.4168, 3617.2), (50, 23.56, None)])
+def test_heat_changes_how_far_a_thin_part_moves(tools, warmer, exact_mm, pull_n):
+    strip = pull_n is not None
+    doc = _part(tools, f"heated part {warmer}", _box("Part", (100, 20 if strip else 4, 1), (0, 0, 0)))
+    out = _run(tools, "run_fea_static", doc_id=doc, material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 15000},
+               temperature={"uniform_c": 20 + warmer, "reference_c": 20, "alpha_per_k": 1.2e-5},
+               fixtures=["-x", "+x", {"face": "-y", "dofs": [1]}, {"face": "+y", "dofs": [1]}] if strip else ["-x"],
+               loads=[{"face": "+z", "pressure": 0.1} if strip else {"face": "+x", "force": [0, 0, -5]}])
+    assert any(text.startswith("large_movement") for text in out["warnings"])
+    assert out["summary"]["max_disp_large_movement_mm"] == pytest.approx(exact_mm, rel=0.02)
+    if strip:
+        pull = [support["force_n"][0] + support["stretch_force_n"][0] for support in out["reactions"]["supports"][:2]]
+        assert pull == pytest.approx([-pull_n, pull_n], rel=0.03)
+
+
 @pytest.mark.parametrize("yield_mpa", [15000, 250])
 def test_a_strip_that_may_yield_says_that_it_stretches(tools, yield_mpa):
     """The strip above, told to follow yielding. While it does not yield the answer is the same. Once it does nobody knows the pull, but it says so."""

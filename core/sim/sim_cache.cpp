@@ -173,7 +173,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /141: a life is withheld where the other end of the load cycle buckles the part.
 // /142: with solved friction too, the faces of a bolted cover have to hold the pull of its sag, and studies with yielding
 // look for that pull.
-constexpr const char* kCacheSchema = "chudware-simcache/142";
+// /143: heated static studies look for the pull of a sheet that stretches.
+constexpr const char* kCacheSchema = "chudware-simcache/143";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

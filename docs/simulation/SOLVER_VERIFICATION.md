@@ -1597,9 +1597,24 @@ grip they change little.
 
 A static result says `large_movement` when this changes the movement by more than 2 %, or when the part moves more than a tenth of its own size. It gives
 no safety factor when it moves more than its size. A study with yielding gives the same figures while
-nothing yields, and the warning alone once something does. Not covered: contact without bolts, a gap between bolted parts that closes, and
-heat. A part that moves further than in the linear result has to be ten times below its buckling load, and one that moves less three times; nearer to it
+nothing yields, and the warning alone once something does. Not covered: contact without bolts, and a gap
+between bolted parts that closes. A part that moves further than in the linear result has to be ten times below its buckling load, and one that moves less three times; nearer to it
 `near_buckling` speaks alone. The pressure is taken to keep its direction.
+
+**With heat** the load finds a part that is pressed or pulled already. The heat alone moves it by `T` and leaves the stress `σ₀ = C(ε(T) − αΔT)`, which takes one more solve. The steps
+above then work on the movement by the load alone, and `σ₀` adds a term to the balance: `a (1 + c₁) + c₂ a² + c₃ a³ = 1` with `c₁ = 2∫σ₀:η / u·K u`. The strip of the
+table between its walls at 0.1 MPa, against the exact strip with the push of the heat in it. The linear sag is 1.42 mm in every row:
+
+| Warmer by | Sag: exact | Said | Pull on a wall: linear | Exact | Said |
+|---|---|---|---|---|---|
+| −50 °C | 0.417 mm | 0.423 | 3437 N | 3617 | 3629 |
+| −20 °C | 0.640 mm | 0.649 | 1375 N | 1813 | 1826 |
+| 0 | 0.897 mm | 0.904 | 0 | 863 | 877 |
+| 5 °C | 0.975 mm | 0.980 | −344 N | 676 | 688 |
+
+So the walls are pulled where the linear result has them pushed. A part that the heat alone bends until it stretches gets no figures. Nearer to buckling than three times
+the load `near_buckling` speaks alone, as without heat: the strip 8 °C warmer is at 2.6. Checked by
+`services/mcp/test_end_to_end_theory_live.py::test_heat_changes_how_far_a_thin_part_moves`.
 
 **With friction that is solved for** the feet slide outwards a little in the linear solve, and the pull of the lid goes against that, so they grip again. The pull is therefore solved with
 everything gripping that touches, and each clamped face has to hold all of it. The lid of the table at 0.1 MPa on one M5 bolt at each end pulls with 799 N (CalculiX):

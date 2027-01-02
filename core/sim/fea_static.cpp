@@ -2649,8 +2649,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
             if (free[d] >= 0) moved[d] = uf(free[d]);
         const auto stiffness = [&](int e) { return element_material(e).C; };
         const int nthreads = fea_solver_threads(n_free);
-        if (pressed->held_heat_mpa.empty())
-            res.large = large_movement(points, tets, free, n_free, pressed->nodal_forces, stiffness, moved, solve, nthreads);
+        res.large = large_movement(points, tets, free, n_free, pressed->nodal_forces, stiffness, moved, solve, nthreads, pressed->held_heat_mpa);
         prof.mark("large-movement check");
         if (cancelled()) return;
         if (pressed->reverses && pressed->held_heat_mpa.empty()) {
@@ -3971,9 +3970,9 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 for (int d : roller_dofs) free[static_cast<std::size_t>(d)] = -1;
                 const auto stiffness = [&](int e) { return element_material(e).C; };
                 const auto again = [&](const Eigen::VectorXd& r) { return Eigen::VectorXd(solver->solve(r)); };
-                if (pairs.empty() && contact_options.pressed->held_heat_mpa.empty())
+                if (pairs.empty())
                     res.large = large_movement(points, tets, free, n_free, contact_options.pressed->nodal_forces, stiffness, u_elastic, again,
-                                               fea_solver_threads(n_free));
+                                               fea_solver_threads(n_free), contact_options.pressed->held_heat_mpa);
                 const PressedPart part(points, tets, std::move(free), n_free, *contact_options.pressed, stiffness, u_elastic, fea_solver_threads(n_free));
                 res.buckles_at = part.buckles_at(again, cancelled);
                 prof.mark("buckling check");
