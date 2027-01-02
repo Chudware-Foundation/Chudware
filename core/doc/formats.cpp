@@ -74,6 +74,7 @@
 #include "doc/sldprt_native.h"
 #include "doc/solidworks_tessellation.h"
 #include "doc/stepplus.h"  // check_zip_archive_limits
+#include "util/resource_governor.h"
 
 #include <algorithm>
 #include <array>
@@ -99,6 +100,9 @@
 #include <unistd.h>
 #endif
 #include <map>
+#if defined(__linux__) && defined(__GLIBC__)
+#include <malloc.h>  // malloc_trim
+#endif
 #include <set>
 #include <unordered_map>
 
@@ -1830,11 +1834,13 @@ DxfImport read_dxf(const std::string& path, const DwgNativeInfo* native = nullpt
         if (unit_to_mm != 1.0)
             r.profile = BRepBuilderAPI_Transform(comp, scale, Standard_True).Shape();
     }
+    MeshMemory memory;
     for (auto& [layer, mesh] : g.meshes) {
         if (mesh.triangle_count() == 0) continue;
         if (unit_to_mm != 1.0)
             for (double& v : mesh.verts) v *= unit_to_mm;
-        TopoDS_Shape body = mesh_to_shape(mesh);
+        memory.next_mesh();
+        TopoDS_Shape body = mesh_to_shape(mesh, kAnyMeshSize, &memory);
         if (!body.IsNull()) r.meshes.emplace_back(layer, body);
     }
     for (DxfAcisBody& b : g.acis_bodies) {
@@ -3564,7 +3570,8 @@ double shape_signed_volume(const TopoDS_Shape& s) {
 // Returns a null shape when the mesh is not a single closed oriented 2-manifold, or when a
 // coplanar region cannot be bounded unambiguously and splitting it fails too, so the caller
 // keeps the general sewing lane for open, cracked, multi-shell or inconsistent soups.
-TopoDS_Shape closed_mesh_solid(const MeshData& mesh, const MeshSmoothNormals& sn) {
+TopoDS_Shape closed_mesh_solid(const MeshData& mesh, const MeshSmoothNormals& sn,
+                               MeshMemory* memory) {
     const std::size_t nt = mesh.triangle_count();
     const std::size_t npos = sn.at_off.empty() ? 0 : sn.at_off.size() - 1;
     if (nt < 4 || npos < 4) return TopoDS_Shape();
@@ -3676,6 +3683,11 @@ TopoDS_Shape closed_mesh_solid(const MeshData& mesh, const MeshSmoothNormals& sn
         }
     }
 
+    if (memory) {
+        std::size_t bounding = 0;
+        for (const auto& kv : edges) bounding += region[kv.second.tri[0]] != region[kv.second.tri[1]];
+        memory->admit(nt, regions.size(), bounding);
+    }
     BRep_Builder bb;
     std::vector<TopoDS_Vertex> vtx(npos);
     auto vertex = [&](std::uint32_t p) -> const TopoDS_Vertex& {
@@ -3806,7 +3818,40 @@ TopoDS_Shape closed_mesh_solid(const MeshData& mesh, const MeshSmoothNormals& sn
 
 }  // namespace
 
-TopoDS_Shape mesh_to_shape(const MeshData& mesh, std::size_t max_sewn_triangles) {
+void MeshMemory::admit(std::size_t triangles, std::size_t faces, std::size_t edges) {
+    // Measured with 5,000 to 100,000 triangles (docs/dev/runtime-performance.md), rounded down:
+    // a file that fits must not be refused. Most of it is the kernel's model of geometry.step,
+    // which the save right after an import writes.
+    constexpr double kFaceBytes = 4500, kEdgeBytes = 18000, kTriangleBytes = 300;
+    const double body = kFaceBytes * static_cast<double>(faces) +
+                        kEdgeBytes * static_cast<double>(edges) +
+                        kTriangleBytes * static_cast<double>(triangles);
+    needed_ = earlier_ + static_cast<std::uint64_t>(body);
+    if (!started_) {
+        free_ = governor::free_bytes();
+#if defined(__linux__) && defined(__GLIBC__)
+        // Memory this process has freed but still holds serves the import as well.
+        if (needed_ > free_) {
+            malloc_trim(0);
+            free_ = governor::free_bytes();
+        }
+#endif
+        started_ = true;
+    }
+    if (needed_ <= free_) return;
+    char need[96];
+    std::snprintf(need, sizeof need, "needs about %.1f GB of memory, and %.1f GB is free",
+                  static_cast<double>(needed_) / (1u << 30), static_cast<double>(free_) / (1u << 30));
+    throw OpError("mesh_too_large",
+                  "A body from this mesh of " + std::to_string(triangles) + " triangles " + need +
+                      ". Import a coarser mesh, or save it as STL, OBJ or PLY to use it as a mesh "
+                      "reference.",
+                  {{"reason", "memory"}, {"need", need}, {"triangles", triangles}, {"faces", faces},
+                   {"needed_bytes", needed_}, {"free_bytes", free_}});
+}
+
+TopoDS_Shape mesh_to_shape(const MeshData& mesh, std::size_t max_sewn_triangles,
+                           MeshMemory* memory) {
     if (mesh.verts.size() % 3 != 0 || mesh.tris.size() % 3 != 0)
         throw OpError("import_failed", "Mesh has an incomplete vertex or triangle");
     if (!std::all_of(mesh.verts.begin(), mesh.verts.end(),
@@ -3823,7 +3868,7 @@ TopoDS_Shape mesh_to_shape(const MeshData& mesh, std::size_t max_sewn_triangles)
     // else. Measured on the c247 topology beam (26,496 triangles): direct 0.2 s + 1.0 s
     // check -> 14,290 faces, against 8.1 s of sewing -> 26,496 faces, same volume.
     try {
-        const TopoDS_Shape solid = closed_mesh_solid(mesh, sn);
+        const TopoDS_Shape solid = closed_mesh_solid(mesh, sn, memory);
         if (!solid.IsNull() && ::geom::brep_valid(solid)) return solid;
     } catch (const Standard_Failure&) {
         // fall through to sewing
@@ -3835,6 +3880,7 @@ TopoDS_Shape mesh_to_shape(const MeshData& mesh, std::size_t max_sewn_triangles)
                           " triangles; sewing more than " + std::to_string(max_sewn_triangles) +
                           " such triangles into a body is not supported",
                       {{"triangles", nt}, {"limit", max_sewn_triangles}});
+    if (memory) memory->admit(nt, nt, nt + nt / 2);
     // Build one triangular FACE per triangle (degenerate ones dropped), sew them into a
     // shell, then promote to a SOLID when the shell is closed (the "as_solid" path). The
     // resulting B-rep carries a real volume/bbox so it flows through the import feature
@@ -5437,13 +5483,15 @@ std::vector<std::pair<std::string, TopoDS_Shape>> import_bodies(
             const bool assembly = fmt == "sldasm";
             const auto saved = read_solidworks_tessellation(path, assembly);
             std::unordered_map<const MeshData*, TopoDS_Shape> sewn;
+            MeshMemory memory;
             std::vector<std::pair<std::string, TopoDS_Shape>> out;
             for (const SolidWorksTessellationBody& item : saved) {
                 if (!item.mesh || item.mesh->triangle_count() == 0) continue;
                 const MeshData* key = item.mesh.get();
                 auto cached = sewn.find(key);
                 if (cached == sewn.end()) {
-                    TopoDS_Shape base = mesh_to_shape(*item.mesh);
+                    memory.next_mesh();
+                    TopoDS_Shape base = mesh_to_shape(*item.mesh, kAnyMeshSize, &memory);
                     if (base.IsNull())
                         throw OpError("import_failed",
                                       "SolidWorks saved tessellation for '" + item.name +
@@ -5473,7 +5521,8 @@ std::vector<std::pair<std::string, TopoDS_Shape>> import_bodies(
             if (mesh.triangle_count() == 0)
                 throw OpError("import_failed", "import: no triangles in '" + path + "'",
                               {{"path", path}, {"format", fmt}});
-            TopoDS_Shape shape = mesh_to_shape(mesh, kMaxSewnMeshTriangles);
+            MeshMemory memory;
+            TopoDS_Shape shape = mesh_to_shape(mesh, kMaxSewnMeshTriangles, &memory);
             if (shape.IsNull())
                 throw OpError("import_failed",
                               "import: mesh in '" + path + "' could not be sewn into a body",
@@ -5492,8 +5541,10 @@ std::vector<std::pair<std::string, TopoDS_Shape>> import_bodies(
                 throw OpError("import_failed", "no mesh objects found in 3MF '" + path + "'",
                               {{"path", path}, {"format", fmt}});
             std::vector<std::pair<std::string, TopoDS_Shape>> out;
+            MeshMemory memory;
             for (const NamedMesh& nm : objs) {
-                TopoDS_Shape shape = mesh_to_shape(nm.mesh);
+                memory.next_mesh();
+                TopoDS_Shape shape = mesh_to_shape(nm.mesh, kAnyMeshSize, &memory);
                 if (shape.IsNull())
                     throw OpError("import_failed",
                                   "3MF object '" + nm.name + "' could not be sewn into a body",
@@ -5520,8 +5571,10 @@ std::vector<std::pair<std::string, TopoDS_Shape>> import_bodies(
                 throw OpError("import_failed", "no mesh objects found in 3DM '" + path + "'",
                               {{"path", path}, {"format", fmt}});
             std::vector<std::pair<std::string, TopoDS_Shape>> out;
+            MeshMemory memory;
             for (const OnNamedMesh& nm : objs) {
-                TopoDS_Shape shape = mesh_to_shape(nm.mesh);
+                memory.next_mesh();
+                TopoDS_Shape shape = mesh_to_shape(nm.mesh, kAnyMeshSize, &memory);
                 if (shape.IsNull())
                     throw OpError("import_failed",
                                   "3DM object '" + nm.name + "' could not be sewn into a body",

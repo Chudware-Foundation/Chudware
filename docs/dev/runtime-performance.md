@@ -1633,6 +1633,41 @@ The service still holds its peak when the import ends, before and after this cha
 400 random STL, 3MF, OBJ, GLB and PLY meshes (holes, noise, missing triangles, two bodies) and the
 meshes of 15 imported parts, each then cut, exported in four formats, saved and opened again, gave the same replies, display meshes and files.
 
+#### Meshes of curved surfaces
+
+A curved surface has no flat sides to merge: each triangle becomes a face. An STL with 1,000,000 such
+triangles made the engine grow to 31 GB. Most of that is now gone or never starts:
+
+- `BRepCheck_Analyzer` keeps its findings for the whole shape until it is done, 13 KB for each face.
+  `brep_valid` checks the faces in groups above 1,024 faces, as it does for plates with many holes.
+- The text of the solid was copied again while the feature was added, checked and compiled, and for
+  `compact_tree` once more only to be thrown away. It is now moved or read in place.
+
+What is left grows with the faces and edges of the body, so some meshes cannot fit. `MeshMemory`
+(`core/doc/formats.h`) estimates the need from the faces, edges and triangles of the body before it is
+built, for all bodies of a file together: 4.5 KB, 18 KB and 0.3 KB each, about a tenth below what was measured. It
+counts the autosave that follows an import, because that is the peak: the kernel's model of
+`geometry.step` takes four times what the import does. The limit is `governor::free_bytes()`: all the
+memory that is free, and not the share a study may take, so a file that fits is not refused. Above it
+STL, OBJ and PLY files open as a mesh reference, and other formats fail; both name the two figures.
+
+Peak of a new daemon with tcmalloc in MB (24 MB when it starts), and processor seconds of the import:
+
+| STL | Triangles | `import_part` | App | Autosave after it | CPU |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| curved | 19,320 | 457 → 193 | 519 → 316 | 750 → 728 | 3.4 → 3.9 |
+| curved | 48,840 | 1,108 → 447 | 1,171 → 745 | 1,888 → 1,758 | 8.3 → 8.9 |
+| curved | 99,224 | – → 883 | | – → 3,350 | 18.8 |
+| curved top, flat sides | 50,172 | 589 → 247 | 668 → 419 | 958 → 935 | 4.6 → 4.5 |
+| plate with holes | 64,512 | 290 → 265 | 331 → 325 | 723 → 722 | 8.6 → 9.3 |
+| block | 50,172 | 48 | 56 → 55 | 66 | 0.2 |
+| open surface, sewn | 20,000 | 296 | 392 → 407 | 735 → 736 | 18.9 → 18.6 |
+| curved, 4 GB limit | 998,000 | 476, as a reference | 476 | 410 | 1.7 |
+
+The app's reply still carries the text of the solid, 1.7 KB for each triangle. 400 random STL, OBJ, PLY
+and 3MF meshes (holes, noise, missing, doubled and turned triangles, several shells, other units) and
+STL exports of 15 imported parts gave the same replies, volumes and display meshes as before. 250
+curved bodies with one damaged face got the same verdict from `brep_valid` as from the kernel's check.
 ### Chamfers and fillets on plates with many holes
 
 OCCT's blend builder and its self-intersection check go through every edge of a flat face for each

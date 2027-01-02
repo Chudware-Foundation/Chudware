@@ -909,7 +909,10 @@ def register_cad_exchange_tools(mcp: FastMCP) -> None:
         mesh (STL/OBJ/…) into a solid on import; B-rep formats already import as solids. An open
         or non-manifold mesh over 50,000 triangles (a scan) is not sewn: STL/OBJ/PLY land as a
         mesh reference instead (`import_fidelity="mesh_reference"`, see cad_guide('scan_reference')),
-        and glTF fails with `mesh_too_large`.
+        and glTF fails with `mesh_too_large`. The same happens to any mesh whose body needs more
+        memory than is free (about 35 KB for each triangle of a curved surface, far less for flat
+        ones): the `warnings` or the error give both figures. 3MF and the other formats fail then;
+        import a coarser mesh, or an STL/OBJ/PLY as a mesh reference.
         Relative paths use the selected session workspace, not the worker's working
         directory. Without a configured workspace, supply an absolute path.
 

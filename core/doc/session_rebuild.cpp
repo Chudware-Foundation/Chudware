@@ -1442,12 +1442,12 @@ static void history_apply_cleanup(Session& s, json& working, const json& op, con
 // compiled from the CURRENT live s.doc at the CURRENT s.revision (never the apply-batch rollback
 // path, where r is the rejected tree and the restored doc's cache is already valid).
 json warm_and_respond(Session& s, CompileResult r, const json& id_map, bool with_tess,
-                      bool restoring_cache, bool with_exact) {
+                      bool restoring_cache, bool with_exact, bool with_tree) {
     // A rolled-back view was published under this revision; the complete build must not reuse
     // its mesh identity.
     if (s.sketch_prefix && s.sketch_prefix_rev == s.revision) s.revision += 1;
     retain_session_compile(s, r, restoring_cache);
-    json resp = ops_response(s, r, id_map, with_tess, nullptr, with_exact);
+    json resp = ops_response(s, r, id_map, with_tess, nullptr, with_exact, with_tree);
     if (r.ok && has_scad_feature(s.doc)) {
         const std::string identity = scad::cache_identity();
         if (!identity.empty()) s.scad_cache_identity = identity;
@@ -1707,7 +1707,7 @@ const json& exact_geometry_stats(const CompileResult& r,
 }
 
 json ops_response(Session& s, const CompileResult& r, const json& id_map, bool with_tess,
-                  const CompileResult* display_result, bool with_exact) {
+                  const CompileResult* display_result, bool with_exact, bool with_tree) {
     const CompileResult* selected = display_result ? display_result : &r;
     const bool last_good = !selected->ok && s.last_good_display && s.last_good_display->ok;
     if (last_good) selected = s.last_good_display.get();
@@ -1730,7 +1730,7 @@ json ops_response(Session& s, const CompileResult& r, const json& id_map, bool w
     resp["revision"] = s.revision;
     resp["metadata_revision"] = s.metadata_revision;
     resp["id_map"] = id_map;
-    resp["tree"] = s.doc;
+    if (with_tree) resp["tree"] = s.doc;
     cache_response_fields(s, resp);
     resp["geometry_state"] = last_good ? "last_good" : display.ok ? "current" : "incomplete";
     if (last_good) {
@@ -2127,7 +2127,7 @@ static void rebase_rooted_component_sources(const Session& s, json& ops) {
 json apply_ops_locked(Session& s, long base_revision, const json& input_ops, bool coalesce,
                       bool with_tess, bool reject_unknown,
                       std::uint64_t sketch_session, bool with_exact,
-                      const std::string& preview_through) {
+                      const std::string& preview_through, bool with_tree, json* spent_ops) {
     if (base_revision >= 0 && base_revision != s.revision)
         throw OpError("stale_revision",
                       "base_revision " + std::to_string(base_revision) + " != current " +
@@ -2501,6 +2501,7 @@ json apply_ops_locked(Session& s, long base_revision, const json& input_ops, boo
     const bool rollback_dirty = s.dirty;
 
     s.doc = std::move(working);
+    if (spent_ops) *spent_ops = nullptr;  // `input_ops`, which nothing below reads
     s.revision += 1;
     s.dirty = true;
     if (history_registry_lock.owns_lock()) history_registry_lock.unlock();
@@ -2723,7 +2724,7 @@ json apply_ops_locked(Session& s, long base_revision, const json& input_ops, boo
                                   !(s.compiled && s.compiled_rev == s.revision);
         json response = ops_response(s, r, json::object(), with_tess,
                                      showing_view ? s.sketch_prefix.get() : &ensure_compiled(s),
-                                     with_exact && !showing_view);
+                                     with_exact && !showing_view, with_tree);
         response["rejected_tree"] = std::move(rejected_tree);
         if (!rejected_cause.empty()) response["rejected_cause"] = std::move(rejected_cause);
         return response;
@@ -2733,7 +2734,8 @@ json apply_ops_locked(Session& s, long base_revision, const json& input_ops, boo
     history_guard.reset();
     json response = rolled_back_view
         ? respond_through(s, std::move(r), stop, id_map, with_tess)
-        : warm_and_respond(s, std::move(r), id_map, with_tess, /*restoring_cache=*/false, with_exact);
+        : warm_and_respond(s, std::move(r), id_map, with_tess, /*restoring_cache=*/false, with_exact,
+                           with_tree);
     if (!auto_rollback.is_null()) report_auto_rollback(response, std::move(auto_rollback));
     if (!conversion_reports.empty()) response["scad_conversions"] = std::move(conversion_reports);
     if (!op_reports.empty()) response["op_reports"] = std::move(op_reports);

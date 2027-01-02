@@ -1207,6 +1207,14 @@ void test_sync_human_observers_and_open_mesh_admission() {
     assert(mirror.adoptOpenResponse({{"doc_id", "A"}, {"revision", 1}, {"tree", tree},
         {"tess", {{"aicm_path", "live.aicm"}}}}, error));
     assert(mirror.lastOpenedMeshUsable() && mirror.lastOpenedAicm() == "live.aicm");
+    // A mesh opened as a reference instead of a body says why; the next open forgets it.
+    assert(mirror.adoptOpenResponse({{"doc_id", "A"}, {"revision", 1}, {"tree", tree},
+        {"import_fidelity", "mesh_reference"}, {"warnings", json::array({"needs 30 GB"})}}, error));
+    assert(mirror.lastOpenedReferenceNote() == "needs 30 GB");
+    assert(mirror.adoptOpenResponse({{"doc_id", "A"}, {"revision", 1}, {"tree", tree},
+        {"warnings", json::array({"another note"})},
+        {"tess", {{"aicm_path", "live.aicm"}}}}, error));
+    assert(mirror.lastOpenedReferenceNote().empty());
     int revision = 1;
     g_fakeCall = [&](const std::string& method, const json& params, json& result,
                      std::string&, const WorkerClient::EventFn&) {

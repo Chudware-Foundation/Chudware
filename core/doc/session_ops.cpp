@@ -356,7 +356,7 @@ static void refuse_unknown_params(const char* op_name, const json& type, const j
     throw OpError("invalid_op", msg, {{"reason", "unknown_param"}});
 }
 
-static void append_feature(json& doc, const json& feat);
+static void append_feature(json& doc, json feat);
 
 // Where an op that places a feature among its siblings puts it. `before` / `after` name an
 // existing feature (placeholders resolved); both absent or null means no anchor, and the
@@ -438,7 +438,8 @@ static void op_add_feature(json& doc, const json& op, std::size_t idx, IdGen& ge
     env["type"] = ftype_early;
     env["name"] = feat.value("name", fid);
     env["suppressed"] = feat.value("suppressed", false);
-    env["params"] = feat.contains("params") ? feat["params"] : json::object();
+    // Moved: an imported mesh's geometry is megabytes of text in here.
+    env["params"] = feat.contains("params") ? std::move(feat["params"]) : json::object();
     env["refs"] = feat.contains("refs") ? feat["refs"] : json::object();
     if (feat.contains("folder")) env["folder"] = feat["folder"];
     // A model may put feature OPTIONS at the feature TOP LEVEL instead of in params (their
@@ -546,9 +547,9 @@ static void op_add_feature(json& doc, const json& op, std::size_t idx, IdGen& ge
 
     json& feats = doc["features"];
     if (const auto at = placement_index(feats, op, id_map, "add_feature")) {
-        feats.insert(feats.begin() + *at, env);
+        feats.insert(feats.begin() + *at, std::move(env));
     } else {
-        append_feature(doc, env);
+        append_feature(doc, std::move(env));
     }
     id_map["$" + std::to_string(idx)] = fid;
 }
@@ -1635,14 +1636,14 @@ static void reid_pasted_sketch(json& feat, IdGen& gen) {
 }
 
 // ops.py::_append_feature — append honoring the rollback bar.
-static void append_feature(json& doc, const json& feat) {
+static void append_feature(json& doc, json feat) {
     if (!doc.contains("features") || !doc["features"].is_array()) doc["features"] = json::array();
     json& feats = doc["features"];
     const std::string rb = doc.contains("rollback_after") && doc["rollback_after"].is_string()
                                ? doc["rollback_after"].get<std::string>() : std::string();
     if (rb == "start") {
-        feats.insert(feats.begin(), feat);
         doc["rollback_after"] = feat["id"];
+        feats.insert(feats.begin(), std::move(feat));
         return;
     }
     if (!rb.empty()) {
@@ -1650,12 +1651,12 @@ static void append_feature(json& doc, const json& feat) {
         for (std::size_t i = 0; i < feats.size(); ++i)
             if (feats[i].value("id", std::string()) == rb) { bar_pos = static_cast<int>(i); break; }
         if (bar_pos >= 0) {
-            feats.insert(feats.begin() + bar_pos + 1, feat);
             doc["rollback_after"] = feat["id"];
+            feats.insert(feats.begin() + bar_pos + 1, std::move(feat));
             return;
         }
     }
-    feats.push_back(feat);
+    feats.push_back(std::move(feat));
 }
 
 // ops.py::_paste_features — re-id every bundled feature, resolve refs, append. Returns

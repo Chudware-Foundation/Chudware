@@ -1399,7 +1399,11 @@ std::optional<CompileResult> DocumentCompiler::prepare(::geom::DisplayQuality qu
     const bool has_features = base != doc.end() && base->is_array();
     auto [active_cfg_name, active_cfg] = resolve_active_config(doc);
     result.active_configuration = active_cfg_name;
-    if (has_features && !active_cfg) {
+    const auto overlays = [&](const char* kind) {
+        const auto it = active_cfg->find(kind);
+        return it != active_cfg->end() && it->is_object() && !it->empty();
+    };
+    if (has_features && (!active_cfg || !(overlays("param_overrides") || overlays("suppressions")))) {
         features_ = &*base;
     } else {
         configured_features_ = has_features ? config_effective_features(*base, active_cfg)
