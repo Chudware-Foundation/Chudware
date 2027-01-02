@@ -309,19 +309,19 @@ DirectionsWhileShaken directions_while_shaken(std::vector<DirectionalBody> bodie
     DirectionsWhileShaken out = with_nodes(std::move(bodies), part.points, part.tets, part.fixed_nodes);
     for (DirectionsWhileShaken::Body& body : out.bodies)
         body.stress.resize(6 * static_cast<Eigen::Index>(body.nodes.size()), static_cast<Eigen::Index>(terms));
-    const auto read = [&](const double* u, auto&& to) {
-        const std::vector<Six> stress = fea_nodal_stress(part.points, part.tets, part.E_mpa, part.nu, part.materials, u);
+    const auto read = [&](const double* u, double load, auto&& to) {
+        const std::vector<Six> stress = part.stress_of(u, load, part.materials);
         for (DirectionsWhileShaken::Body& body : out.bodies)
             for (std::size_t i = 0; i < body.nodes.size(); ++i)
                 to(body).template segment<6>(6 * static_cast<Eigen::Index>(i)) =
                     stress.empty() ? Six(Six::Zero()) : stress_at(body, i, stress);
     };
     for (std::size_t t = 0; t < terms; ++t)
-        read(t == 0 ? part.steady_shape.data() : &part.mode_shapes[(t - 1) * 3 * n],
+        read(t == 0 ? part.steady_shape.data() : &part.mode_shapes[(t - 1) * 3 * n], 0.0,
              [&](DirectionsWhileShaken::Body& body) { return body.stress.col(static_cast<Eigen::Index>(t)); });
     if (part.load_shape) {
         for (DirectionsWhileShaken::Body& body : out.bodies) body.steady.resize(body.stress.rows());
-        read(part.load_shape->data(), [](DirectionsWhileShaken::Body& body) { return body.steady.head(body.steady.size()); });
+        read(part.load_shape->data(), 1.0, [](DirectionsWhileShaken::Body& body) { return body.steady.head(body.steady.size()); });
     }
     return out;
 }

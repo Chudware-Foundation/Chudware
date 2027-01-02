@@ -302,8 +302,34 @@ def test_a_sheet_that_a_load_stretches_vibrates_faster(tools, pressure, warmer, 
                material={"E_mpa": 2e5, "nu": 0.3, "density_g_cm3": 7.8, "yield_mpa": 15000}, loads=[{"face": "+z", "pressure": pressure}],
                fixtures=["-x", "+x", {"face": "-y", "dofs": [1]}, {"face": "+y", "dofs": [1]}],
                **({"temperature": {"uniform_c": 20 + warmer, "reference_c": 20, "alpha_per_k": 1.2e-5}} if warmer else {}))
-    assert (out.get("frequencies_hz") or out.get("freqs_hz"))[:3] == pytest.approx(exact_hz, rel=0.02)
+    assert (out.get("frequencies_hz") or out.get("freqs_hz"))[:3] == pytest.approx(exact_hz, rel=0.003)
     assert any(text.startswith("large_movement") for text in out["warnings"])
+
+
+SHAKEN = {"E_mpa": 2e5, "nu": 0.3, "density_g_cm3": 7.8, "yield_mpa": 15000, "ultimate_mpa": 20000, "endurance_mpa": 5000}
+
+
+# The same strip shaken with 100 g far below its first frequency, so as if a pressure of 0.00765 MPa came and went. Exact: how the stress at the walls and the
+# pull on them change with the pressure by von Karman's equations. Without the stretch of the sag: 142, 447 and 1341 MPa, 34.0 MPa for all, and no pull.
+@pytest.mark.parametrize("pressure, steady_mpa, swing_mpa, steady_n, swing_n", [(0.02, 89.3, 33.27, 78.1, 54.3), (0.1, 370.0, 22.24, 863.4, 76.3), (0.3, 839.7, 15.37, 2606.6, 59.3)])
+def test_shaking_counts_how_a_load_stretches_a_sheet(tools, pressure, steady_mpa, swing_mpa, steady_n, swing_n):
+    out = _run(tools, "run_fea_frequency_response", doc_id=_part(tools, f"shaken strip {pressure}", _box("Strip", (100, 20, 1), (0, 0, 0))), material=SHAKEN, n_modes=12,
+               base_accel_g=100, sweep_hz=[20, 60], excitation_dir=[0, 0, 1], loads=[{"face": "+z", "pressure": pressure}],
+               fixtures=["-x", "+x", {"face": "-y", "dofs": [1]}, {"face": "+y", "dofs": [1]}])["shaking"]["sine"]
+    assert out["peak_parts_mpa"]["steady"] == pytest.approx(steady_mpa, rel=0.015)
+    assert out["peak_parts_mpa"]["shaking"] == pytest.approx(swing_mpa, rel=0.025)
+    wall = out["supports"][1]
+    assert wall["steady_force_n"][0] == pytest.approx(steady_n, rel=0.01)
+    assert wall["force_n"][0] - wall["steady_force_n"][0] == pytest.approx(swing_n, rel=0.015)
+
+
+def test_shaking_counts_how_a_pressed_bar_bends(tools):
+    """Half of its buckling load and 5 N from the side: the bending at the clamp is tan x / x = 1.82 times as high, x^2 = P L^2 / EI. The linear stress is 35.2 MPa."""
+    force = 0.5 * math.pi**2 * 2e5 * 180 / 4 / 200**2
+    x = math.pi / 2 * math.sqrt(0.5)
+    out = _run(tools, "run_fea_frequency_response", doc_id=_part(tools, "shaken bar", _box("Bar", (200, 10, 6), (0, 0, 0))), material=SHAKEN, n_modes=6, base_accel_g=1e-3,
+               sweep_hz=[1, 5], excitation_dir=[0, 0, 1], loads=[{"face": "+x", "force": [-force, 0, -5]}], fixtures=["-x"])["shaking"]["sine"]
+    assert out["peak_parts_mpa"]["steady"] == pytest.approx(5 * 200 * 3 / 180 * math.tan(x) / x + force / 60, rel=0.03)
 
 
 @pytest.mark.parametrize("pressure, exact_mm, exact_pull_n, exact_mpa", [(0.05, 0.5734, 352, 208.8), (0.1, 0.6, 413, 276.0), (1.0, 0.9087, 1883, 1122.9)])

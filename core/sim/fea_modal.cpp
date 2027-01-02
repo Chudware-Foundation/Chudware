@@ -1348,8 +1348,9 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         return levels;
     };
 
-    // The movement of the held part under each column of loads that stay. Empty when it cannot be solved.
-    const auto steady_solve = [&](const Eigen::MatrixXd& force) {
+    // The movement of the held part under each column of loads that stay. Empty when it cannot be solved. `kept` is good until Kff changes.
+    std::unique_ptr<SupernodalLLT> kept;
+    const auto steady_solve = [&](const Eigen::MatrixXd& force, bool again = false) {
         Eigen::MatrixXd u = force;
         if (little_memory) {
             const auto levels = coarser_model(Kff);
@@ -1370,13 +1371,20 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
                 if (!(std::abs(left.col(c).dot(off.col(c))) <= kSteadyError * kSteadyError * std::abs(force.col(c).dot(u.col(c))))) return false;
             return true;
         };
-        SupernodalLLT factor;
-        if (factor.analyze(Kff) && factor.factorize(Kff) && solves([&](Eigen::MatrixXd& x) {
+        if (!kept || !again) {
+            kept = std::make_unique<SupernodalLLT>();
+            if (!kept->analyze(Kff) || !kept->factorize(Kff)) kept.reset();
+        }
+        std::unique_ptr<SupernodalLLT> factor = std::move(kept);
+        if (factor && solves([&](Eigen::MatrixXd& x) {
                 for (Eigen::Index c = 0; c < x.cols(); ++c)
-                    if (!factor.solve_in_place(x.col(c).data())) return false;
+                    if (!factor->solve_in_place(x.col(c).data())) return false;
                 return true;
-            }))
+            })) {
+            if (again) kept = std::move(factor);
             return u;
+        }
+        factor.reset();
         const Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt(Kff);
         if (ldlt.info() != Eigen::Success || !solves([&](Eigen::MatrixXd& x) { x = ldlt.solve(x).eval(); return true; })) u.resize(0, 1);
         return u;
@@ -1394,7 +1402,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         Eigen::VectorXd force(n_free);
         for (int d = 0; d < n_dof; ++d)
             if (reduced[d] >= 0) force(reduced[d]) = load->nodal_forces[static_cast<std::size_t>(d)];
-        const Eigen::VectorXd rest = steady_solve(force);
+        const Eigen::VectorXd rest = steady_solve(force, true);
         if (rest.size() == 0) {
             res.error = "fea_modal: the movement under the load could not be solved";
             return res;
@@ -1410,13 +1418,31 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
         // on it. Not for a part that turns.
         std::vector<double> stretched;
         if (!turns) {
-            const auto large = large_movement(points, tets, reduced, n_free, load->nodal_forces, [&](int e) { return constants_of(e).C; }, res.load_displacement,
-                                              [&](const Eigen::VectorXd& r) { return Eigen::VectorXd(steady_solve(r)); }, threads, load->held_heat_mpa);
+            const auto stiffness = [&](int e) { return constants_of(e).C; };
+            const auto again = [&](const Eigen::VectorXd& r) { return Eigen::VectorXd(steady_solve(r, true)); };
+            auto large = large_movement(points, tets, reduced, n_free, load->nodal_forces, stiffness, res.load_displacement, again, threads, load->held_heat_mpa);
             if (cancelled()) return cancel_result();
+            // One shape misses how a part that is pressed bends more, and gives no stress. An arm that bends far keeps it.
+            const double load_n = load_besides_heat(points, tets, load->nodal_forces, load->held_heat_mpa);
+            const bool shaped = large && !large->more_mm.empty();
+            if (!shaped || large->share > 1.0 || 0.5 * sum_of_forces(large->held_force_n) > load_n) {
+                Eigen::VectorXd start = rest;
+                for (int d = 0; shaped && d < n_dof; ++d)
+                    if (reduced[d] >= 0) start(reduced[d]) += large->more_mm[static_cast<std::size_t>(d)];
+                const auto held_by = [&](const Eigen::VectorXd& u) { return Eigen::VectorXd(Kff * (u - rest)); };
+                auto whole = solved_large_movement(points, tets, reduced, n_free, stiffness, rest, held_by, false, again, {}, load->held_heat_mpa, load_n, threads, start,
+                                                   shaped ? 0.0 : 0.01);
+                if (whole && (std::abs(whole->share - 1.0) > 0.02 || shaped)) large = std::move(whole);
+                if (cancelled()) return cancel_result();
+            }
             if (large && !large->more_mm.empty()) {
                 stretched = res.load_displacement;
                 for (std::size_t d = 0; d < stretched.size(); ++d) stretched[d] += large->more_mm[d];
                 res.stretched_share = large->share;
+                if (large->solved) {
+                    res.load_stands = stretched;
+                    for (int h = 0; h < n_held; ++h) res.held_load(h) += large->held_force_n[static_cast<std::size_t>(res.held_dofs[static_cast<std::size_t>(h)])];
+                }
             }
         }
         std::vector<Eigen::Triplet<double>>& added = trips;
@@ -1475,6 +1501,7 @@ FeaModalResult fea_modal_solve(const std::vector<double>& points, const std::vec
             softening.setFromTriplets(outward.begin(), outward.end());
             by_load += softening;
         }
+        kept.reset();
         Kff += by_load;
         Kff.makeCompressed();
     }

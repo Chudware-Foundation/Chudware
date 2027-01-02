@@ -61,6 +61,8 @@ struct FeaModalResult {
     // The largest movement under the load over the largest of `load_displacement`, where that matters. The modes are then those of the part as it
     // really stands and is stressed (large_movement.h). 1 elsewhere.
     double stretched_share = 1.0;
+    // n*3, mm: that movement where the whole balance gave it, empty elsewhere. `held_load` then holds its pull too.
+    std::vector<double> load_stands;
     // With pressure in that load: about each frequency when the pressure keeps its direction, as that of a
     // solid may, instead of turning with the surface like a fluid's. 0 when the part would then buckle.
     std::vector<double> fixed_direction_hz;

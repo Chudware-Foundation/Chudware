@@ -1695,23 +1695,35 @@ Not with heat.
 A cover that lies on its supports without bolts can pull on them with no more than the friction there. That pull is not given. Checked by
 `services/mcp/test_buckling_and_sheets_live.py::test_a_strip_that_a_block_presses_on_stretches_too`.
 
-**Frequencies under such a load.** A sheet that stretches is stiffer, and a frequency study with a steady load did not know that. It now finds `w = a u + a² v` in the same way and takes
+**Frequencies under such a load.** A sheet that stretches is stiffer, and a frequency study with a steady load did not know that. It now finds `w` from the whole balance in the same way and takes
 the modes about the part as it really stands: `K = ∫ B(w)ᵀ C B(w) + ∇Nᵀ S ∇N`, with `B(w)` the strain of a small movement on top of `w` and `S = C(ε(w) + η(w) − αΔT)`. The strip between its
 walls, against small vibrations about the exact sagged strip. First frequency:
 
 | Pressure | Warmer by | Exact | Said | Before |
 |---|---|---|---|---|
 | none | 0 | 545.6 Hz | 546.4 | 546.4 |
-| 0.02 MPa | 0 | 586.8 Hz | 587.6 | 546.4 |
-| 0.05 MPa | 0 | 711.1 Hz | 713.4 | 546.4 |
-| 0.1 MPa | 0 | 893.6 Hz | 898.1 | 546.5 |
-| 0.3 MPa | 0 | 1325.8 Hz | 1321.7 | 546.7 |
-| 0.1 MPa | −20 °C | 904.6 Hz | 909.0 | |
-| 0.05 MPa | 15 °C, 1.4 times from buckling | 745.7 Hz | 743.7 | 296.6 |
-| 0.02 MPa | 15 °C | 535.7 Hz | 525.9 | 296.6 |
+| 0.02 MPa | 0 | 586.8 Hz | 587.4 | 546.4 |
+| 0.05 MPa | 0 | 711.1 Hz | 711.7 | 546.4 |
+| 0.1 MPa | 0 | 893.6 Hz | 894.3 | 546.5 |
+| 0.3 MPa | 0 | 1325.8 Hz | 1326.9 | 546.7 |
+| 0.1 MPa | −20 °C | 904.6 Hz | 905.4 | |
+| 0.05 MPa | 15 °C, 1.4 times from buckling | 745.7 Hz | 746.3 | 296.6 |
+| 0.02 MPa | 15 °C | 535.7 Hz | 536.1 | 296.6 |
 
-The second and third are within 2 % too. Not for a part that turns. The stress that a vibration study adds from the steady load, and what its supports carry of it, stay those of the
-linear solve. Checked by `services/mcp/test_buckling_and_sheets_live.py::test_a_sheet_that_a_load_stretches_vibrates_faster`.
+The second and third are within 0.2 % too. Not for a part that turns.
+
+The stress of the steady load is then that of the full strain at `w`, its supports carry the pull too, and a small movement `φ` on top makes the stress `C (ε(φ) + sym(∇wᵀ ∇φ))`: a sagged sheet
+also stretches as it swings. The strip shaken with 100 g far below its first frequency, which is as if 0.00765 MPa came and went. Highest von Mises stress, and the pull on a wall:
+
+| Pressure | Steady stress: exact | Said | Swinging: exact | Said | Steady pull: exact | Said | Swinging: exact | Said |
+|---|---|---|---|---|---|---|---|---|
+| none | 0 | 0 | 34.0 MPa | 34.6 | 0 | 0 | 0 | 0 |
+| 0.02 MPa | 89.3 MPa | 89.9 | 33.3 MPa | 33.8 | 78.1 N | 77.8 | 54.3 N | 54.7 |
+| 0.1 MPa | 370.0 MPa | 372.8 | 22.2 MPa | 22.5 | 863 N | 862 | 76.3 N | 76.5 |
+| 0.3 MPa | 839.7 MPa | 847.1 | 15.4 MPa | 15.6 | 2607 N | 2603 | 59.3 N | 59.2 |
+
+The pressed bar of the table above has the same steady stress here as there: 48.7 MPa with half of its buckling load, where the linear stress is 35.2. A part that is bolted keeps the linear
+steady stress. Checked by `::test_shaking_counts_how_a_load_stretches_a_sheet`, `::test_shaking_counts_how_a_pressed_bar_bends` and `services/mcp/test_buckling_and_sheets_live.py::test_a_sheet_that_a_load_stretches_vibrates_faster`.
 
 **With friction that is solved for** the feet slide outwards a little in the linear solve, and the pull of the lid goes against that, so they grip again. The pull is therefore solved with
 everything gripping that touches, and each clamped face has to hold all of it. The lid of the table at 0.1 MPa on one M5 bolt at each end pulls with 799 N (CalculiX):

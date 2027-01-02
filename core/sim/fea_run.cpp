@@ -9061,7 +9061,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
                                                nodes_per_elem, job.token(), attached, element_materials, ground.with(ties), direction, load,
                                                supports.roller_dofs, to_hz, joint, percent, more, only_shapes,
                                                only_shapes || swinging_force.empty() ? std::vector<double>{} : ground.extended(swinging_force, 3), little_memory);
-        for (std::vector<double>* shape : {&found.mode_shapes, &found.quarter_shapes, &found.steady_shape, &found.load_displacement})
+        for (std::vector<double>* shape : {&found.mode_shapes, &found.quarter_shapes, &found.steady_shape, &found.load_displacement, &found.load_stands})
             ground.take_off(*shape, 3);
         for (std::vector<double>& shape : found.more_steady_shapes) ground.take_off(shape, 3);
         found.n_nodes = static_cast<int>(points.size() / 3), found.n_dof = 3 * found.n_nodes;
@@ -9385,7 +9385,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
             axes.push_back({more ? base_motion->more_directions[i - 1] : base_motion->direction,
                             {points, tets, E_mpa, nu, element_materials, fixed_nodes, r.freqs_hz, r.mode_shapes, factors,
                              more ? r.more_steady_shapes[i - 1] : r.steady_shape, {}, mesh_quality.edge_typical_mm,
-                             bolted ? &tight.displacement : loaded ? &r.load_displacement : nullptr,
+                             bolted ? &tight.displacement : !r.load_stands.empty() ? &r.load_stands : loaded ? &r.load_displacement : nullptr,
                              heated ? &steady_load->held_heat_mpa : nullptr, bolted ? &tight.squeeze : nullptr},
                             held, std::nullopt});
             if (r.held_force.cols() > 0) axes.back().part.held_steady = r.held_force.col(0);
@@ -9395,6 +9395,7 @@ nlohmann::json fea_run_modal(const nlohmann::json& study, int n_modes) {
             at.part.held_dofs = &r.held_dofs;
             at.part.held_force = &r.held_force;
             if (loaded && !bolted) at.part.held_load = &r.held_load;
+            at.part.stands_far = !bolted && !r.load_stands.empty();
             if (!directional.empty()) at.directional = chudware::sim::directions_while_shaken(directional, at.part);
         }
         if (welded) {

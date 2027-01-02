@@ -18,6 +18,7 @@
 
 #include <Eigen/Core>
 
+#include "sim/fea_element.h"
 #include "sim/fea_static.h"
 #include "sim/fixed_face_stress.h"
 #include "sim/sim_cancel.h"
@@ -140,6 +141,11 @@ struct ShakenPart {
     const Eigen::MatrixXd* held_force = nullptr;
     Eigen::VectorXd held_steady = {};
     const Eigen::VectorXd* held_load = nullptr;
+    bool stands_far = false;  // `load_shape` is FeaModalResult::load_stands, so what swings stretches the part in another way
+    // The stress of a movement that holds `load` times the steady one.
+    std::vector<Eigen::Matrix<double, 6, 1>> stress_of(const double* u, double load, const FeaMaterials& with, std::vector<double>* scatter = nullptr) const {
+        return fea_nodal_stress(points, tets, E_mpa, nu, with, u, scatter, stands_far ? load_shape->data() : nullptr, load);
+    }
 };
 
 // Seconds until random shaking cracks a place. `used` is the root mean square of what swings as a share of the endurance

@@ -999,22 +999,6 @@ bool fea_add_held_heat(const std::vector<double>& points, const std::vector<int>
     return true;
 }
 
-static double sum_of_forces(const std::vector<double>& forces) {
-    double sum = 0.0;
-    for (std::size_t d = 0; d + 2 < forces.size(); d += 3) sum += Eigen::Map<const Eigen::Vector3d>(&forces[d]).norm();
-    return sum;
-}
-
-// The size of the load in N. What heat pushes at the nodes is far more, and balances itself.
-static double load_besides_heat(const std::vector<double>& points, const std::vector<int>& tets, std::vector<double> forces, const std::vector<double>& held_heat) {
-    if (!held_heat.empty()) {
-        std::vector<double> heat(forces.size(), 0.0);
-        if (!fea_add_held_heat(points, tets, 10, held_heat, heat)) return 0.0;
-        for (std::size_t d = 0; d < forces.size(); ++d) forces[d] -= heat[d];
-    }
-    return sum_of_forces(forces);
-}
-
 namespace {
 
 // For every node, what a stress there keeps when nothing pushes on the surface: the projection
@@ -1073,9 +1057,15 @@ struct Tet10Stress {
 };
 
 bool tet10_stress(const std::vector<double>& points, const int* el, const Eigen::Matrix<double, 6, 6>& C,
-                  const double* u, Tet10Stress& out) {
+                  const double* u, Tet10Stress& out, const double* about = nullptr, double share = 0.0) {
     Eigen::Vector3d x[10];
     Eigen::Matrix<double, 30, 1> ue;
+    Eigen::Matrix<double, 3, 10> far, rest;  // `about`, and what comes on top
+    for (int j = 0; about && j < 10; ++j) {
+        const std::size_t d = 3 * static_cast<std::size_t>(el[j]);
+        far.col(j) = Eigen::Map<const Eigen::Vector3d>(about + d);
+        rest.col(j) = Eigen::Map<const Eigen::Vector3d>(u + d) - share * far.col(j);
+    }
     for (int j = 0; j < 10; ++j) {
         x[j] = Eigen::Map<const Eigen::Vector3d>(&points[3 * static_cast<std::size_t>(el[j])]);
         ue.segment<3>(3 * j) = Eigen::Map<const Eigen::Vector3d>(u + 3 * static_cast<std::size_t>(el[j]));
@@ -1085,7 +1075,15 @@ bool tet10_stress(const std::vector<double>& points, const int* el, const Eigen:
     for (int g = 0; g < 4; ++g) {
         Eigen::Matrix<double, 6, 30> B;
         if (!fea_element_gauss_b(10, x, g, B, out.weight[g])) return false;
-        sum += out.gauss[g] = C * (B * ue);
+        Eigen::Matrix<double, 6, 1> strain = B * ue;
+        if (about) {
+            Eigen::Matrix<double, 10, 3> gradient;
+            for (int j = 0; j < 10; ++j) gradient.row(j) << B(0, 3 * j), B(1, 3 * j + 1), B(2, 3 * j + 2);
+            const Eigen::Matrix3d turned = far * gradient, both = turned.transpose() * (0.5 * share * turned + rest * gradient);
+            strain.head<3>() += both.diagonal();
+            strain.tail<3>() += Eigen::Vector3d(both(0, 1) + both(1, 0), both(1, 2) + both(2, 1), both(0, 2) + both(2, 0));
+        }
+        sum += out.gauss[g] = C * strain;
         out.volume += out.weight[g];
     }
     for (int k = 0; k < 4; ++k)
@@ -1104,7 +1102,7 @@ Eigen::Matrix<double, 6, 6> stiffness_of(const FeaMaterial& m) {
 
 std::vector<Eigen::Matrix<double, 6, 1>> fea_nodal_stress(const std::vector<double>& points, const std::vector<int>& tets,
                                                           double E_mpa, double nu, const FeaMaterials& materials,
-                                                          const double* u, std::vector<double>* scatter) {
+                                                          const double* u, std::vector<double>* scatter, const double* about, double share_of_it) {
     std::vector<Eigen::Matrix<double, 6, 6>> C;
     for (const FeaMaterial& m : materials.materials) C.push_back(stiffness_of(m));
     if (C.empty()) C.push_back(stiffness_of({E_mpa, nu, 0.0}));
@@ -1119,7 +1117,7 @@ std::vector<Eigen::Matrix<double, 6, 1>> fea_nodal_stress(const std::vector<doub
     for (std::size_t e = 0; e < tets.size() / 10; ++e) {
         const int* el = &tets[e * 10];
         const int own = materials.elem_material.empty() ? 0 : materials.elem_material[e];
-        if (!tet10_stress(points, el, C[static_cast<std::size_t>(own)], u, element)) return {};
+        if (!tet10_stress(points, el, C[static_cast<std::size_t>(own)], u, element, about, share_of_it)) return {};
         if (!materials.held_heat_mpa.empty()) {
             const double* held = &materials.held_heat_mpa[4 * e];
             for (int k = 0; k < 10; ++k)

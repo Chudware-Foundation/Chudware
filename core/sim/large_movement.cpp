@@ -45,6 +45,21 @@ std::optional<double> balance(double c1, double c2, double c3) {
 
 }  // namespace
 
+double sum_of_forces(const std::vector<double>& forces) {
+    double sum = 0.0;
+    for (std::size_t d = 0; d + 2 < forces.size(); d += 3) sum += Eigen::Map<const Eigen::Vector3d>(&forces[d]).norm();
+    return sum;
+}
+
+double load_besides_heat(const std::vector<double>& points, const std::vector<int>& tets, std::vector<double> forces, const std::vector<double>& held_heat) {
+    if (!held_heat.empty()) {
+        std::vector<double> heat(forces.size(), 0.0);
+        if (!fea_add_held_heat(points, tets, 10, held_heat, heat)) return 0.0;
+        for (std::size_t d = 0; d < forces.size(); ++d) forces[d] -= heat[d];
+    }
+    return sum_of_forces(forces);
+}
+
 std::optional<LargeMovement> large_movement(const std::vector<double>& points, const std::vector<int>& tets, const std::vector<int>& reduced, int n_free,
                                             const std::vector<double>& all_forces, const std::function<Eigen::Matrix<double, 6, 6>(int)>& stiffness_of_element,
                                             const std::vector<double>& all_moved, const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& solve,
@@ -202,7 +217,7 @@ std::optional<LargeMovement> solved_large_movement(const std::vector<double>& po
                                                    const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& rest, bool elements,
                                                    const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& solve,
                                                    const std::function<bool(const Eigen::VectorXd&)>& renew, const std::vector<double>& held_heat, double load_n, int threads,
-                                                   const Eigen::VectorXd& start) {
+                                                   const Eigen::VectorXd& start, double least) {
     const int count_all = static_cast<int>(tets.size() / 10);
     using Forces = Eigen::Matrix<double, 30, 1>;
     const auto row_of = [&](int e, int i) { return reduced[3 * static_cast<std::size_t>(tets[10 * static_cast<std::size_t>(e) + i / 3]) + i % 3]; };
@@ -297,6 +312,7 @@ std::optional<LargeMovement> solved_large_movement(const std::vector<double>& po
             seen.emplace_back(std::move(by), std::move(change));
         }
         u = std::move(next), left = std::move(left_next);
+        if (round == 0 && least > 0.0 && part <= 1.0 && went < least * size) return std::nullopt;
         calm = went < kSettled * size ? calm + 1 : 0;
         if (calm < 2) continue;
         settled = left.norm() < kBalanced * load_n;
