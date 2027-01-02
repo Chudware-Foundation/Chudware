@@ -1207,6 +1207,14 @@ void test_sync_human_observers_and_open_mesh_admission() {
     assert(mirror.adoptOpenResponse({{"doc_id", "A"}, {"revision", 1}, {"tree", tree},
         {"tess", {{"aicm_path", "live.aicm"}}}}, error));
     assert(mirror.lastOpenedMeshUsable() && mirror.lastOpenedAicm() == "live.aicm");
+    // A mesh opened as a reference instead of a body says why; the next open forgets it.
+    assert(mirror.adoptOpenResponse({{"doc_id", "A"}, {"revision", 1}, {"tree", tree},
+        {"import_fidelity", "mesh_reference"}, {"warnings", json::array({"needs 30 GB"})}}, error));
+    assert(mirror.lastOpenedReferenceNote() == "needs 30 GB");
+    assert(mirror.adoptOpenResponse({{"doc_id", "A"}, {"revision", 1}, {"tree", tree},
+        {"warnings", json::array({"another note"})},
+        {"tess", {{"aicm_path", "live.aicm"}}}}, error));
+    assert(mirror.lastOpenedReferenceNote().empty());
     int revision = 1;
     g_fakeCall = [&](const std::string& method, const json& params, json& result,
                      std::string&, const WorkerClient::EventFn&) {
@@ -1473,6 +1481,44 @@ void test_settled_through_ignores_later_polls_and_follows_callback_chains() {
     rpc.shutdown();
 }
 
+// An import without its text is still known by its key: a saved study leaves the mesh on screen,
+// another geometry does not. An edit asks for the short reply and sends no text of its own.
+void test_mirror_edits_and_resyncs_without_geometry_text() {
+    WorkerClient w;
+    core::DocMirror mirror;
+    const auto tree = [](const char* key, int studies) {
+        json all = json::array();
+        for (int i = 0; i < studies; ++i) all.push_back({{"id", i}});
+        return json{{"schema", "aicad.part/1"}, {"studies", all},
+                    {"features", json::array({{{"id", "f1"}, {"type", "import"},
+                                               {"params", {{"as_solid", true}}}}})},
+                    {"omitted_geometry", {{"key", key}, {"features", {{"f1", 8}}}}}};
+    };
+    std::string err;
+    assert(mirror.adoptOpenResponse({{"doc_id", "A"}, {"revision", 1}, {"tree", tree("a", 0)}}, err));
+    json next = tree("a", 1), sent;
+    int revision = 2;
+    g_fakeCall = [&](const std::string& method, const json& params, json& result, std::string&,
+                     const WorkerClient::EventFn&) {
+        if (method == "doc_apply_ops") sent = params;
+        result = {{"revision", revision}, {"tree", next}};
+        return true;
+    };
+    int studiesOnly = 0;
+    mirror.setStudiesOnlyCallback([&](const std::string&, int, int) { ++studiesOnly; });
+    assert(mirror.resync(w) && studiesOnly == 1);
+    next = tree("b", 2);
+    revision = 3;
+    assert(mirror.resync(w) && studiesOnly == 1);
+    revision = 4;
+    const json feature = mirror.tree()["features"][0];
+    assert(mirror.applyOps(w, json::array({{{"op", "edit_feature"}, {"id", "f1"},
+                                            {"params", feature["params"]}}})).ok);
+    assert(sent["omit_geometry_text"] == true);
+    assert(!sent["ops"][0]["params"].contains("embedded_brep"));
+    g_fakeCall = nullptr;
+}
+
 int main() {
     test_no_event_call_passes_empty_eventfn_and_completes();
     test_mesh_reference_reads_do_not_block_interaction();
@@ -1496,6 +1542,7 @@ int main() {
     test_mirror_async_history_applies_in_order_and_never_revives_stale_replies();
     test_worker_method_absent_is_strict_and_separate_from_lane_busy();
     test_settled_through_ignores_later_polls_and_follows_callback_chains();
+    test_mirror_edits_and_resyncs_without_geometry_text();
     std::printf("test_async_rpc: OK\n");
     return 0;
 }

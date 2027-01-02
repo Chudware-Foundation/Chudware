@@ -5841,6 +5841,33 @@ and names it does not have are ignored. The other fields of both replies stay as
 mates the document can be megabytes, so a caller that only needs the mesh handle or the components
 should say so. An engine without these parameters ignores them and sends everything.
 
+## Replies without the geometry text of imports (append-only, 2027-01-02)
+
+An import keeps its geometry as text in the feature's `embedded_brep`, 1.7 KB for each triangle of a
+mesh. `omit_geometry_text?:bool` (default false) leaves it out of `tree` and `rejected_tree` in the
+replies of `doc_tree`, `doc_activate`, `doc_apply_ops`, `doc_undo`, `doc_redo`, `doc_revert`,
+`doc_rebuild`, `doc_open`, `doc_reload`, `doc_push_pull`, `doc_set_display_quality`,
+`doc_refresh_derived`, `doc_mesh_ref_add`, `doc_mesh_ref_update`, `doc_mesh_ref_remove`, `import_file`,
+`vendor_part_insert`, `sketch_drag_commit`, `sketch_exit`, `config_add`, `config_delete`,
+`config_activate`, `config_set_override` and `config_set_suppression`; other methods ignore it. The
+desktop app sends it with every such call.
+
+- The key `embedded_brep` is then absent, not empty, and nothing else of the features changes. The
+  document itself is not touched. `edit_feature` keeps every parameter a call does not name, so a
+  client can send back the parameters it was given and the geometry stays.
+- `tree.omitted_geometry = {key, features}` is present only when something was left out. `features` maps
+  the feature id to the bytes left out. `key` is the identity of the whole document with the text, as
+  16 hex digits: FNV-1a over the name and compact JSON of each top-level member except `id`, `name`
+  and `studies`, each followed by a zero byte. Two trees with the same features and the same `key`
+  have the same geometry. With `keys` of `doc_tree` it covers the members that were asked for. It is not a
+  member of the document and is never saved in `document.json`.
+- The `tree` of `doc.changed` and `doc.cache_refreshed` events and of `doc_snapshot` is always in this
+  form, whoever made the change.
+- `id_map` of `copy_feature` keeps the text, because a paste needs it.
+
+An engine without the parameter ignores it and sends the text, and a client that does not send it
+gets the text as before.
+
 ## Render diffs the kernel cannot split (append-only, 2027-01-01)
 
 Each Boolean of `doc_render_diff` may take 60 s, tested between two pairs of faces as above. One

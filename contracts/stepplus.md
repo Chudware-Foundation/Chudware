@@ -751,3 +751,10 @@ required entry, 256 MiB in all, ratio 200) to the finished archive before it tak
   missing, the save is refused, because the views are all that is left of it.
 - A reader skips a `cache/views.json` above 64 MiB (`entry_limit`) instead of refusing the drawing, so
   drawings that earlier versions saved this way open.
+
+## 49. The saved reply of a part has no geometry text (2027-01-02, additive)
+
+`response.tree` in a part's `cache.json` leaves out the `embedded_brep` of imports and has
+`omitted_geometry` instead (worker_rpc.md, "Replies without the geometry text of imports").
+`document.json` of the same file has the text, and every reader takes the tree from there. Files that
+carry the text in both places read as before.

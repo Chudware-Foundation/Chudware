@@ -170,6 +170,10 @@ public:
     // open/new. Additive + tolerant: stays empty if the engine omits the field.
     const nlohmann::json& lastOpenedDrawings() const { return lastOpenedDrawings_; }
 
+    // Why the most recent doc_open made a mesh reference of a file instead of a body (too many
+    // triangles to sew, or too little memory free); empty for every other open. Reset per open.
+    const std::string& lastOpenedReferenceNote() const { return lastOpenedReferenceNote_; }
+
     // Mesh path + body volume from the most recent doc_open response. The open caller can
     // load its mesh directly; without a path it uses the warm empty result when available,
     // otherwise requests doc_activate, which reads the warm compile cache when possible.
@@ -442,6 +446,7 @@ private:
     bool           lastOpenedCacheReported_ = false;               // doc_open carried "cache_hit"
     bool           lastOpenedCacheHit_ = false;                    // doc_open "cache_hit"
     bool           lastOpenedWarm_ = false;                        // doc_open "warm"
+    std::string    lastOpenedReferenceNote_;                       // doc_open "warnings"[0]
     std::string    lastOpenedCacheMissReason_;                     // doc_open "cache_miss_reason"
     int            lastOpenedWriteback_ = 0;                       // cache.writeback: 1 saved, -1 refused
     std::string    lastOpenedWritebackReason_;                     // cache.writeback.reason

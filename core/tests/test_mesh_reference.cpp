@@ -17,6 +17,7 @@
 #include "doc/formats.h"
 #include "doc/session.h"
 #include "doc/stepplus.h"
+#include "util/resource_governor.h"
 
 using json = nlohmann::json;
 namespace doc = chudware::doc;
@@ -659,4 +660,53 @@ TEST_CASE("an open mesh over the sewing limit opens as a mesh reference") {
     CHECK(summary.at("feature_count") == 1);
     CHECK(summary.at("mesh_reference_count") == 1);
     check_solid(part, kBoxVolume);
+}
+
+// The same for a closed mesh whose body would need more memory than is free.
+TEST_CASE("a closed mesh that does not fit in memory as a body opens as a mesh reference") {
+    Fixture f;
+    namespace governor = chudware::governor;
+    struct Probe {
+        governor::HostMemoryProbe previous = governor::set_host_memory_probe(
+            [] { return governor::HostMem{8ull << 30, 1ull << 30}; });
+        ~Probe() { governor::set_host_memory_probe(previous); }
+    } probe;
+    if (governor::free_bytes() != 1ull << 30) return;  // limited from outside, or switched off
+    constexpr int kRings = 160, kSides = 160;
+    const std::uint32_t triangles = 2 * kRings * kSides;
+    const fs::path stl = f.dir / "ring.stl";
+    {
+        std::ofstream out(stl, std::ios::binary);
+        const std::string header(80, ' ');
+        out.write(header.data(), 80);
+        out.write(reinterpret_cast<const char*>(&triangles), 4);
+        const auto corner = [&](int i, int j) {
+            const double a = 6.283185307179586 * (i % kRings) / kRings;
+            const double b = 6.283185307179586 * (j % kSides) / kSides;
+            const double tube = 15 + std::sin(3 * a + 2 * b), r = 40 + tube * std::cos(b);
+            const float p[3] = {static_cast<float>(r * std::cos(a)), static_cast<float>(r * std::sin(a)),
+                                static_cast<float>(tube * std::sin(b))};
+            out.write(reinterpret_cast<const char*>(p), sizeof(p));
+        };
+        const std::string normal(12, '\0'), attribute(2, '\0');
+        for (int i = 0; i < kRings; ++i)
+            for (int j = 0; j < kSides; ++j)
+                for (const auto& tri : {std::array<int, 6>{i, j, i + 1, j, i + 1, j + 1},
+                                        std::array<int, 6>{i, j, i + 1, j + 1, i, j + 1}}) {
+                    out.write(normal.data(), 12);
+                    for (int k = 0; k < 6; k += 2) corner(tri[k], tri[k + 1]);
+                    out.write(attribute.data(), 2);
+                }
+        REQUIRE(out.good());
+    }
+    const json opened = doc::doc_open(stl.string());
+    const std::string id = f.remember(opened);
+    CHECK(opened.at("import_fidelity") == "mesh_reference");
+    CHECK(opened.at("triangles") == triangles);
+    REQUIRE(opened.at("warnings").size() == 1);
+    const std::string warning = opened.at("warnings")[0];
+    CHECK(warning.find("of memory") != std::string::npos);
+    CHECK(warning.find("coarser mesh") != std::string::npos);
+    CHECK(doc_summary(id).at("feature_count") == 0);
+    CHECK(doc_summary(id).at("mesh_reference_count") == 1);
 }

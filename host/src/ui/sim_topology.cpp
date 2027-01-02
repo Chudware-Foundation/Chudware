@@ -5,6 +5,7 @@
 // links this TU standalone — no ImGui, renderer, AppState or SimManager. The
 // drawing half is excluded in that build; nothing is stubbed.
 #include "sim_topology.h"
+#include "doc/geometry_text.h"
 #include "util/portable_ref.h"
 
 #include <algorithm>
@@ -856,27 +857,7 @@ void applyRunSettings(json &topology, const json &runSettingsSnapshot) {
 // -----------------------------------------------------------------------------------
 
 std::string geometryKey(const json &tree) {
-  if (!tree.is_object())
-    return {};
-  // FNV-1a over sorted source fields. Skip metadata before serialization: retained
-  // studies can be large and must never be copied or hashed into their own key.
-  std::uint64_t h = 14695981039346656037ull;
-  auto hashField = [&](const std::string &text) {
-    for (unsigned char c : text) {
-      h ^= c;
-      h *= 1099511628211ull;
-    }
-    h *= 1099511628211ull; // NUL separates the key and JSON value.
-  };
-  for (auto it = tree.begin(); it != tree.end(); ++it) {
-    if (it.key() == "id" || it.key() == "name" || it.key() == "studies")
-      continue;
-    hashField(it.key());
-    hashField(it.value().dump());
-  }
-  char buf[17];
-  std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(h));
-  return buf;
+  return chudware::doc::geometry_key(tree);
 }
 
 namespace {

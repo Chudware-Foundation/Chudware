@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "hostd_log.h"
+#include "doc/geometry_text.h"
 
 namespace hostd {
 
@@ -795,7 +796,7 @@ static json snapshotGeometry(const json& result) {
     // Push the immutable revision snapshot with the mesh path. Additive fields let GUI
     // viewers prewarm inactive-tab caches without a serialized follow-up doc_tree call.
     if (result.contains("tree") && result["tree"].is_object())
-        data["tree"] = result["tree"];
+        data["tree"] = chudware::doc::without_geometry_text(result["tree"]);
     if (result.contains("owner_map") && result["owner_map"].is_object())
         data["owner_map"] = result["owner_map"];
     if (result.contains("datums") && result["datums"].is_array())

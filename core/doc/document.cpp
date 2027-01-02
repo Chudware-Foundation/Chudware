@@ -16,6 +16,7 @@
 // Every per-feature compile is wrapped in try/catch so an OCCT throw degrades to an
 // error status, never a crash — the compile_document never-raises contract.
 
+#include "doc/geometry_text.h"
 #include "doc/document.h"
 #include "doc/document_internal.h"
 
@@ -347,6 +348,14 @@ static bool placed_sketch_constraints(const json& feature) {
 // cc_fnv1a of value.dump() without building the text, which can be a hundred megabytes for an
 // imported mesh.
 static uint64_t cc_hash_json(const json& value, uint64_t seed) {
+    if (geometry_text_holder(value)) {
+        DocumentJsonWriter([&seed](const char* text, std::size_t size) {
+            uint64_t at = seed;
+            for (std::size_t i = 0; i < size; ++i) at = cc_fnv1a_byte(at, text[i]);
+            seed = at;
+        }).feature(value, 0);
+        return seed;
+    }
     struct Hash : std::streambuf {
         uint64_t at;
         explicit Hash(uint64_t from) : at(from) {}
@@ -1401,7 +1410,11 @@ std::optional<CompileResult> DocumentCompiler::prepare(::geom::DisplayQuality qu
     const bool has_features = base != doc.end() && base->is_array();
     auto [active_cfg_name, active_cfg] = resolve_active_config(doc);
     result.active_configuration = active_cfg_name;
-    if (has_features && !active_cfg) {
+    const auto overlays = [&](const char* kind) {
+        const auto it = active_cfg->find(kind);
+        return it != active_cfg->end() && it->is_object() && !it->empty();
+    };
+    if (has_features && (!active_cfg || !(overlays("param_overrides") || overlays("suppressions")))) {
         features_ = &*base;
     } else {
         configured_features_ = has_features ? config_effective_features(*base, active_cfg)

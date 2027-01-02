@@ -1376,3 +1376,18 @@ limit of 72 probes are unchanged, and the result does not depend on the machine 
   before. Where sizes in between fail too, it can be another verified size below the request.
 - The rebuild that follows a literal correction can reuse the verified result of the search
   instead of building it again. It reports the one probe that found it.
+
+## Mesh imports that do not fit in memory (append-only, 2027-01-02)
+
+Amends "Large open mesh imports". That section let a closed single-shell mesh become a solid at any
+size. Before the engine builds a body from a mesh file, it now estimates the memory for it from the
+faces, edges and triangles the body will have, added up over the bodies of the file, and compares it
+with the memory that is free (`governor::free_bytes`).
+
+- When it does not fit, `mesh_to_shape` refuses it with `OpError("mesh_too_large")` and the details
+  `{reason: "memory", need, triangles, faces, needed_bytes, free_bytes}` (`need` is the text with both
+  figures). The refusal for an open mesh over `kMaxSewnMeshTriangles` keeps its details, without
+  `reason`.
+- STL, OBJ and PLY files then open as a mesh reference, as in that section, and the `warnings` entry
+  states both figures. All other formats that hold meshes fail with `mesh_too_large`.
+- `CHUDWARE_GOVERNOR=0` switches the estimate off.
