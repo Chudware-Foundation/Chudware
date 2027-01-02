@@ -36,6 +36,9 @@ DEFAULT_IDLE_S = 120
 SPAWN_BUDGET_S = 30.0
 
 
+_CLOSING_DAEMON_S = 5.0  # how long a daemon that is shutting down may keep hanging up
+
+
 class CefDaemonError(RuntimeError):
     """Transport-level failure talking to the CEF daemon (spawn/connect/protocol).
 
@@ -254,7 +257,8 @@ class CefDaemon:
                     if not cef_bin:
                         raise _helper_missing(None) from e
                     proc = _spawn_daemon_detached(cef_bin, sock_path, self._idle_s)
-                    spawned = True
+                    # None: another daemon is starting, or closing. Ask again in case it was closing.
+                    spawned = proc is not None
                 code = proc.poll() if proc is not None else None
                 if code is not None:
                     tail = _spawn_log_tail(sock_path)
@@ -272,26 +276,40 @@ class CefDaemon:
                 time.sleep(backoff)
                 backoff = min(backoff * 2, 0.5)
 
-    def _call(self, method: str, params: dict, *, timeout_s: float = 90.0) -> dict:
-        """One JSON-RPC round-trip on a fresh connection (daemon = one req/conn)."""
-        with self._lock:
-            rid = self._next_id
-            self._next_id += 1
+    def _round_trip(self, request: bytes, timeout_s: float) -> bytes:
+        """The daemon's answer line, or b"" when it hung up without one."""
         s = self._connect()
+        buf = b""
         try:
             s.settimeout(timeout_s)
-            s.sendall((json.dumps({"id": rid, "method": method, "params": params}) + "\n").encode())
-            buf = b""
+            s.sendall(request)
             while b"\n" not in buf:
                 chunk = s.recv(65536)
                 if not chunk:
                     break
                 buf += chunk
+        except (BrokenPipeError, ConnectionResetError):
+            return b""
         finally:
             s.close()
-        line = buf.split(b"\n", 1)[0]
-        if not line:
-            raise CefDaemonError(f"empty response from CEF daemon for {method}")
+        return buf.split(b"\n", 1)[0]
+
+    def _call(self, method: str, params: dict, *, timeout_s: float = 90.0) -> dict:
+        """One JSON-RPC round-trip on a fresh connection (daemon = one req/conn)."""
+        with self._lock:
+            rid = self._next_id
+            self._next_id += 1
+        request = (json.dumps({"id": rid, "method": method, "params": params}) + "\n").encode()
+        # A daemon that is closing (idle, or the app is) still accepts for a moment and hangs up
+        # without an answer. Nothing was done then, so the request goes to the next daemon.
+        give_up = time.monotonic() + _CLOSING_DAEMON_S
+        while True:
+            line = self._round_trip(request, timeout_s)
+            if line:
+                break
+            if method == "login_probe" or time.monotonic() > give_up:
+                raise CefDaemonError(f"empty response from CEF daemon for {method}")
+            time.sleep(0.2)
         msg = json.loads(line)
         if "error" in msg:
             raise CefDaemonError(f"CEF daemon error for {method}: {msg['error']}")

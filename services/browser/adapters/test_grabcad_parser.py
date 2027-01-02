@@ -283,7 +283,8 @@ def test_acquire_signed_out_names_the_file_and_asks_for_a_sign_in(grabcad_mod, m
     downloads = _model(monkeypatch, session, tmp_path, ["widget.step", "cover.png"], signed_in=False)
     out = grabcad.ADAPTER.acquire({"url": MODEL})
     assert not out["ok"] and out["reason"] == "login_required" and not downloads
-    assert "widget.step" in out["hint"] and "vendor_login" in out["hint"]
+    assert "widget.step" in out["hint"] and "vendor_login" not in out["hint"]
+    assert "vendor_login(site='grabcad')" in out["next_step"]
     assert out["ask_user"]["kind"] == "approval" and out["url"] == MODEL
     assert out["files"] == [{"name": "widget.step", "format": "step"}, {"name": "cover.png", "format": "png"}]
 

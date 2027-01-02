@@ -224,8 +224,9 @@ class GrabCADAdapter:
         if failure:
             if failure["reason"] == "login_required":
                 failure.update(
-                    hint=f"{chosen['name']} is there, but GrabCAD gives files only to signed-in members. The user signs "
-                         "in once with a free GrabCAD Community account (vendor_login(site='grabcad')); then try again.",
+                    hint=f"{chosen['name']} is there, but GrabCAD gives files only to signed-in members. Sign in once "
+                         "with a free GrabCAD Community account, then try again.",
+                    next_step="Ask the user to sign in with vendor_login(site='grabcad'), then repeat this call.",
                     ask_user=login_required(SITE, url)["ask_user"])
             return {**failure, **listed}
         # The name comes from the listing, never from the signed link.

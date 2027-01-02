@@ -32,16 +32,13 @@ namespace ui {
 namespace parts {
 
 // Defined in parts_browser_panel.cpp with external linkage so the vendor pair shares
-// one definition each. Deliberately NOT in parts_internal.h — they are private to
-// these two TUs; promote them if a third ever needs them.
+// one definition. Deliberately NOT in parts_internal.h — it is private to these two
+// TUs; promote it if a third ever needs it.
 //   jstr: null-tolerant string read. nlohmann's value(key, "") THROWS type_error.302
 //         on a present-but-NULL key, and an exception raised inside an st.rpc drain
 //         callback aborts the GUI — every string read of a worker response goes
 //         through this.
-//   sitePrefersDesktopLogin: the one bot-check rule (Magento invisible reCAPTCHA
-//         rejects the in-panel OSR CEF); it used to be duplicated inline here.
 std::string jstr(const nlohmann::json& j, const char* key, const std::string& dflt);
-bool sitePrefersDesktopLogin(const std::string& site);
 
 #if defined(CHUDWARE_ENABLE_CEF) || defined(CHUDWARE_ENABLE_WEBVIEW2)
 #ifdef CHUDWARE_ENABLE_CEF
@@ -343,23 +340,11 @@ void drawVendorSignInList(AppState& st) {
             ImGui::PushStyleColor(ImGuiCol_Button,
                 ImVec4(palette.button[0], palette.button[1],
                        palette.button[2], 0.80f));
-            // Magento + invisible reCAPTCHA (Anaheim) scores the in-panel OSR CEF
-            // as a bot under software GL — open real desktop Chromium for those.
-            // Everyone else gets the embedded CEF wizard first. One rule, one
-            // definition (parts_browser_panel.cpp).
-            const bool preferDesktop = sitePrefersDesktopLogin(v.id);
             // A row already mid sign-in must LOOK unavailable: this button used to
             // stay live while startLoginWizard's active guard ate the click.
             ImGui::BeginDisabled(v.loginInProgress);
             if (ImGui::SmallButton(lbl)) {
-                if (preferDesktop) {
-                    startVendorLogin(st, v);
-                    st.toast(ui::ToastLevel::Info,
-                             "Sign in to the supplier in the separate browser window, "
-                             "then close it to resume searching.");
-                } else {
-                    startLoginWizard(st, v.id);
-                }
+                signInToVendor(st, v.id);
             }
             ImGui::EndDisabled();
             if (v.loginInProgress && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))

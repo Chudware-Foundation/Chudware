@@ -156,3 +156,65 @@ def test_the_runtime_folder_it_shares_with_the_engine_is_private(tmp_path):
     if process:
         process.wait(10)
     assert sock.parent.stat().st_mode & 0o077 == 0
+
+
+def _fake_daemon(path, answers):
+    """Serve one connection per entry of ``answers``; None hangs up without an answer."""
+    import socket
+    import threading
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(path))
+    server.listen(8)
+    seen = []
+
+    def serve():
+        for answer in answers:
+            conn, _ = server.accept()
+            with conn:
+                seen.append(conn.recv(65536))
+                if answer is not None:
+                    conn.sendall(answer)
+        server.close()
+    threading.Thread(target=serve, daemon=True).start()
+    return seen
+
+
+@posix_only
+def test_a_request_to_a_closing_daemon_is_sent_again(monkeypatch, tmp_path):
+    sock = tmp_path / "d.sock"
+    monkeypatch.setenv("CHUDWARE_CEF_SOCKET", str(sock))
+    seen = _fake_daemon(sock, [None, None, b'{"id": 1, "result": {"ok": true}}\n'])
+    assert cef_client.CefDaemon().fetch("https://example.com/") == {"ok": True}
+    assert len(seen) == 3 and len(set(seen)) == 1
+
+
+@posix_only
+def test_a_daemon_that_never_answers_still_fails(monkeypatch, tmp_path):
+    sock = tmp_path / "d.sock"
+    monkeypatch.setenv("CHUDWARE_CEF_SOCKET", str(sock))
+    monkeypatch.setattr(cef_client, "_CLOSING_DAEMON_S", 0.3)
+    _fake_daemon(sock, [None] * 8)
+    with pytest.raises(cef_client.CefDaemonError, match="empty response"):
+        cef_client.CefDaemon().fetch("https://example.com/")
+
+
+@posix_only
+def test_a_new_daemon_starts_once_the_closing_one_has_gone(monkeypatch, tmp_path):
+    sock = tmp_path / "d.sock"
+    monkeypatch.setenv("CHUDWARE_CEF_SOCKET", str(sock))
+    monkeypatch.setattr(cef_client, "resolve_cef_bin", lambda: Path("/bin/true"))
+    tries = []
+
+    class _Running:
+        def poll(self):
+            return None
+
+    def spawn(*_args):
+        tries.append(1)
+        if len(tries) < 3:
+            return None   # the old one is still closing
+        _fake_daemon(sock, [b'{"id": 1, "result": {"ok": true}}\n'])
+        return _Running()
+    monkeypatch.setattr(cef_client, "_spawn_daemon_detached", spawn)
+    assert cef_client.CefDaemon().fetch("https://example.com/") == {"ok": True}
+    assert len(tries) == 3
