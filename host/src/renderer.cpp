@@ -1167,7 +1167,7 @@ void Renderer::freeSubVector(std::vector<Sub>& subs) {
         if (s.vboRest) glDeleteBuffers(1, &s.vboRest);
         if (s.vboDrag) glDeleteBuffers(1, &s.vboDrag);
         if (s.vboEdgeDrag) glDeleteBuffers(1, &s.vboEdgeDrag);
-        if (s.shared) s.shared->release();
+        s.shared.reset();
     }
     subs.clear();
 }
@@ -1859,6 +1859,12 @@ void Renderer::setMeshes(std::vector<PartMesh>&& parts) {
     uploadMeshes(parts, &parts);
 }
 
+std::shared_ptr<render::ModelBuffers> Renderer::modelBuffers() const {
+    for (const auto& s : subs_)
+        if (s.shared) return s.shared;
+    return nullptr;
+}
+
 void Renderer::uploadMeshes(const std::vector<PartMesh>& parts, std::vector<PartMesh>* movable) {
     const auto key = partContentKey(parts, defaultPart_, framingFrozen_);
     if (meshesKeyValid_ && meshesKey_ == key) {
@@ -1868,10 +1874,10 @@ void Renderer::uploadMeshes(const std::vector<PartMesh>& parts, std::vector<Part
         return;
     }
     // The outgoing bodies' buffers are filled again below, so what did not change is not sent.
-    std::unique_ptr<SharedBuffers> shared;
+    std::shared_ptr<render::ModelBuffers> shared;
     for (auto& s : subs_)
         if (s.shared) shared = std::move(s.shared);
-    if (!shared) shared = std::make_unique<SharedBuffers>();
+    if (!shared || shared.use_count() > 1) shared = std::make_shared<render::ModelBuffers>();
     freeSubs();
     meshBytes_ = meshBufferBytes(parts);
     meshesKey_ = key;
@@ -1895,18 +1901,19 @@ void Renderer::uploadMeshes(const std::vector<PartMesh>& parts, std::vector<Part
             if (m.empty() || !sharesBuffers(part)) continue;
             const auto key = part.documentBody ? part.documentBody->contentKey
                                                : std::array<uint64_t, 2>{};
-            positions.push_back(render::bufferSlice(m.positions, key, 0));
-            normals.push_back(render::bufferSlice(m.normals, key, 1));
-            indices.push_back(render::bufferSlice(m.indices, key, 2));
-            edges.push_back(render::bufferSlice(m.edgeLines, key, 3));
+            using Array = render::ModelBuffers::Array;
+            positions.push_back(render::bufferSlice(m.positions, key, Array::kPositions));
+            normals.push_back(render::bufferSlice(m.normals, key, Array::kNormals));
+            indices.push_back(render::bufferSlice(m.indices, key, Array::kIndices));
+            edges.push_back(render::bufferSlice(m.edgeLines, key, Array::kEdgeLines));
         }
         shared->positions.upload(GL_ARRAY_BUFFER, positions);
         shared->normals.upload(GL_ARRAY_BUFFER, normals);
         shared->indices.upload(GL_ELEMENT_ARRAY_BUFFER, indices);
-        shared->edges.upload(GL_ARRAY_BUFFER, edges);
+        shared->edgeLines.upload(GL_ARRAY_BUFFER, edges);
     }
     const unsigned int sharedPos = shared->positions.id, sharedNrm = shared->normals.id,
-                       sharedIdx = shared->indices.id, sharedEdge = shared->edges.id;
+                       sharedIdx = shared->indices.id, sharedEdge = shared->edgeLines.id;
     size_t posAt = 0, nrmAt = 0, idxAt = 0, edgeAt = 0;  // elements already handed out
     for (size_t partIndex = 0; partIndex < parts.size(); ++partIndex) {
         const auto& part = parts[partIndex];

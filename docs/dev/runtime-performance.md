@@ -3014,6 +3014,55 @@ this way.
 Highlights and picking drew from two equal copies of the model on the graphics card. They now share one,
 which saves 52 MB of graphics memory for the plate with 3,000 faces. A running motion study still has its own.
 
+Picking and the 3D view also had a copy each of the same vertices, triangles and edges. Picking now draws from the
+buffers of the 3D view when they hold exactly the same model, and adds only its numbers
+(`render::ModelBuffers` in `host/src/render/buffer_batch.h`). A preview, a motion study or a result plot puts
+other geometry on screen and then gets buffers of its own, so picking keeps the model. Memory of the app on the
+graphics card in MB, of which about 170 are pictures and not the model (AMD, Mesa):
+
+| Model | Before | Now |
+|---|---:|---:|
+| Plate, 1,600 holes | 243-245 | 217 |
+| 300 members of one part | 257 | 223 |
+| 1,000 members of one part | 446 | 338 |
+| 1,000 different parts | 436-446 | 342 |
+
+Integrated graphics take this from the computer's memory, and OpenGL in software from that of the app.
+
+### Memory of the app with a large model open
+
+The app keeps the mesh of every open tab, for sketch snapping, thumbnails, motion studies and a quick return to
+the tab. With it, it kept the arrays that only the upload to the graphics card reads: the pick number of every
+vertex and edge point, and the edges as a line list. They are half as large again as the mesh. They are freed after
+the upload now (`releaseUploadArrays` in `host/src/render/aicm_loader.h`), and a return to the tab makes them
+again, exactly the same. A part that an assembly shows once is moved to its place instead of copied, so its mesh
+is no longer in memory twice while an assembly of different parts loads. Free memory left from loading goes back to
+the system: each thread keeps at most 2 MB of its own, as in the engine, and the app trims the rest two seconds
+after a model was shown, as it does after a tab closed.
+
+A scan shown beside the part grew page by page and kept the spare room of its lists, and scans of up to 256 MB
+stayed after the last document closed. Both go now.
+
+Anonymous and shared memory of the app in MB, 48 to 52 at the start, without the web view, with the engine in its
+own process and on a graphics card (AMD, Mesa):
+
+| Model | Open, before | Open, now | Highest, before | Highest, now | After closing, before | After closing, now |
+|---|---:|---:|---:|---:|---:|---:|
+| Plate, 1,600 holes | 105-108 | 81-83 | 124-140 | 132 | 53-55 | 48 |
+| 300 members of one part | 153 | 92 | 153 | 127 | 79-80 | 49 |
+| 1,000 members of one part | 317-365 | 196 | 317-365 | 292 | 52-71 | 49 |
+| 300 different parts | 147-150 | 92 | 147-177 | 138 | 68-89 | 49 |
+| 1,000 different parts | 382-386 | 198 | 406-493 | 363 | 50-62 | 50 |
+| Board in 3D, 500 parts | 95-106 | 76-84 | 105-115 | 88 | 65 | 51 |
+| Scan of 1,000,000 triangles | 104 | 85 | 104 | 89 | 86 | 47 |
+
+"Open" is two seconds after the model appeared. The highest value of an assembly of different parts contains the
+engine's copy of the mesh, which the app reads in place. Reading a mesh takes as long as before. A return to a tab
+makes the arrays again in 1 to 7 ms, of the 140 to 210 ms that it takes for the plate. The web view adds 13 MB to
+each value while no page is open.
+
+Windows gets the smaller meshes. Its heap returns large blocks by itself and has no such settings.
+
 ## CPU and memory limits
 
 The automatic solver budget starts with the CPUs available to the process.
@@ -3087,7 +3136,7 @@ can evict a cache or stop an ongoing study at its next checkpoint.
 | Camera measurements | Each worker reuses one depth buffer for the raster and visibility passes. The main pixel arrays use 16 bytes per pixel, or 17 when processing sections. Scene data, per-face arrays and the result are additional. |
 | Preview worker | One document's mesh, face list and surface samples, in packed arrays where they are large. Closing the document clears them, and so do two minutes without a call in an MCP server. Rasterization processes bands of pixels and reduces them into the depth and face buffers as it goes. |
 | Chats | A chat stays in its session file until it is opened or changed (see "Chats kept in their files"). The open chat, and any chat changed in this run, stay in memory until the app closes. |
-| Viewport | The active document is outside the parked limits. Up to six parked graphics entries share a 256 MiB buffer budget. Inactive, reloadable tabs have a separate 256 MiB geometry and picking buffer budget. Their mirror and path survive eviction. |
+| Viewport | The active document is outside the parked limits. Up to six parked graphics entries share a 256 MiB buffer budget. Inactive, reloadable tabs have a separate 256 MiB geometry budget. The picking arrays of any tab go once they are uploaded, and a return to the tab makes them again. Their mirror and path survive eviction. |
 | Loading | The reader stops preloading when two parsed results are waiting, including pending uploads. Visible and synchronous loads can proceed, falling back to the caller if a worker cannot start. Thumbnails validate the packet and skip the picking buffers and simulation fields. The renderer borrows geometry only during upload. |
 
 These are limits on the listed buffers. An open B-rep, undo history, driver
