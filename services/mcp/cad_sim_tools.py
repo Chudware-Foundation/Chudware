@@ -7597,7 +7597,8 @@ def register_cad_sim_tools(mcp: FastMCP) -> None:
         With welds, `welds` has {headline, cycles, weld, welds: [...], assumptions, not_checked}. When a weld cracks
         first, cycles, regime and fos_endurance are that weld's, governed_by names it, and metal keeps the values of
         the plain metal. fos_endurance is then for 10 million cycles.
-        With contact or bolts, cycle_loads lists the solved shares of the load and crit_loads the two
+        With contact or bolts, or where the part moves so far that its stress does not follow the load
+        (warning large_movement), cycle_loads lists the solved shares of the load and crit_loads the two
         that give the worst point its stress range.
         Degrades like run_fea_static when the C++ FEA mesher backend is unavailable.
         """

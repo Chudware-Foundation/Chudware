@@ -7392,6 +7392,7 @@ static nlohmann::json fea_run_static_impl(
     r.min_fos = std::min(masked_fos, at_fixture.min_fos);
     // The same of the part that moves far, as it then really is.
     double large_peak = 0.0, large_fos = 15.0;
+    FixedFaceStress large_face;
     if (r.large_stress) {
         const auto& real = *r.large_stress;
         double highest = 0.0, lowest = 15.0;
@@ -7412,6 +7413,7 @@ static nlohmann::json fea_run_static_impl(
                 large_peak = highest, large_fos = std::min(large_fos, real.factor_of_safety[highest_node]);
             settle_at_fixture(face, highest, lowest, !r.summary_node[highest_node]);
             large_peak = std::max(large_peak, face.von_mises_mpa), large_fos = std::min(large_fos, face.min_fos);
+            large_face = std::move(face);
         }
     }
     const std::array<double, 3> fixture_at =
@@ -7704,6 +7706,14 @@ static nlohmann::json fea_run_static_impl(
     if (study.value("stress_rate", false) && !r.bolt_squeeze[0].empty()) out["bolt_squeeze"] = r.bolt_squeeze;
     if (const auto beside = chudware::sim::clamp_shares(tets, r.von_mises, clamped, r.summary_node, at_fixture); !beside.nodes.empty())
         out["clamp_shares"] = {{"nodes", beside.nodes}, {"shares", beside.shares}};
+    if (r.large_stress && study.value("real_stress", false)) {  // the same fields of the part as it really stands
+        json& real = out["real_stress"];
+        real["von_mises"] = r.large_stress->von_mises;
+        const char* const parts[] = {"stress_xx", "stress_yy", "stress_zz", "stress_xy", "stress_yz", "stress_xz"};
+        for (std::size_t k = 0; k < 6; ++k) real[parts[k]] = r.large_stress->stress[k];
+        if (const auto beside = chudware::sim::clamp_shares(tets, r.large_stress->von_mises, clamped, r.summary_node, large_face); !beside.nodes.empty())
+            real["clamp_shares"] = {{"nodes", beside.nodes}, {"shares", beside.shares}};
+    }
     if (!bolt_report.is_null()) out["bolts"] = bolt_report;
     if (!weld_specs.empty())
         out["welds"] = welds.report(r, contact_set, element_materials, yield_mpa, fixed_nodes);

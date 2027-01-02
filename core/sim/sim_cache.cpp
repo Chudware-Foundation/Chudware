@@ -183,7 +183,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /150: that also with heat and near buckling.
 // /151: bolts of a part that is pressed and bends further.
 // /152: vibration about a position far off, with its real stress and pull.
-constexpr const char* kCacheSchema = "chudware-simcache/152";
+// /153: a life from the real stress of a part that moves far.
+constexpr const char* kCacheSchema = "chudware-simcache/153";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

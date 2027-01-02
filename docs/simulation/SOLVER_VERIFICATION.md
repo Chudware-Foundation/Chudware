@@ -1725,6 +1725,21 @@ also stretches as it swings. The strip shaken with 100 g far below its first fre
 The pressed bar of the table above has the same steady stress here as there: 48.7 MPa with half of its buckling load, where the linear stress is 35.2. A part that is bolted keeps the linear
 steady stress. Checked by `::test_shaking_counts_how_a_load_stretches_a_sheet`, `::test_shaking_counts_how_a_pressed_bar_bends` and `services/mcp/test_buckling_and_sheets_live.py::test_a_sheet_that_a_load_stretches_vibrates_faster`.
 
+**A life under such a load.** A fatigue study solved the full load once and took its share of that stress at each end of the cycle. Where a part moves that far its stress does not
+follow the load, so both ends are solved, and no load between them when the load reverses, each with the stress of the full strain at `w`. The range is the von Mises stress of the
+difference of two such states. Goodman's stress against the exact cycle of the strip above and of a bar 200 mm long, 10 x 6 mm, pressed with half of its buckling load and 5 N from the side
+(its second order bending, `ν = 0`):
+
+| Part | Cycle | Exact | Said | Share of the stress of one solve |
+|---|---|---|---|---|
+| Strip, 0.1 MPa | nothing to full | 186.7 MPa | 192.9 | 228 |
+| Strip, 0.1 MPa | to and fro | 332.3 MPa | 342.1 | 447 |
+| Bar, pressed | nothing to full | 24.4 MPa | 24.5 | 17.6 |
+| Bar, pressed and pulled | to and fro | 39.7 MPa | 42.1 | 35.2 |
+
+The strip reads high at the clamp, as on any mesh. The last bar reads high because a static study keeps the linear stress of a bar that is pulled, which is above the real one. The stress beside a
+weld does not count this, and the result says so. Checked by `::test_a_life_counts_how_a_sheet_stretches` and `::test_a_life_counts_how_a_pressed_bar_bends`.
+
 **With friction that is solved for** the feet slide outwards a little in the linear solve, and the pull of the lid goes against that, so they grip again. The pull is therefore solved with
 everything gripping that touches, and each clamped face has to hold all of it. The lid of the table at 0.1 MPa on one M5 bolt at each end pulls with 799 N (CalculiX):
 
