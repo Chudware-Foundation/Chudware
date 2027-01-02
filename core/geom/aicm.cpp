@@ -86,17 +86,8 @@ struct BodySizes {
     uint64_t body, face, edge, vert, regions;
 };
 
-}  // namespace
-
-size_t body_chunk_bytes(const AicmBody& body) {
-    const uint64_t size = BodySizes(body).total();
-    if (size > std::numeric_limits<size_t>::max())
-        throw std::length_error("AICM body too large");
-    return static_cast<size_t>(size);
-}
-
-// Emit the body directly into its final packet, without allocating a second mesh.
-uint32_t append_body_chunks(std::vector<uint8_t>& p, const AicmBody& bt) {
+// The chunks of a body are this, its positions, normals and indices, and append_body_tail.
+BodySizes append_body_head(std::vector<uint8_t>& p, const AicmBody& bt) {
     if (bt.appearance_regions.size() > std::numeric_limits<uint32_t>::max())
         throw std::length_error("too many AICM appearance regions");
     const BodySizes sizes(bt);
@@ -108,9 +99,32 @@ uint32_t append_body_chunks(std::vector<uint8_t>& p, const AicmBody& bt) {
     put_f32(p, bt.color[2]);
     put_u32(p, bt.n_verts());
     put_u32(p, bt.n_tris());
+    return sizes;
+}
+
+uint32_t append_body_tail(std::vector<uint8_t>& p, const AicmBody& bt, const BodySizes& sizes);
+
+}  // namespace
+
+size_t body_chunk_bytes(const AicmBody& body) {
+    const uint64_t size = BodySizes(body).total();
+    if (size > std::numeric_limits<size_t>::max())
+        throw std::length_error("AICM body too large");
+    return static_cast<size_t>(size);
+}
+
+// Emit the body directly into its final packet, without allocating a second mesh.
+uint32_t append_body_chunks(std::vector<uint8_t>& p, const AicmBody& bt) {
+    const BodySizes sizes = append_body_head(p, bt);
     put_words(p, bt.pos.data(), bt.pos.size());
     put_words(p, bt.nrm.data(), bt.nrm.size());
     put_words(p, bt.idx.data(), bt.idx.size());
+    return append_body_tail(p, bt, sizes);
+}
+
+namespace {
+
+uint32_t append_body_tail(std::vector<uint8_t>& p, const AicmBody& bt, const BodySizes& sizes) {
     // C32-A material trailer (metallic, roughness) appended after idx.
     put_f32(p, bt.metallic);
     put_f32(p, bt.roughness);
@@ -157,6 +171,8 @@ uint32_t append_body_chunks(std::vector<uint8_t>& p, const AicmBody& bt) {
     }
     return 5;
 }
+
+}  // namespace
 
 // --- Overlay chunk encoders (contracts/mesh_format.md §2 SCLR/DISP/LINS) ---
 
@@ -320,6 +336,31 @@ std::vector<uint8_t> write_aicm(const std::vector<AicmBody>& bodies,
     // order as services/sim/tessellate.py: all_chunks = body_chunks + list(extra_chunks).
     for (const std::vector<uint8_t>& ec : extra_chunks)
         out.insert(out.end(), ec.begin(), ec.end());
+    return out;
+}
+
+PacketParts aicm_parts(const AicmBody& body, const std::vector<uint8_t>& extra_chunk) {
+    PacketParts out;
+    const auto add = [&](const void* data, size_t size) {
+        if (size) out.parts.emplace_back(static_cast<const uint8_t*>(data), size);
+    };
+    const uint32_t one = 1;
+    if (*reinterpret_cast<const unsigned char*>(&one) != 1) {  // the arrays are not as on the wire
+        out.head = extra_chunk.empty() ? write_aicm({body}) : write_aicm({body}, {extra_chunk});
+        add(out.head.data(), out.head.size());
+        return out;
+    }
+    for (const char c : {'A', 'I', 'C', 'M'}) put_u8(out.head, static_cast<uint8_t>(c));
+    put_u32(out.head, 1);
+    put_u32(out.head, 4 + !body.appearance_regions.empty() + !extra_chunk.empty());
+    const BodySizes sizes = append_body_head(out.head, body);
+    append_body_tail(out.tail, body, sizes);
+    add(out.head.data(), out.head.size());
+    add(body.pos.data(), 4 * body.pos.size());
+    add(body.nrm.data(), 4 * body.nrm.size());
+    add(body.idx.data(), 4 * body.idx.size());
+    add(out.tail.data(), out.tail.size());
+    add(extra_chunk.data(), extra_chunk.size());
     return out;
 }
 

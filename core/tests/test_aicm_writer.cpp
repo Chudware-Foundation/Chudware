@@ -583,6 +583,24 @@ TEST_CASE("AICM packet sizes and little-endian words include overlays and partia
     CHECK(chunk_named(all, "LINS") == lines);
 }
 
+TEST_CASE("a packet in parts is the same packet and borrows its mesh") {
+    auto plain = tiny_body();
+    for (const auto& body : {region_body(), plain}) {
+        const auto scalar = aicm::scalar_chunk(1, "x", {1.f, 2.f}, 1.f, 2.f);
+        for (const auto& chunk : {scalar, std::vector<uint8_t>{}}) {
+            const auto packet = aicm::aicm_parts(body, chunk);
+            std::vector<uint8_t> joined;
+            bool borrowed = false;
+            for (const auto& [data, size] : packet.parts) {
+                joined.insert(joined.end(), data, data + size);
+                borrowed |= data == reinterpret_cast<const uint8_t*>(body.pos.data());
+            }
+            CHECK(joined == (chunk.empty() ? aicm::write_aicm({body}) : aicm::write_aicm({body}, {chunk})));
+            CHECK(borrowed);
+        }
+    }
+}
+
 TEST_CASE("moving mesh data into an analysis reuses private storage and preserves readers") {
     aicm::CowVec<float> positions{1.f, 2.f, 3.f};
     const auto* data = positions.data();

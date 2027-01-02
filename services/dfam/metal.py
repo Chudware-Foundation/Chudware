@@ -36,7 +36,7 @@ def thin_wall_risk(ctx: CheckContext) -> dict:
         t = float(thickness[mine].min())
         # Height of the thin part of an upright wall, not of the whole face it belongs to.
         upright = mine[(np.abs(z[mine]) < 0.5) & (thickness[mine] <= 1.5 * t)]
-        height = float(np.ptp(g.triangles[np.unique(tids[upright]), :, 2])) if len(upright) else 0.0
+        height = float(np.ptp(g.vertices[g.mesh.triangles[np.unique(tids[upright])], 2])) if len(upright) else 0.0
         ratio = height / t
         worst = max(worst, ratio)
         thin = p.wall_risk_mm is not None and t < p.wall_risk_mm - 1e-6

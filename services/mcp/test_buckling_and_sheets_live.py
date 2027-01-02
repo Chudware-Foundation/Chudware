@@ -91,6 +91,27 @@ def test_parts_that_touch_or_are_bolted_say_when_they_buckle(tools, joint):
     assert any(text.startswith("buckles_under_this_load") for text in then["warnings"])
 
 
+def test_a_post_that_is_pressed_pulls_harder_at_its_bolts(tools):
+    """A post on a flange with a bolt on each side, pushed sideways with 60 N and pressed with 7000 N. Its bending at the flange is tan x / x times as high as
+    without the press, with x from its buckling load, and so is the difference between its bolts."""
+    holes = [{"op": "add_feature", "feature": {"type": "cylinder", "name": f"Hole {i}", "mode": "cut", "at": [x, 0, z], "params": {"radius": 2.75, "height": 30}}}
+             for i, (x, z) in enumerate([(-13, 4), (13, 4), (-13, 11), (13, 11)])]
+    doc = _part(tools, "pressed post on bolts", _box("Base", (40, 14, 8), (-20, -7, 0)), *holes[:2], _box("Flange", (40, 14, 6), (-20, -7, 8)), *holes[2:],
+                _box("Post", (8, 8, 120), (-4, -4, 14), "add"))
+
+    def study(force):
+        out = _contact_result(tools, _run(tools, "run_fea_contact", doc_id=doc, material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 5000}, mesh_size_mm=6, interface_size_mm=3,
+                                          fixtures=[{"near": [0, 0, 0]}], load=[{"face": {"near": [0, 0, 134]}, "force": force}], max_gap_mm=0.2,
+                                          bolts=[{"head": [x, 0, 14], "nut": [x, 0, 0], "size": "M5", "grade": "8.8"} for x in (-13, 13)]))
+        left, right = (row["added_by_load_n"] for row in out["bolts"]["bolts"])
+        return left - right, out["summary"].get("buckling_load_factor")
+
+    alone, both = study([60, 0, 0])[0], study([60, 0, -7000])
+    x = math.pi / 2 / math.sqrt(both[1])
+    assert math.tan(x) / x > 2
+    assert both[0] / alone == pytest.approx(math.tan(x) / x, rel=0.05)
+
+
 def test_friction_decides_how_a_loose_post_buckles(tools):
     """A post between a base and a block that can only move down: 4 pi^2 E I / L^2 where its ends stick, a quarter of that where they slide. The joints give, so both are lower."""
     load, side, length = 3e4, 10, 200

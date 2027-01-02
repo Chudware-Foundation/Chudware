@@ -139,8 +139,8 @@ def test_min_wall_mocked_unmeasured_is_not_an_adequate_wall(monkeypatch):
 def test_min_wall_mocked_null_samples_do_not_become_thin_regions(monkeypatch):
     mesh = mesh_of(box((20, 20, 20)), attributed=True)
     geom = BuildGeometry(mesh)
-    tids = np.flatnonzero(np.abs(geom.normals[:, 2]) < .5)[:2]
-    samples = (geom.centroids[tids], geom.normals[tids], tids, np.array([7., 3.]))
+    tids = np.flatnonzero(np.abs(geom.normal_z) < .5)[:2]
+    samples = (geom.centroids_of(tids), geom.normals_of(tids), tids, np.array([7., 3.]))
     monkeypatch.setattr(dfam_checks, "surface_samples", lambda _: samples)
     monkeypatch.setattr(core_bridge, "call", lambda *_: {
         "ok": True, "thickness": [None, .6], "opposing_cos": [None, -1.],
@@ -173,9 +173,9 @@ def test_min_wall_mocked_print_semantics(monkeypatch, thickness, opposing, horiz
                                         params, status, classification, gap):
     mesh = mesh_of(box((20, 20, 20)), attributed=True)
     geom = BuildGeometry(mesh)
-    tids = np.flatnonzero((np.abs(geom.normals[:, 2]) > .99) if horizontal else
-                         (np.abs(geom.normals[:, 2]) < .5))[:1]
-    samples = (geom.centroids[tids], geom.normals[tids], tids, np.array([5.]))
+    tids = np.flatnonzero((np.abs(geom.normal_z) > .99) if horizontal else
+                         (np.abs(geom.normal_z) < .5))[:1]
+    samples = (geom.centroids_of(tids), geom.normals_of(tids), tids, np.array([5.]))
     monkeypatch.setattr(dfam_checks, "surface_samples", lambda _: samples)
     monkeypatch.setattr(core_bridge, "call", lambda *_: {
         "ok": True, "thickness": [thickness], "opposing_cos": [opposing],

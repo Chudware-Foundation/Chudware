@@ -81,6 +81,18 @@ ThicknessResult measure_wall_thickness(const std::vector<float>& blocker_pos,
                                        const std::vector<float>& query_nrm,
                                        const ThicknessOptions& options);
 
+// The same at samples of a raw mesh of 3 * n vertex coordinates and 3 * m valid vertex indices,
+// wound outward. Its vertices can be shared across creases, so the walls are the triangles with
+// their own normals, refined as by refine_to_budget.
+struct MeshThickness {
+    ThicknessResult field;
+    double spacing = 0.0;  // mm, of the wall samples
+    std::size_t n_blockers = 0;
+};
+MeshThickness measure_mesh_thickness(std::vector<float> vertices, std::vector<uint32_t> triangles,
+                                     double spacing, const std::vector<float>& query_pos,
+                                     const std::vector<float>& query_nrm);
+
 // A connected patch of surface thinner than a threshold.
 struct ThinRegion {
     float min_thickness = 0.0f;

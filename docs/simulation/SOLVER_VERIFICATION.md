@@ -1603,7 +1603,9 @@ with the buckling load of the same mesh:
 | 90 % | 1 N | 8.81 | 8.70 | 1.648 | 1.645 |
 | 98 % | 0.1 N | 8.83 | 8.76 | 1.321 | 1.295 |
 
-A post that is bolted to a block and pressed with 27 % of its buckling load moves 1.355 times as far, by the theory for a clamped one 1.361 times. A post that only friction holds gets
+A post that is bolted to a block and pressed with 27 % of its buckling load moves 1.355 times as far, by the theory for a clamped one 1.361 times. Its bolts and the faces
+between them are judged as the bent post really stands: with 63 % of the buckling load a push from the side adds 2.28 times as much to the difference between its two bolts as
+without the press, by theory 2.36 times (`::test_a_post_that_is_pressed_pulls_harder_at_its_bolts`). A post that only friction holds gets
 the warning `near_buckling` alone. The safety factor is that of the higher stress.
 Checked by `services/mcp/test_buckling_and_sheets_live.py::test_a_thin_part_says_how_far_it_really_moves` and `::test_a_bar_that_is_pressed_while_it_bends_has_more_stress`.
 
