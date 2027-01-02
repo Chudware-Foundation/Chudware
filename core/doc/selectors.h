@@ -26,12 +26,15 @@
 #pragma once
 
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include <Eigen/Dense>
 #include <nlohmann/json.hpp>
+
+#include <gp_Pnt.hxx>
 
 class TopoDS_Shape;
 class TopoDS_Edge;
@@ -158,6 +161,34 @@ std::optional<bool> cylinder_face_concave(const TopoDS_Face& face);
 // Analytic torus readback (TopoInfo::torus) for a torus face; nullopt for any other surface.
 // Shared by describe_faces and the query candidate path so both report the same values.
 std::optional<TopoInfo::Torus> face_torus(const TopoDS_Face& face);
+
+// The area and centroid of a face, or the length and centroid of an edge, as BRepGProp has them.
+struct SubshapeMeasure {
+    double size = 0.0;
+    gp_Pnt centroid;
+};
+
+// While one lives, measure_subshape on its thread integrates every face and edge once. The
+// features of a part look through the whole body again and again, and a cut leaves most of it
+// as it was: 1,000 holes placed on "the top face" measured the walls of the earlier ones
+// 500,000 times. Holds the shapes, so that no other one can take their place.
+class MeasureOnce {
+public:
+    MeasureOnce();
+    ~MeasureOnce();
+    MeasureOnce(const MeasureOnce&) = delete;
+    MeasureOnce& operator=(const MeasureOnce&) = delete;
+
+    struct Known;
+    // What the one in use on this thread knows, or null. Helper threads can share it meanwhile.
+    static Known* current();
+
+private:
+    std::shared_ptr<Known> outer_;
+};
+
+SubshapeMeasure measure_subshape(const TopoDS_Shape& face_or_edge,
+                                 MeasureOnce::Known* known = MeasureOnce::current());
 
 // surf/curve type strings per contract: faces plane|cylinder|cone|sphere|torus|
 // bspline|other; edges line|circle|ellipse|bspline|other. axis from the adaptor

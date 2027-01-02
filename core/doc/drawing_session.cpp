@@ -216,9 +216,16 @@ struct PackedView {
     std::array<std::vector<double>, 2> points;       // of the visible and the hidden lines
     std::array<std::vector<std::uint32_t>, 2> ends;  // how many points each line has
     std::vector<std::uint8_t> rest;                  // CBOR
+    std::uint64_t used = 0;                          // when it was last asked for
+    std::size_t bytes() const {
+        std::size_t n = sizeof(*this) + rest.capacity();
+        for (int k : {0, 1})
+            n += points[k].capacity() * sizeof(double) + ends[k].capacity() * sizeof(std::uint32_t);
+        return n;
+    }
 };
-std::map<std::string, std::shared_ptr<const PackedView>> g_projection_cache;
-constexpr std::size_t kProjectionCacheMax = 48;
+std::map<std::string, std::shared_ptr<PackedView>> g_projection_cache;
+constexpr std::size_t kProjectionCacheBytes = std::size_t{128} << 20;
 
 std::mutex g_mtx;
 // Owner-tracking for crash recovery (see force_release_drawing_lock / drawing_session.h).
@@ -876,21 +883,34 @@ json unpack_view(const PackedView& packed) {
 // section whose plane passes between the bodies reports that too, but has its lines.
 template <class Project>
 json cached_projection(const std::string& key, Project project) {
-    std::shared_ptr<const PackedView> kept;
+    static std::uint64_t clock = 0;
+    std::shared_ptr<PackedView> kept;
     {
         std::lock_guard<std::mutex> lock(g_projection_mtx);
         auto hit = g_projection_cache.find(key);
-        if (hit != g_projection_cache.end()) kept = hit->second;
+        if (hit != g_projection_cache.end()) {
+            kept = hit->second;
+            kept->used = ++clock;
+        }
     }
     if (kept) return unpack_view(*kept);
     json proj = project();
     const json err = proj.value("error", json());
     if (err.is_null() || (err.is_string() && err.get<std::string>().empty()) ||
         !proj.at("visible").empty()) {
-        kept = std::make_shared<const PackedView>(pack_view(proj));
+        kept = std::make_shared<PackedView>(pack_view(proj));
         std::lock_guard<std::mutex> lock(g_projection_mtx);
-        if (g_projection_cache.size() >= kProjectionCacheMax) g_projection_cache.clear();
+        kept->used = ++clock;
         g_projection_cache[key] = std::move(kept);
+        std::size_t total = 0;
+        for (const auto& [name, view] : g_projection_cache) total += view->bytes();
+        while (total > kProjectionCacheBytes && g_projection_cache.size() > 1) {
+            const auto oldest = std::min_element(
+                g_projection_cache.begin(), g_projection_cache.end(),
+                [](const auto& a, const auto& b) { return a.second->used < b.second->used; });
+            total -= oldest->second->bytes();
+            g_projection_cache.erase(oldest);
+        }
     }
     return proj;
 }
@@ -911,7 +931,7 @@ void find_lines(const DrawingSession& s, const std::set<std::string>& orientatio
     for (const std::string& orient : orientations)
         if (!s.lines_cache.count(orient)) missing.push_back(orient);
     if (missing.empty() || src_shapes.empty()) return;
-    auto lines = hide_lines(src_shapes, missing, &source_topology(s));
+    auto lines = hide_lines(src_shapes, missing);
     for (std::size_t i = 0; i < missing.size(); ++i) s.lines_cache[missing[i]] = lines[i];
 }
 
@@ -4538,7 +4558,14 @@ json drawing_save_standalone(const std::string& drawing_id, const std::string& p
 
         try {
             // Cache the complete assembled sheets, not just the stored view definitions.
-            extra["cache/views.json"] = drawing_get_locked_unsafe(drawing_id).dump(2);
+            std::string& views = extra["cache/views.json"];
+            views = drawing_get_locked_unsafe(drawing_id).dump();
+            const bool views_left_out = views.size() > kMaxEditableEntryBytes;
+            if (views_left_out && s.source_missing)
+                throw OpError("io_error", "drawing_save_standalone: not saved, because the views take more than "
+                                          "64 MB and could not be read again. Open the model of the drawing first.",
+                              json::object());
+            if (views_left_out) extra.erase("cache/views.json");
             const std::string written =
                 editable_container_save(s.doc, path, extra, "aicad.draw+/1", "drawing", ".draw+");
             archive_written = true;
@@ -4550,6 +4577,9 @@ json drawing_save_standalone(const std::string& drawing_id, const std::string& p
             response = {{"drawing_id", drawing_id}, {"doc_id", drawing_id},
                         {"path", written}, {"source_state", s.source_state},
                         {"saved_revision", s.saved_revision}};
+            if (views_left_out)
+                response["warning"] = "the views are too large to keep in the file; opening it draws them "
+                                      "again, which needs the model and its parts";
         } catch (...) {
             if (staged_ref && !archive_written) s.doc.at("source").swap(source_ref);
             if (staged_source && !archive_written) {

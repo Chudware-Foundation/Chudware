@@ -34,6 +34,7 @@
 #include <HLRAlgo_Projector.hxx>
 #include <HLRBRep_Algo.hxx>
 #include <HLRBRep_HLRToShape.hxx>
+#include <Standard_Version.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <TopExp.hxx>
 #include <TopLoc_Location.hxx>
@@ -50,6 +51,7 @@
 #include "doc/drawing.h"
 #include "doc/drawing_session.h"
 #include "doc/export2d.h"
+#include "doc/hlr_pairs.h"
 #include "doc/session.h"
 #include "doc/stepplus.h"
 
@@ -170,7 +172,7 @@ TEST_CASE("lines worked out together draw the same views at any scale") {
     const std::vector<std::string> views = {"front", "top", "right", "iso", "back", "left",
                                             "nowhere"};
     for (int round = 0; round < 10; ++round) {
-        const auto lines = doc::hide_lines(bodies, views, &topology);
+        const auto lines = doc::hide_lines(bodies, views);
         REQUIRE(lines.size() == views.size());
         CHECK(lines.back() == nullptr);
         for (std::size_t i = 0; i + 1 < views.size(); ++i) {
@@ -224,6 +226,21 @@ TEST_CASE("a crowded view hides what the kernel's own hidden-line removal hides"
     CHECK(view["error"].is_null());
     CHECK(view["visible"].size() == visible);
     CHECK(view["hidden"].size() == hidden);
+}
+
+// Without this a view keeps two bits for every pair of its edges, 1.6 GB for 1,200 small parts.
+TEST_CASE("a view of several bodies replaces the kernel's table of all edge pairs") {
+    for (const int count : {1, 2, 9}) {
+        Handle(HLRBRep_Algo) algo = new HLRBRep_Algo();
+        for (int i = 0; i < count; ++i)
+            algo->Add(BRepPrimAPI_MakeBox(gp_Pnt(7.0 * i, 3.0 * i, 0), 10, 10, 10).Shape());
+        algo->Projector(HLRAlgo_Projector(gp_Ax2(gp::Origin(), gp_Dir(0, -1, 0), gp_Dir(1, 0, 0))));
+        const auto pairs = doc::EdgePairs::update(*algo);
+        CHECK(algo->DataStructure()->NbEdges() == 12 * count);
+#if OCC_VERSION_HEX == 0x070903 && !(defined(_MSC_VER) && defined(_DEBUG))
+        CHECK((pairs != nullptr) == (count > 1));
+#endif
+    }
 }
 
 TEST_CASE("equal parts in line with the view draw the same lines, each as its own") {

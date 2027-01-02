@@ -374,11 +374,49 @@ laptop that was also running other work:
 | 100 pockets | 1190 | 808 |
 | 225 pockets | 3692 | 1834 |
 
-Hole features and patterns pick no regions and gain little: 0 to 20 % with 100 and 400 holes.
+Hole features and patterns pick no regions and gain little: 0 to 20 % with 100 and 400 holes. Holes that
+are features of their own are under [Plates with hundreds of hole features](#plates-with-hundreds-of-hole-features).
 
 11,000 random cuts gave the same result as `BRepAlgoAPI_Cut` to the byte, with the same history.
 600 random plates with holes, rings, pockets, bosses and stray picks, each built and then edited,
 gave the same replies and display meshes as before.
+
+### Plates with hundreds of hole features
+
+Every hole feature is a cut of its own, so an edit of the first feature makes n cuts in a plate with up to
+n holes. In each of them the kernel looked at every earlier hole again. These steps are now left out or
+done once:
+
+* **Which wires are holes.** A face is split by classifying each of its wires. `geom::CutMemory`
+  remembers the answers for the length of a compile, and `geom::CutOperation` splits faces with eight
+  wires or more itself, in the kernel's order. It leaves a face to the kernel when a wire lies inside
+  the face without bounding it, or when no face surrounds a hole.
+* **Tolerances.** The kernel's last step checks the curves of the whole result and then changes only new
+  edges and vertices. It now gets only the faces and wires that have some.
+* **Inside out or not.** The cut of a hole feature now takes the answer from `outward_solids`, as the cuts
+  of other features did.
+* **Measuring for a pick.** A hole on "the top face" measures every face. `MeasureOnce` keeps the
+  size and centroid of each face and edge for the length of a compile.
+
+Seconds and, in brackets, CPU seconds of one Linux daemon on a 12-thread machine that was also running
+other work. The runs took turns: medians of three for 300 holes, means of two for 600.
+
+| Step | 300 holes, before | After | 600 holes, before | After |
+|---|---:|---:|---:|---:|
+| Add the holes in one batch | 8.6 (28) | 5.3 (17) | 35.3 (95) | 20.7 (54) |
+| Change the thickness, the first feature | 8.2 (28) | 4.7 (18) | 35.5 (92) | 20.3 (50) |
+| Switch to a configuration of another thickness | 8.7 (28) | 5.1 (18) | 34.0 (95) | 23.0 (55) |
+
+Memory stays the same: with 600 holes the process peaks at 173-181 MB, 283-289 MB and 381-392 MB in these steps.
+With 1,000 holes the steps took 76, 98 and 77 s and peaked at 331, 575 and 803 MB.
+
+The time still grows with the square of the number of holes: what is left is mostly the kernel's
+intersection of the tool with the plate. The same holes as a pattern are one cut, and much faster.
+Merging separate holes into one cut was not done: the order of wires and faces in the result could change.
+
+24,376 random cuts in 912 chains gave the same result as `BRepAlgoAPI_Cut` to the byte, with the same
+tolerances and history. 320 random parts with failing and suppressed features, edits, undo and configurations, and
+random cuts in 16 models, gave the same statuses, warnings, face ids, owners, areas and saved files as before.
 
 ### Editing plates with hundreds of pockets
 
@@ -643,12 +681,41 @@ four times. Four views, MB above the start, with tcmalloc as in the releases:
 | Peak in the engine service | 484 | 319 | 1,046 | 1,046 |
 | Kept by the open drawing, free memory released | 331 | 194 | 609 | 351 |
 
-The peak at 600 components is set while the kernel projects the last view: it keeps two bits for every pair of
-edges, 500 MB there, and this part grows with the square of the edges.
+The peak at 600 components was set while the kernel projected the last view. The next section removes that.
 
 The time is the same within 4% for reading a sheet and 5% shorter for adding the views. 140 random parts and assemblies, real parts and plates with many holes,
 in 1 to 4 views with sections, details, other scales and positions, gave the same replies and the same
 SVG, DXF and PDF files.
+
+#### The kernel's table of edge pairs
+
+While the kernel hides lines it keeps two bits for every pair of edges of a view: 400 MB for the 40,000 edges of 600
+small parts, four times that for twice the parts, and `drawing_make` works out its views side by side. But `hide` only
+compares two bodies at a time, and the kernel then reads and writes nothing but their pairs and those within the body
+in front. `EdgePairs` (`core/doc/hlr_pairs.h`) gives the kernel a table with just those rows, and keeps the bits of two
+bodies that come back the other way round. The table is a private part of the kernel, so this holds for the version
+that is pinned. With any other one, or a debug build of it on Windows, the kernel keeps its own.
+
+An open drawing also kept every line of its views as an edge of the kernel, about a kilobyte each, and the source of
+every line as JSON, 600 bytes. A straight line is now its two ends, and a source three numbers. An export frees the
+JSON of the sheet before it writes the file.
+
+Anonymous and shared memory of a daemon with tcmalloc in MB, 24 at the start, for `drawing_make` with four views:
+
+| | 300 components before | after | 600 before | after | 1,000 before | after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Peak | 581-599 | 232-239 | 1,720-1,758 | 425-429 | 4,443 | 673 |
+| Open and idle | 202-207 | 143-145 | 332-334 | 207-223 | 502 | 302 |
+| Drawing and assembly closed | 87-89 | 93-94 | 97-100 | 99-100 | 103 | 108 |
+
+The assembly alone takes about 55. Four views of 600 components with hidden lines, added one at a time, reached 955
+and now 384. Reading that sheet went from 1,053-1,112 to 745-748, a DXF of it from 1,002-1,014 to 670. What is left of
+the peak is the kernel's own data for the four views. The time is the same within the noise, and shorter with 1,000
+components (19.7 s of CPU time instead of 22.9).
+
+The sheets and their SVG, DXF and PDF files are the same to the last byte for 156 random assemblies with 1 to 24
+tilted, touching and overlapping parts (1,716 views, sections and details, 254,000 lines), for 16 real parts, and for
+plates with up to 200 holes and pins in them.
 
 ### Exporting a drawing of a large assembly
 
@@ -945,6 +1012,21 @@ is the same, byte for byte, for 1,200 random jobs (mills, 4 and 5 axes, lathes a
 dialects), and so is the job inside every saved file. The file around it is compressed at the default level instead of
 the highest, which took most of the 3.3 s: 220 files are 2% smaller together, and the worst one is 3% larger. What is
 left is the moves themselves and, while they are generated, the growth of their list.
+
+Each 3D operation stores its own mesh in the job, so the limits on opening a `.cam+` file have to fit that: two
+operations on a plate with 1,600 holes are 2.8 million numbers and 27 MB of text. Before parsing, an open adds up what
+the values will take and refuses more than 512 MB; a save makes the same check first. Counting values instead treats a
+number (16 bytes) like an empty object (80). The engine alone, with 16 MB before the open:
+
+| Job | Text | Open | Peak | After |
+|---|---:|---:|---:|---:|
+| 1,600 holes, 2 3D operations | 27 MB | 0.5 s | 150 MB | 74 MB |
+| 1,600 holes, 6 3D operations | 80 MB | 1.4 s | 287 MB | 160 MB |
+| 1,600 holes, 19 3D operations (the most that fits) | 253 MB | 5.4 s | 731 MB | 440 MB |
+| 20 MB of `{},`, just below the limit | 20 MB | 0.6 s | 613 MB | 524 MB |
+| 20 MB of `{},`, just above | 20 MB | 0.15 s | 118 MB | 16 MB |
+
+The check adds about 0.2 s to the save of the first job (1.24 to 1.47 s).
 
 ### Stress risers around holes
 
@@ -1457,6 +1539,27 @@ kernel, and identical curved faces. Of 180 plates with holes less than 0.001 mm 
 mesh of 22, in some over most of the face, and this method in none. `face_points` and
 `eval_fit_cylinder` stay with the kernel: they work on the document's own faces, where it keeps a finer
 mesh that is there and this method would replace it.
+
+#### Holes that touch a pocket or each other
+
+Where a pocket's side is tangent to a hole, the two outlines of the plate's top share a corner. The sweep gave up
+on those, ear clipping then took quadratic time and came out two triangles short for every shared corner, and the
+kernel meshed the face a third time. The sweep now pairs the edges around such a corner so that each piece of the
+plate between two of them is a corner of its own, and both outlines have one node there, as in the kernel's mesh.
+A plate with 1,600 holes and a 20 mm pocket that touches eight of them, the engine in its own process on Linux,
+medians of three alternating runs (CPU seconds and MB):
+
+| | CPU | Peak | After |
+| --- | ---: | ---: | ---: |
+| Cut the pocket, with display | 11.6 → 4.8 | 549 → 397 | 395 → 269 |
+| One more cut | 8.4 → 1.2 | 660 → 416 | 532 → 288 |
+| `cam_extract` mesh | 12.6 → 1.2 | 1,829 → 465 | 636 → 401 |
+
+141 random plates with holes that touch pockets, each other or the rim gave the same nodes, triangle counts,
+volumes, regions and toolpaths as before; some diagonals between the same nodes differ.
+
+Rings that touch where one of them has no corner are still left to the kernel. The sweep could read freed memory on
+them, which it no longer does.
 
 ### Importing meshes of plates with many holes
 
@@ -2858,7 +2961,7 @@ can evict a cache or stop an ongoing study at its next checkpoint.
 | Modeling and selection | A solved document owns measurements. Changing the solve invalidates them. Material, density, requested filters, ambiguity and ownership are evaluated for the current request. The faces that measurements look up are kept for up to 65,536 faces in all, and the descriptions of up to 64 planes. |
 | Undo | Each stack targets 256 MiB. Local edits can share the unchanged ends of an immutable JSON snapshot with one full copy. Older mechanical entries can spill to an ephemeral journal. The latest stays in RAM. Electronics keeps at least the most recent ten entries, subject to availability. |
 | Assembly displays | The previous result pins the local meshes and identifies byte ranges for unchanged components. Changed chunks are encoded separately. A save still needs a contiguous archive entry. Idle loaded components, parsed documents and local meshes each use at most 128 MiB or 1/16 of the engine budget, whichever is smaller, by estimate. Trimming under pressure discards idle entries, and so does having no document open for two minutes. |
-| Drawings | Up to 48 projected views, for the current state of each open source. An edit or the close of the source drops the older ones. |
+| Drawings | Projected views in up to 128 MiB, for the current state of each open source. The ones last used longest ago go first. An edit or the close of the source drops the older ones. An open drawing also keeps the lines of its views, packed, and the cut bodies of up to eight sections. |
 | KiCad | Cached tables, symbol summaries and footprint lists have separate estimated budgets of 2, 32 and 16 MiB. A file stamp change invalidates a lookup. Active readers hold immutable entries. Symbol resolution loads the selected definition and its ancestors. |
 | Local IPC | Readers scan only new bytes and release excess input capacity after consuming large frames. Ordinary buffers can keep 64 KiB. A partial line or queued replies can still require more space. The Windows worker pipe uses 64 KiB buffers. |
 | Incremental builds | Adjacent checkpoints share unchanged blocks of up to 32 entries, individual entries and tool records. The ordered lists of bodies, statuses and tools share their unchanged blocks too. A face or edge owner table takes eight bytes a row, and there is one for each state of a body. Current writers emit one snapshot at a time. The reader decodes integer columns directly into arrays. For older files it locates the snapshot array first, then restores it once the referenced tables are available. |

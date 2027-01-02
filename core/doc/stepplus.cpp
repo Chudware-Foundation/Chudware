@@ -96,7 +96,7 @@ std::mutex g_native_publish_mtx;
 // Conservative pre-allocation limits for remotely supplied archives. Metadata is checked
 // for every entry before any payload buffer is allocated.
 constexpr mz_uint kMaxArchiveEntries = 4096;
-constexpr mz_uint64 kMaxEntryExpandedBytes = 64ull * 1024ull * 1024ull;
+constexpr mz_uint64 kMaxEntryExpandedBytes = kMaxEditableEntryBytes;
 constexpr mz_uint64 kMaxArchiveExpandedBytes = 256ull * 1024ull * 1024ull;
 constexpr mz_uint64 kMaxCompressionRatio = 200;
 // A 3MF holds its meshes as XML, several times the size of the same mesh in a cache.
@@ -800,11 +800,12 @@ bool stepplus_cache_verified(const json& doc,
 // ---------------------------------------------------------------- shared editable-container save
 // Add a deflated member. The text of a large document or geometry snapshot takes seconds to
 // compress, so its pieces are compressed side by side. Each ends on a byte boundary and refers
-// to nothing before it, so together they are one ordinary deflate stream.
+// to nothing before it, so together they are one ordinary deflate stream. Data that packs tighter
+// than the readers' ratio limit is stored as it is.
 static bool add_deflated(mz_zip_archive& zip, const char* name, const std::string& data) {
     constexpr std::size_t kPiece = 1u << 20;
     const std::size_t count = (data.size() + kPiece - 1) / kPiece;
-    if (count < 2)
+    if (data.size() <= kMaxCompressionRatio)
         return mz_zip_writer_add_mem(&zip, name, data.data(), data.size(), MZ_DEFAULT_LEVEL);
     std::vector<std::string> pieces(count);
     chudware::pool::shared().parallel_for(static_cast<int>(count), [&](int i) {
@@ -834,11 +835,75 @@ static bool add_deflated(mz_zip_archive& zip, const char* name, const std::strin
         deflated += piece;
         piece = {};
     }
+    if (data.size() / deflated.size() > kMaxCompressionRatio)
+        return mz_zip_writer_add_mem(&zip, name, data.data(), data.size(), MZ_NO_COMPRESSION);
     const mz_ulong crc = mz_crc32(MZ_CRC32_INIT,
                                   reinterpret_cast<const unsigned char*>(data.data()), data.size());
     return mz_zip_writer_add_mem_ex(&zip, name, deflated.data(), deflated.size(), nullptr, 0,
                                     MZ_DEFAULT_LEVEL | MZ_ZIP_FLAG_COMPRESSED_DATA, data.size(),
                                     static_cast<mz_uint32>(crc));
+}
+
+// What opening reads of an archive, and the writers check before they put one in place.
+enum class NativeReadMode { Open, Document, Component, Metadata, Relocate };
+
+static bool oversized_views_cache(const mz_zip_archive_file_stat& st, bool owns_geometry_step) {
+    return !owns_geometry_step && st.m_uncomp_size > kMaxEntryExpandedBytes &&
+           std::strcmp(st.m_filename, "cache/views.json") == 0;
+}
+
+// Refuses an archive beyond the limits. Returns the expanded bytes of the entries that are always
+// read; the geometry caches may use the rest of the budget.
+static mz_uint64 admit_archive(mz_zip_archive& zip, bool owns_geometry_step,
+                               const std::string& format_name, NativeReadMode mode) {
+    const bool read_only = mode == NativeReadMode::Document || mode == NativeReadMode::Component;
+    const mz_uint count = mz_zip_reader_get_num_files(&zip);
+    if (count > kMaxArchiveEntries) archive_limit_error("entry count limit", format_name);
+    mz_uint64 aggregate_expanded = 0;
+    std::set<std::string> entry_names;
+    for (mz_uint i = 0; i < count; ++i) {
+        mz_zip_archive_file_stat st;
+        if (!mz_zip_reader_file_stat(&zip, i, &st))
+            io_error("doc_open: invalid .step+ archive metadata");
+        if (mode != NativeReadMode::Open && !read_only && !entry_names.insert(st.m_filename).second)
+            io_error("native file operation: duplicate archive entry");
+        if (mode != NativeReadMode::Open && !read_only &&
+            mz_zip_reader_get_filename(&zip, i, nullptr, 0) > sizeof(st.m_filename))
+            io_error("native file operation: archive entry name is too long to preserve");
+        if (st.m_is_directory && mode != NativeReadMode::Relocate) continue;
+        // Inspection reads only the two JSON members. Relocation drops stale caches
+        // before allocating, but validates every payload it promises to preserve.
+        if (mode == NativeReadMode::Metadata &&
+            std::strcmp(st.m_filename, "meta.json") != 0 &&
+            std::strcmp(st.m_filename, "document.json") != 0) continue;
+        if (mode == NativeReadMode::Relocate && is_geometry_cache(st.m_filename)) continue;
+        // Admit the optional geometry caches only after all required/unknown payloads have
+        // passed their unchanged limits and reserved the aggregate byte budget. A cache that
+        // is inadmissible is skipped (and reported) below — it never fails the open.
+        if (owns_geometry_step && is_geometry_cache(st.m_filename))
+            continue;
+        // Drawn again from the source when it is left out.
+        if (oversized_views_cache(st, owns_geometry_step)) continue;
+        // geometry.step is the interop snapshot every save rewrites from the rebuild; only
+        // Relocate (which must preserve it verbatim) ever inflates it. Bounding a payload this
+        // read never allocates made a large model's own save unopenable (a 78 MB snapshot of a
+        // dense lofted duct tripped the 64 MB per-entry cap and failed doc_open).
+        if (owns_geometry_step && mode != NativeReadMode::Relocate &&
+            std::strcmp(st.m_filename, "geometry.step") == 0)
+            continue;
+        const bool recovery_brep = owns_geometry_step && is_recovery_brep(st.m_filename) &&
+                                   st.m_method == 0 && st.m_comp_size == st.m_uncomp_size;
+        if (st.m_uncomp_size > (recovery_brep ? kMaxArchiveExpandedBytes : kMaxEntryExpandedBytes))
+            archive_limit_error("per-entry expanded byte limit", format_name);
+        if (st.m_uncomp_size > kMaxArchiveExpandedBytes ||
+            aggregate_expanded > kMaxArchiveExpandedBytes - st.m_uncomp_size)
+            archive_limit_error("aggregate expanded byte limit", format_name);
+        aggregate_expanded += st.m_uncomp_size;
+        if (st.m_uncomp_size != 0 &&
+            (st.m_comp_size == 0 || st.m_uncomp_size / st.m_comp_size > kMaxCompressionRatio))
+            archive_limit_error("compression ratio limit", format_name);
+    }
+    return aggregate_expanded;
 }
 
 static std::string editable_container_save_impl(const json& doc, const std::string& path,
@@ -1043,6 +1108,12 @@ static std::string editable_container_save_impl(const json& doc, const std::stri
         add("cache.provenance", provenance, false);
     }
 
+    try {
+        admit_archive(zip, owns_geometry_step, format_name, NativeReadMode::Open);
+    } catch (const OpError& e) {
+        mz_zip_writer_end(&zip);
+        io_error(std::string("doc_save: not saved, because the file could not be opened again (") + e.what() + ")");
+    }
     if (!mz_zip_writer_finalize_archive(&zip)) {
         mz_zip_writer_end(&zip);
         io_error("doc_save: cannot finalize archive");
@@ -1150,8 +1221,6 @@ void check_zip_archive_limits(const std::string& path, const std::string& format
 }
 
 // ---------------------------------------------------------------- shared editable-container open
-enum class NativeReadMode { Open, Document, Component, Metadata, Relocate };
-
 static StepPlusDoc editable_container_open_impl(const std::string& path,
                                     const std::string& expected_prefix,
                                     const std::string& format_name,
@@ -1167,62 +1236,7 @@ static StepPlusDoc editable_container_open_impl(const std::string& path,
     auto& zip = reader.zip;
 
     const mz_uint count = mz_zip_reader_get_num_files(&zip);
-    if (count > kMaxArchiveEntries) {
-        mz_zip_reader_end(&zip);
-        archive_limit_error("entry count limit", format_name);
-    }
-    mz_uint64 aggregate_expanded = 0;
-    std::set<std::string> entry_names;
-    for (mz_uint i = 0; i < count; ++i) {
-        mz_zip_archive_file_stat st;
-        if (!mz_zip_reader_file_stat(&zip, i, &st)) {
-            mz_zip_reader_end(&zip);
-            io_error("doc_open: invalid .step+ archive metadata");
-        }
-        if (mode != NativeReadMode::Open && !read_only && !entry_names.insert(st.m_filename).second) {
-            mz_zip_reader_end(&zip);
-            io_error("native file operation: duplicate archive entry");
-        }
-        if (mode != NativeReadMode::Open && !read_only &&
-            mz_zip_reader_get_filename(&zip, i, nullptr, 0) > sizeof(st.m_filename))
-            io_error("native file operation: archive entry name is too long to preserve");
-        if (st.m_is_directory && mode != NativeReadMode::Relocate) continue;
-        // Inspection reads only the two JSON members. Relocation drops stale caches
-        // before allocating, but validates every payload it promises to preserve.
-        if (mode == NativeReadMode::Metadata &&
-            std::strcmp(st.m_filename, "meta.json") != 0 &&
-            std::strcmp(st.m_filename, "document.json") != 0) continue;
-        if (mode == NativeReadMode::Relocate && is_geometry_cache(st.m_filename)) continue;
-        // Admit the optional geometry caches only after all required/unknown payloads have
-        // passed their unchanged limits and reserved the aggregate byte budget. A cache that
-        // is inadmissible is skipped (and reported) below — it never fails the open.
-        if (owns_geometry_step && is_geometry_cache(st.m_filename))
-            continue;
-        // geometry.step is the interop snapshot every save rewrites from the rebuild; only
-        // Relocate (which must preserve it verbatim) ever inflates it. Bounding a payload this
-        // read never allocates made a large model's own save unopenable (a 78 MB snapshot of a
-        // dense lofted duct tripped the 64 MB per-entry cap and failed doc_open).
-        if (owns_geometry_step && mode != NativeReadMode::Relocate &&
-            std::strcmp(st.m_filename, "geometry.step") == 0)
-            continue;
-        const bool recovery_brep = owns_geometry_step && is_recovery_brep(st.m_filename) &&
-                                   st.m_method == 0 && st.m_comp_size == st.m_uncomp_size;
-        if (st.m_uncomp_size > (recovery_brep ? kMaxArchiveExpandedBytes : kMaxEntryExpandedBytes)) {
-            mz_zip_reader_end(&zip);
-            archive_limit_error("per-entry expanded byte limit", format_name);
-        }
-        if (st.m_uncomp_size > kMaxArchiveExpandedBytes ||
-            aggregate_expanded > kMaxArchiveExpandedBytes - st.m_uncomp_size) {
-            mz_zip_reader_end(&zip);
-            archive_limit_error("aggregate expanded byte limit", format_name);
-        }
-        aggregate_expanded += st.m_uncomp_size;
-        if (st.m_uncomp_size != 0 &&
-            (st.m_comp_size == 0 || st.m_uncomp_size / st.m_comp_size > kMaxCompressionRatio)) {
-            mz_zip_reader_end(&zip);
-            archive_limit_error("compression ratio limit", format_name);
-        }
-    }
+    mz_uint64 aggregate_expanded = admit_archive(zip, owns_geometry_step, format_name, mode);
 
     auto read_entry = [&](const std::string& name, std::string& out) -> bool {
         const int idx = mz_zip_reader_locate_file(&zip, name.c_str(), nullptr, MZ_ZIP_FLAG_CASE_SENSITIVE);
@@ -1323,6 +1337,10 @@ static StepPlusDoc editable_container_open_impl(const std::string& path,
                 continue;
             }
         } else if (is_known_entry(name, owns_geometry_step)) continue;
+        if (oversized_views_cache(st, owns_geometry_step)) {
+            result.skipped[name] = "entry_limit";
+            continue;
+        }
         if (owns_geometry_step && is_geometry_cache(name)) {
             // A STORED cache cannot expand during decompression. It may use the
             // remaining bounded archive budget; compressed caches retain the

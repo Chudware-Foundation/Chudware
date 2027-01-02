@@ -807,3 +807,9 @@ Job tools and stocks are validated by the core whenever an op writes them.
 - `cam_simulate` takes `part_doc_id`, an open part whose mesh the gouge check compares against, in place
   of `part_mesh`. When it has no mesh, the reply says why in `part_mesh_error` and the simulation runs
   without the check.
+- `cam_save` refuses a job that `cam_open` would refuse, with an `io_error` that says "not saved", and the
+  file that was there stays as it was. The archive is written beside the target and then put in its place.
+- `job.json` may hold 256 MB less 64 KB of text (it was 64 MB), 512 MB as parsed values and 128 levels. Values
+  count as 16 bytes each, plus the length of strings and keys and a fixed part for every string (48), key (80),
+  object (64) and array (32). This replaces the limit of 1,000,000 values, which a plate with about 600 holes
+  and two 3D operations exceeded. All other limits of the archive are unchanged.

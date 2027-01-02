@@ -7,13 +7,24 @@
 #include <BOPDS_DS.hxx>
 #include <BOPDS_FaceInfo.hxx>
 #include <BOPDS_Interf.hxx>
+#include <BOPAlgo_BuilderFace.hxx>
 #include <BOPDS_PaveBlock.hxx>
+#include <BOPTools_AlgoTools.hxx>
+#include <BOPTools_BoxTree.hxx>
+#include <BOPTools_Parallel.hxx>
+#include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
+#include <Bnd_Box2d.hxx>
+#include <Bnd_Tools.hxx>
+#include <Geom2d_Curve.hxx>
+#include <Geom_Surface.hxx>
+#include <IntTools_FClass2d.hxx>
 #include <IntTools_Context.hxx>
 #include <Message_ProgressScope.hxx>
 #include <NCollection_IndexedDataMap.hxx>
+#include <NCollection_Vector.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_DataMapOfShapeShape.hxx>
@@ -27,12 +38,161 @@
 #include <TopoDS_Solid.hxx>
 
 #include <algorithm>
+#include <mutex>
 #include <numeric>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace geom {
+
+struct CutMemory::Wires {
+    struct Wire {
+        Handle(Geom_Surface) surface;
+        TopLoc_Location place;
+        std::vector<TopoDS_Shape> edges;
+        bool operator==(const Wire& other) const {
+            return surface == other.surface && place == other.place && edges == other.edges;
+        }
+    };
+    struct Hash {
+        std::size_t operator()(const Wire& wire) const {
+            return wire.edges.empty() ? 0 : TopTools_ShapeMapHasher{}(wire.edges.front());
+        }
+    };
+    std::mutex mutex;
+    std::unordered_map<Wire, bool, Hash> hole;
+    int classified = 0;
+};
+
 namespace {
+
+// Owned, because a crash in the kernel can leave a build without running destructors.
+thread_local std::shared_ptr<CutMemory::Wires> t_wires;
+
+constexpr int kManyWires = 8;  // in a face, for its parts to be made here
+
+// Makes the same faces as the kernel's. That one classifies every wire anew, and in the end
+// prepares to classify points in the finished faces, which nobody asks for.
+class FaceBuilder : public BOPAlgo_BuilderFace {
+public:
+    void remember(CutMemory::Wires* wires) { wires_ = wires; }
+    void Perform() { BOPAlgo_BuilderFace::Perform(); }
+
+protected:
+    void PerformAreas(const Message_ProgressRange& range) override {
+        if (!join_wires()) BOPAlgo_BuilderFace::PerformAreas(range);
+    }
+
+private:
+    CutMemory::Wires* wires_ = nullptr;
+
+    void Perform(const Message_ProgressRange&) override {}
+
+    // Whether `face` has the one wire the wrong way round, and so can only be a hole of another.
+    bool is_hole(const TopoDS_Face& face) {
+        CutMemory::Wires::Wire key;
+        if (wires_) {
+            key.surface = BRep_Tool::Surface(face, key.place);
+            for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next())
+                key.edges.push_back(ex.Current());
+            std::lock_guard<std::mutex> lock(wires_->mutex);
+            const auto known = wires_->hole.find(key);
+            if (known != wires_->hole.end()) return known->second;
+        }
+        const bool hole = myContext->FClass2d(face).IsHole();
+        if (wires_) {
+            std::lock_guard<std::mutex> lock(wires_->mutex);
+            wires_->hole.emplace(std::move(key), hole);
+            ++wires_->classified;
+        }
+        return hole;
+    }
+
+    // Whether the wire of `hole` lies inside `face`, judged by the middle of its first edge.
+    bool inside(const TopoDS_Shape& hole, const TopoDS_Face& face) {
+        TopTools_MapOfShape own;
+        for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) own.Add(ex.Current());
+        for (TopExp_Explorer ex(hole, TopAbs_EDGE); ex.More(); ex.Next()) {
+            const TopoDS_Edge& edge = TopoDS::Edge(ex.Current());
+            if (BRep_Tool::Degenerated(edge)) continue;
+            if (own.Contains(edge)) return false;
+            double first, last;
+            const Handle(Geom2d_Curve) curve = BRep_Tool::CurveOnSurface(edge, face, first, last);
+            if (curve.IsNull()) continue;
+            return myContext->FClass2d(face).Perform(curve->Value((first + last) / 2.0)) == TopAbs_IN;
+        }
+        return false;
+    }
+
+    // False when it takes the kernel's own.
+    bool join_wires() {
+        if (myLoops.IsEmpty() || !myLoopsInternal.IsEmpty()) return false;
+        myAreas.Clear();
+        TopLoc_Location place;
+        const Handle(Geom_Surface) surface = BRep_Tool::Surface(myFace, place);
+        const double tolerance = BRep_Tool::Tolerance(myFace);
+        BRep_Builder builder;
+        TopTools_ListOfShape faces;
+        TopTools_IndexedMapOfShape holes;
+        TopTools_MapOfShape hole_edges;
+        for (const TopoDS_Shape& wire : myLoops) {
+            TopoDS_Face face;
+            builder.MakeFace(face, surface, place, tolerance);
+            builder.Add(face, wire);
+            bool hole = true;
+            for (TopoDS_Iterator edge(wire); edge.More() && hole; edge.Next())
+                hole = !hole_edges.Contains(edge.Value());
+            if (!hole || !is_hole(face)) {
+                faces.Append(face);
+                continue;
+            }
+            holes.Add(face);
+            for (TopoDS_Iterator edge(wire); edge.More(); edge.Next()) hole_edges.Add(edge.Value());
+        }
+        if (holes.IsEmpty()) {
+            myAreas.Append(faces);
+            return true;
+        }
+        const auto box_of = [](const TopoDS_Shape& face) {
+            Bnd_Box2d box;
+            BRepTools::AddUVBounds(TopoDS::Face(face), box);
+            return Bnd_Tools::Bnd2BVH(box);
+        };
+        BOPTools_Box2dTree tree;
+        tree.SetSize(holes.Extent());
+        for (int i = 1; i <= holes.Extent(); ++i) tree.Add(i, box_of(holes(i)));
+        tree.Build();
+        // The closest face around each hole.
+        NCollection_IndexedDataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher> around;
+        BOPTools_Box2dTreeSelector close;
+        close.SetBVHSet(&tree);
+        for (const TopoDS_Shape& face : faces) {
+            close.Clear();
+            close.SetBox(box_of(face));
+            close.Select();
+            for (const int i : close.Indices()) {
+                if (!inside(holes(i), TopoDS::Face(face))) continue;
+                TopoDS_Shape* other = around.ChangeSeek(holes(i));
+                if (!other) around.Add(holes(i), face);
+                else if (inside(face, TopoDS::Face(*other))) *other = face;
+            }
+        }
+        if (around.Extent() != holes.Extent()) return false;
+        TopTools_DataMapOfShapeListOfShape of;
+        for (int i = 1; i <= around.Extent(); ++i) {
+            if (!of.IsBound(around(i))) of.Bind(around(i), TopTools_ListOfShape());
+            of.ChangeFind(around(i)).Append(around.FindKey(i));
+        }
+        for (TopoDS_Shape& face : faces) {
+            if (const TopTools_ListOfShape* in = of.Seek(face))
+                for (const TopoDS_Shape& hole : *in)
+                    builder.Add(face, TopoDS_Iterator(hole).Value());
+            myAreas.Append(face);
+        }
+        return true;
+    }
+};
 
 class CutBuilder : public BOPAlgo_BOP {
 public:
@@ -40,6 +200,45 @@ public:
         : BOPAlgo_BOP(allocator) {}
 
 protected:
+    // Takes the faces with many wires from the kernel, and leaves it the others.
+    void BuildSplitFaces(const Message_ProgressRange& range) override {
+        NCollection_Vector<FaceBuilder> builders;
+        std::vector<std::pair<int, int>> taken;  // face, and its place in the kernel's table
+        for (int i = 0; i < myDS->NbSourceShapes(); ++i) {
+            TopTools_ListOfShape edges;
+            if (!split_edges(i, edges)) continue;
+            FaceBuilder& builder = builders.Appended();
+            builder.SetFace(TopoDS::Face(myDS->Shape(i)));
+            builder.SetShapes(edges);
+            builder.SetRunParallel(myRunParallel);
+            builder.remember(t_wires.get());
+            taken.push_back({i, myDS->ShapeInfo(i).Reference()});
+        }
+        BOPTools_Parallel::Perform(myRunParallel, builders);
+        for (const auto& [face, place] : taken) myDS->ChangeShapeInfo(face).SetReference(-1);
+        BOPAlgo_BOP::BuildSplitFaces(range);
+        for (const auto& [face, place] : taken) myDS->ChangeShapeInfo(face).SetReference(place);
+        if (HasErrors()) return;
+        for (int k = 0; k < builders.Length(); ++k) {
+            const TopoDS_Shape& face = myDS->Shape(taken[k].first);
+            TopTools_ListOfShape* parts = myImages.Bound(face, TopTools_ListOfShape());
+            for (TopoDS_Shape part : builders(k).Areas()) {
+                if (face.Orientation() == TopAbs_REVERSED) part.Orientation(TopAbs_REVERSED);
+                parts->Append(part);
+            }
+            myReport->Merge(builders(k).GetReport());
+        }
+    }
+
+    // Raises the tolerances of new edges and vertices to what their curves need. The kernel works
+    // that out for the whole result, and then leaves alone what the operands had already.
+    void PostTreat(const Message_ProgressRange& range) override {
+        const TopoDS_Shape whole = myShape;
+        if (myPaveFiller->NonDestructive()) myShape = with_new_edges(whole);
+        BOPAlgo_BOP::PostTreat(range);
+        myShape = whole;
+    }
+
     // Called once the faces are split and before the solids are rebuilt from them.
     void FillIn3DParts(TopTools_DataMapOfShapeShape& drafts,
                        const Message_ProgressRange& range) override {
@@ -89,6 +288,72 @@ protected:
 
 private:
     std::vector<std::vector<int>> new_vertices_;  // made where each shape meets another
+
+    // The edges that bound the parts of a face that the tools split, as the kernel lists them.
+    // False for a face that is better left to the kernel.
+    bool split_edges(int index, TopTools_ListOfShape& out) {
+        const BOPDS_ShapeInfo& info = myDS->ShapeInfo(index);
+        if (info.ShapeType() != TopAbs_FACE || !info.HasReference()) return false;
+        if (!myPaveFiller->NonDestructive()) return false;
+        const TopoDS_Face face = TopoDS::Face(info.Shape().Oriented(TopAbs_FORWARD));
+        if (face.NbChildren() < kManyWires) return false;
+        const BOPDS_FaceInfo& meets = myDS->FaceInfo(index);
+        if (!meets.PaveBlocksIn().Extent() && !meets.PaveBlocksSc().Extent()) return false;
+        for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+            const TopoDS_Edge& edge = TopoDS::Edge(ex.Current());
+            const TopAbs_Orientation way = edge.Orientation();
+            if (way != TopAbs_FORWARD && way != TopAbs_REVERSED) return false;
+            const TopTools_ListOfShape* parts = myImages.Seek(edge);
+            if (!parts) {
+                out.Append(edge);
+                continue;
+            }
+            if (BRep_Tool::Degenerated(edge) || BRep_Tool::IsClosed(edge, face)) return false;
+            for (TopoDS_Shape part : *parts) {
+                part.Orientation(way);
+                if (BOPTools_AlgoTools::IsSplitToReverseWithWarn(part, edge, myContext, myReport))
+                    part.Reverse();
+                out.Append(part);
+            }
+        }
+        for (const auto* blocks : {&meets.PaveBlocksIn(), &meets.PaveBlocksSc()})
+            for (int i = 1; i <= blocks->Extent(); ++i) {
+                const TopoDS_Shape& edge = myDS->Shape((*blocks)(i)->Edge());
+                out.Append(edge.Oriented(TopAbs_FORWARD));
+                out.Append(edge.Oriented(TopAbs_REVERSED));
+            }
+        return true;
+    }
+
+    // The faces of `whole` with a new edge or vertex, without the wires that have none.
+    TopoDS_Shape with_new_edges(const TopoDS_Shape& whole) const {
+        if (TopExp_Explorer(whole, TopAbs_EDGE, TopAbs_FACE).More()) return whole;
+        const auto is_new = [&](const TopoDS_Shape& shape) {
+            const int index = myDS->Index(shape);
+            return index < 0 || index >= myDS->NbSourceShapes();
+        };
+        BRep_Builder builder;
+        TopoDS_Compound out;
+        builder.MakeCompound(out);
+        for (TopExp_Explorer ex(whole, TopAbs_FACE); ex.More(); ex.Next()) {
+            const TopoDS_Face& face = TopoDS::Face(ex.Current());
+            TopoDS_Shape part = face.EmptyCopied();
+            bool any = false;
+            for (TopoDS_Iterator it(face); it.More(); it.Next()) {
+                bool keep = it.Value().ShapeType() != TopAbs_WIRE;
+                for (TopExp_Explorer e(it.Value(), TopAbs_EDGE); e.More() && !keep; e.Next()) {
+                    keep = is_new(e.Current());
+                    for (TopoDS_Iterator v(e.Current()); v.More() && !keep; v.Next())
+                        keep = is_new(v.Value());
+                }
+                if (!keep) continue;
+                builder.Add(part, it.Value());
+                any = true;
+            }
+            if (any) builder.Add(out, part);
+        }
+        return out;
+    }
 
     // The solids of `shapes`. False when two of one shape may meet: the kernel does not
     // intersect those with each other.
@@ -279,6 +544,10 @@ private:
 };
 
 }  // namespace
+
+CutMemory::CutMemory() : outer_(std::exchange(t_wires, std::make_shared<Wires>())) {}
+CutMemory::~CutMemory() { t_wires = std::move(outer_); }
+int CutMemory::classified() const { return t_wires->classified; }
 
 void CutOperation::Build(const Message_ProgressRange& range) {
     NotDone();

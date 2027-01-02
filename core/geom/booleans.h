@@ -41,7 +41,8 @@ TopoDS_Shape fuse(const TopoDS_Shape& a, const TopoDS_Shape& b);
 
 // Difference: a − b (BRepAlgoAPI_Cut). Removes b's material from a — the bore/pocket
 // op (a block minus a cylinder = a drilled hole). Empty shape on kernel failure.
-TopoDS_Shape cut(const TopoDS_Shape& a, const TopoDS_Shape& b);
+// `outward`: see fuse_unify.
+TopoDS_Shape cut(const TopoDS_Shape& a, const TopoDS_Shape& b, bool outward = false);
 
 // Multi-tool union: base ∪ tools[0] ∪ tools[1] ∪ … computed in ONE BOPDS pass
 // (BRepAlgoAPI_Fuse with SetArguments/SetTools). MUCH faster than folding the pairwise

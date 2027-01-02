@@ -987,6 +987,47 @@ TEST_CASE("CutOperation gives what the kernel's own cut gives, to the byte") {
     }
 }
 
+TEST_CASE("cuts in a row give the kernel's own result and remember the earlier holes") {
+    const auto text = [](const TopoDS_Shape& s) {
+        std::ostringstream out;
+        BRepTools::Write(s, out);
+        return out.str();
+    };
+    // Round and square holes through a plate, blind ones from above and, last, ones that run
+    // into the others, into the rim and into each other.
+    std::vector<TopoDS_Shape> tools;
+    for (int i = 0; i < 24; ++i) {
+        const double x = 10.0 * (i % 6) + 10, y = 10.0 * (i / 6) + 10;
+        if (i % 3 == 1) tools.push_back(geom::make_box_at(x - 2, y - 3, -1, 4, 6, 20));
+        else tools.push_back(cylinder_z(gp_Pnt(x, y, i % 3 ? 5 : -1), 3.0, 20.0));
+    }
+    const std::size_t apart = tools.size();
+    for (const auto& [x, y] : {std::pair{15.0, 12.0}, {0.0, 20.0}, {33.0, 41.0}, {70.0, 50.0}})
+        tools.push_back(cylinder_z(gp_Pnt(x, y, -1), 4.0, 20.0));
+    TopoDS_Shape ours = geom::make_box_at(0, 0, 0, 70, 50, 8), kernel = ours;
+    const geom::CutMemory memory;
+    const auto cut = [](BRepAlgoAPI_Cut&& op, const TopoDS_Shape& body, const TopoDS_Shape& tool) {
+        TopTools_ListOfShape target, tools;
+        target.Append(body);
+        tools.Append(tool);
+        op.SetArguments(target);
+        op.SetTools(tools);
+        op.SetNonDestructive(Standard_True);
+        op.Build();
+        REQUIRE(op.IsDone());
+        return op.Shape();
+    };
+    for (std::size_t i = 0; i < tools.size(); ++i) {
+        CAPTURE(i);
+        ours = cut(geom::CutOperation(), ours, tools[i]);
+        kernel = cut(BRepAlgoAPI_Cut(), kernel, tools[i]);
+        CHECK(text(ours) == text(kernel));
+        // The outline, the plug and the hole for each cut and side, and not every earlier hole.
+        if (i + 1 == apart) CHECK(memory.classified() < 4 * static_cast<int>(apart));
+    }
+    CHECK(memory.classified() > 0);
+}
+
 TEST_CASE("faces_valid finds one bad face among many") {
     std::vector<TopoDS_Face> faces;
     for (int i = 0; i < 100; ++i)
