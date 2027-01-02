@@ -288,7 +288,8 @@ def test_bearings_and_fasteners_use_record_geometry_and_close_documents(isolated
     results = thumbs.resolve_previews(items)
     assert all(r["ok"] and r["data"] == PNG and r["provenance"] == "cad_render" for r in results)
     assert {tuple(sorted(params.items())) for method, params in calls if method == "parts_make"} == {
-        (("family", "bearing"), ("size", "623")), (("family", "shcs"), ("size", "M5"))}
+        (("family", "bearing"), ("internal", True), ("size", "623")),
+        (("family", "shcs"), ("internal", True), ("size", "M5"))}
     assert sum(method == "doc_close" for method, _ in calls) == 2
     assert all(params["doc_id"] == "preview-doc" for method, params in calls if method == "doc_close")
 
@@ -315,7 +316,7 @@ def test_imported_cad_renders_and_file_changes_invalidate_cache(isolated, tmp_pa
     assert thumbs.resolve_previews([item])[0]["ok"]
     assert sum(method == "part_import_file" for method, _ in calls) == 1
     assert next(params for method, params in calls if method == "part_import_file") == {
-        "path": str(model), "as_solid": extension == ".stl"}
+        "path": str(model), "as_solid": extension == ".stl", "internal": True}
     model.write_bytes(b"changed local model")
     assert thumbs.resolve_previews([item])[0]["ok"]
     assert sum(method == "part_import_file" for method, _ in calls) == 2
@@ -358,6 +359,7 @@ def test_parametric_recipe_creates_real_native_document(isolated, monkeypatch):
     monkeypatch.setattr(core_bridge, "call", call)
     assert thumbs.resolve_previews([_item("motion:collar", "")])[0]["provenance"] == "cad_render"
     assert [method for method, _ in calls] == ["doc_new", "doc_apply_ops", "doc_render_png", "doc_close"]
+    assert calls[0][1]["internal"] is True
     assert len(calls[1][1]["ops"]) == 2
 
 
@@ -382,6 +384,7 @@ def test_new_parametric_placement_builders_are_discovered(isolated, monkeypatch)
     result = thumbs.resolve_previews([_item(record["part_id"], "")])[0]
     assert result["ok"] and result["provenance"] == "cad_render"
     assert [method for method, _ in calls] == ["doc_new", "doc_apply_ops", "doc_render_png", "doc_close"]
+    assert calls[0][1]["internal"] is True
 
 
 def test_new_native_placement_kinds_render_only_new_documents(isolated, monkeypatch):
@@ -404,7 +407,7 @@ def test_new_native_placement_kinds_render_only_new_documents(isolated, monkeypa
     result = thumbs.resolve_previews([_item(record["part_id"], "")])[0]
     assert result["ok"] and result["provenance"] == "cad_render"
     assert [method for method, _ in calls] == ["doc_list", "part_place", "doc_render_png", "doc_close"]
-    assert calls[1][1]["record"]["params"] == {"length_mm": 100}
+    assert calls[1][1]["record"]["params"] == {"length_mm": 100} and calls[1][1]["internal"] is True
     assert calls[-1][1]["doc_id"] == "new-part"
 
 

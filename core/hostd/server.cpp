@@ -1732,9 +1732,9 @@ json Server::dispatch(ClientConn& c, const std::string& method, json params,
         // ATTRIBUTION (doc.changed/doc.opened user stamps, _foreign_edits) uses
         // hello-declared display metadata: the web gateway multiplexes many real
         // tenants through one uid, so the credential cannot distinguish writers
-        // there (01117f2d). Absent/blank hello.user falls back to the credential.
-        c.userId = authenticatedPeerIdentity(c);
-        c.userDisplay = c.userId;
+        // there (01117f2d). Both stay empty when hello names nobody (contracts/doc_ops.md):
+        // an account id in their place made the GUI announce its own workers' edits as
+        // somebody else's.
         if (const auto user = params.value("user", json::object()); user.is_object()) {
             if (const std::string id = user.value("id", std::string()); !id.empty())
                 c.userId = id;
