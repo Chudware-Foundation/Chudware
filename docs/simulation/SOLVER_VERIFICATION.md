@@ -877,19 +877,19 @@ straight. A post of 10 x 10 x 200 mm between a base and a block that can only mo
 
 A version between two releases said 2.46 for the last row. A post of 20 x 20 x 300 mm between such blocks gives 2.48 free to slide and 9.58 with friction on
 33,000 unknowns, and 2.48 and 9.57 on 711,000. There the check takes 18 s of 37, and 52 s of 147 with friction. The loose post of 300 mm from the table above gives 3.49 to 3.50 with friction from 0.02 to 0.3, and 3.49 without. Checked by
-`services/mcp/test_end_to_end_theory_live.py::test_friction_decides_how_a_loose_post_buckles`.
+`services/mcp/test_buckling_and_sheets_live.py::test_friction_decides_how_a_loose_post_buckles`.
 
 **A part that lies loose** on a face slides off as soon as that face tilts. With nothing but that small spring to hold it, the check finds this as a shape of its own, whose factor
 grows with the root of the spring. Ten times the spring then gives 3.2 times the factor, where buckling grows by less than 0.1. Such a slide is a motion that the study leaves out
 and names in the warning `free_motion`, so the check goes on with the parts not sliding, and the warning says that. A strip of 20 x 2 mm with a loose block on its end read 0.011
 for a load that it carries with a safety factor of 3.3. A block that lies loose on a post of 10 x 10 x 200 mm buckles with it at the load of a post of 210 mm, within 2 %. A post that
 slides between its end blocks keeps the 1.215 of the table. Checked by
-`services/mcp/test_end_to_end_theory_live.py::test_a_loose_block_that_can_slide_off_is_not_taken_for_buckling`.
+`services/mcp/test_buckling_and_sheets_live.py::test_a_loose_block_that_can_slide_off_is_not_taken_for_buckling`.
 
 **In a load cycle** each end counts. A load that pulls a post and then reverses pushes it as hard, and `K x = −λ G x` has the factor for that with the same matrix. The warning names the
 end that comes closest, and where it reaches 1 no life is given. A post of 10 x 10 x 300 mm under 7 kN, pulled first and then pushed, says 0.653 (Euler 0.653), and with a push of 0.4 times
 the pull 1.63. Until January 2, 2027 it got a life and no warning. Checked by
-`services/mcp/test_end_to_end_theory_live.py::test_a_load_cycle_says_when_either_end_buckles_the_part`.
+`services/mcp/test_buckling_and_sheets_live.py::test_a_load_cycle_says_when_either_end_buckles_the_part`.
 
 **Before a gap closes** a part stands without the help of what it touches later. The same solve gives the movement of the parts as they stand then, and with it the load at which
 the first gap closes. Where they buckle at a lower load than that, this factor counts. A post of 8 x 8 x 200 mm with a cap of 10 mm, which comes to rest on a sleeve around the post
@@ -1624,7 +1624,7 @@ table between its walls at 0.1 MPa, against the exact strip with the push of the
 
 So the walls are pulled where the linear result has them pushed. A part that the heat alone bends until it stretches gets no figures. Nearer to buckling than three times
 the load `near_buckling` speaks alone, as without heat: the strip 8 °C warmer is at 2.6. Checked by
-`services/mcp/test_end_to_end_theory_live.py::test_heat_changes_how_far_a_thin_part_moves`.
+`services/mcp/test_buckling_and_sheets_live.py::test_heat_changes_how_far_a_thin_part_moves`.
 
 **With contact and no bolts** a sheet can still be held by its supports while another part presses on it. Parts that only touch slide on each other as the sheet stretches, so the check
 lets them, and says nothing where that alone changes the movement by more than 5 %. The strip of the table, pressed in its middle by a loose block 10 mm long, against the exact
@@ -1640,7 +1640,7 @@ A small gap that closes does not matter: with 0.05 mm below the block the 400 N 
 that depends on the way there, and the 5 % rule leaves the figures out.
 
 A cover that lies on its supports without bolts can pull on them with no more than the friction there. That pull is not given. Checked by
-`services/mcp/test_end_to_end_theory_live.py::test_a_strip_that_a_block_presses_on_stretches_too`.
+`services/mcp/test_buckling_and_sheets_live.py::test_a_strip_that_a_block_presses_on_stretches_too`.
 
 **Frequencies under such a load.** A sheet that stretches is stiffer, and a frequency study with a steady load did not know that. It now finds `w = a u + a² v` in the same way and takes
 the modes about the part as it really stands: `K = ∫ B(w)ᵀ C B(w) + ∇Nᵀ S ∇N`, with `B(w)` the strain of a small movement on top of `w` and `S = C(ε(w) + η(w) − αΔT)`. The strip between its
@@ -1658,7 +1658,7 @@ walls, against small vibrations about the exact sagged strip. First frequency:
 | 0.02 MPa | 15 °C | 535.7 Hz | 525.9 | 296.6 |
 
 The second and third are within 2 % too. Not for a part that turns. The stress that a vibration study adds from the steady load, and what its supports carry of it, stay those of the
-linear solve. Checked by `services/mcp/test_end_to_end_theory_live.py::test_a_sheet_that_a_load_stretches_vibrates_faster`.
+linear solve. Checked by `services/mcp/test_buckling_and_sheets_live.py::test_a_sheet_that_a_load_stretches_vibrates_faster`.
 
 **With friction that is solved for** the feet slide outwards a little in the linear solve, and the pull of the lid goes against that, so they grip again. The pull is therefore solved with
 everything gripping that touches, and each clamped face has to hold all of it. The lid of the table at 0.1 MPa on one M5 bolt at each end pulls with 799 N (CalculiX):
@@ -1669,9 +1669,9 @@ everything gripping that touches, and each clamped face has to hold all of it. T
 | 0.2 | 16 N | 784 N | 78 | 1.61 |
 | 0.1 | 21 N | 797 N | 29 | 0.79: it slides |
 
-Checked by `services/mcp/test_end_to_end_theory_live.py::test_the_bolts_of_a_thin_lid_have_to_hold_its_pull`. The stress and the sliding shown are still those of the linear solve.
+Checked by `services/mcp/test_buckling_and_sheets_live.py::test_the_bolts_of_a_thin_lid_have_to_hold_its_pull`. The stress and the sliding shown are still those of the linear solve.
 
-To run it again: `test_fea_buckling`; `test_end_to_end_theory_live.py -k "really_moves or thin_lid"`.
+To run it again: `test_fea_buckling`; `test_buckling_and_sheets_live.py`.
 
 **Nearly incompressible material.** Displacement error with the same number of nodes:
 
