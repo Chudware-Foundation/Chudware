@@ -284,7 +284,7 @@ mesh of the samples and the search index.
 Later the field was written from the arrays of the mesh, without a packet beside them. Refinement now lists only the
 triangles that it splits, 13,000 of 813,000 on this plate, and the set of counted edges holds 4 bytes for an entry instead of
 8, in a table that fits. The search trees are made of the samples themselves, so no second copy of those is needed. In
-the daemon this plate now peaks 153 to 158 MB above its start instead of 180 to 214.
+the daemon this plate now peaks 153 to 161 MB above its start instead of 180 to 214.
 
 ### Long feature history
 
@@ -958,13 +958,13 @@ Both sides now keep the vertices and the triangles' indices alone. Python works 
 centres of a triangle where a check reads them, in blocks, and keeps an area and the slope of every triangle. The engine
 measures the raw mesh as if each triangle had three vertices of its own (`measure_mesh_thickness`). It reads those corners
 from the mesh and stores only the points that refinement adds. Peaks above the start, in separate processes, with the
-processor time of both; two to three runs each in turns:
+processor time of both; three runs each in turns:
 
 | `dfm_check` | Engine before | now | Python before | now | CPU s before | now |
 |---|---:|---:|---:|---:|---:|---:|
 | 600 components, FDM | 290-293 MB | 138-141 MB | 584 MB | 342-345 MB | 8.3-10.7 | 6.7-8.2 |
-| plate with 1,600 holes, FDM | 194-243 MB | 84-99 MB | 290-294 MB | 203 MB | 3.8-5.0 | 4.2-5.1 |
-| plate with 1,600 holes, milling | 67-78 MB | 36-45 MB | 47-51 MB | 30-31 MB | 1.6-2.6 | 2.0-2.4 |
+| plate with 1,600 holes, FDM | 194-243 MB | 84-99 MB | 290-294 MB | 203-205 MB | 3.8-5.0 | 4.2-5.1 |
+| plate with 1,600 holes, milling | 67-78 MB | 36-50 MB | 47-51 MB | 30-36 MB | 1.6-2.6 | 2.0-2.4 |
 
 The replies are the same to the last bit for 211 generated parts and assemblies, 16 imported models and 150 raw meshes, among
 them open, inverted and self-crossing ones. NumPy adds pairs of numbers, and differently for each length of an array, so a sum
