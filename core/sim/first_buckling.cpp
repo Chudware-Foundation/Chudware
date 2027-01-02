@@ -16,10 +16,12 @@ namespace {
 constexpr double kSettled = 1e-4;  // the relative change of the factor in the last step
 constexpr int kLeast = 8;          // steps before a factor can count as settled
 constexpr int kLook = 12;          // steps after which one above kFar is given up
+constexpr double kNoMatter = 30.0;  // above this factor no verdict changes, and after kLook steps a hundredth in the last one is settled enough
 
 // Whether to stop after `step`, with the highest 1 / factor before and after it.
 bool done(int step, double before, double now) {
-    return (step >= kLeast && now > 0.0 && now - before <= kSettled * now) || (step >= kLook && now < 1.0 / PressedPart::kFar);
+    if (step >= kLook && (now < 1.0 / PressedPart::kFar || (now < 1.0 / kNoMatter && now - before <= 0.01 * now))) return true;
+    return step >= kLeast && now > 0.0 && now - before <= kSettled * now;
 }
 
 double factor_of(double highest) {

@@ -838,6 +838,9 @@ lower factor, not invent one. At `λ₁ ≤ 1` no safety factor is given. Below 
 says by how much it can grow. A force beside the axis of a column bends it `sec(π/2 √x)` times as much with `x = 1/λ₁`, which is at most
 `(1 + 0.273 x)/(1 − x)`.
 
+The search ends once its factor changes by less than 1e-4 in a step. Above 30 no verdict depends on the factor, so there a change of 1 % is enough, after 13 steps at the least. Such
+a factor can be some 3 % high. On a sheet of 150,000 elements whose first shape lies at 100 times the load this takes a static study from 45 s to 33 s.
+
 **With contact and bolts** the stress does not grow with the load: tight bolts press before there is any, and a gap that closes changes the way the load goes. A small
 movement sideways leaves the faces that press on each other in touch, so the stiffness at the solved load is `K` with the springs of those faces and of the bolts. Let
 `G` belong to all stress there and `G'` to the stress of more load alone, with `m` and `l` the lowest factors of `K + m G` and `K + l G'`. For every shape
@@ -1999,6 +2002,8 @@ The rest is the metal just outside the bolt, and its stress still rises with a f
 the clamp. With the clamp 2.5 mm from the nut the same joint read 180, 137 and 173 MPa with elements of 2.4, 1.6 and 1.3 mm, and with 1 mm between them 275 and 175.
 No stated error covers that. So where the reading starts in the cone of metal that the bolt presses together, the result gives none and
 says with `clamp_beside_bolt` to hold the part farther away. With 8 mm between clamp and nut, a little less than the plates are thick, it gives one again.
+A vibration study takes the squeeze of the bolt off before it reads the clamp. Shaken with 5 g, the joint with 1 mm between clamp and nut reads 259, 247 and 258 MPa with elements of 4,
+3 and 2.3 mm, inside the error it states, so it needs no such warning.
 
 To run it again: `test_fatigue`, "an arm bent over a sharp edge is judged by the stress beside it", and
 `services/mcp/test_fea_contact_live.py::test_the_edge_that_a_bolted_plate_bends_over_is_set_aside` and `::test_a_clamp_right_beside_a_bolt_gives_no_mesh_error`.
