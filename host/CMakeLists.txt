@@ -1282,7 +1282,8 @@ add_executable(test_async_rpc
   tests/test_async_rpc.cpp)
 target_include_directories(test_async_rpc PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src
-  ${CMAKE_CURRENT_SOURCE_DIR}/../services/worker)
+  ${CMAKE_CURRENT_SOURCE_DIR}/../services/worker
+  ${CMAKE_CURRENT_SOURCE_DIR}/../core)
 target_link_libraries(test_async_rpc PRIVATE nlohmann_json::nlohmann_json)
 find_package(Threads REQUIRED)
 target_link_libraries(test_async_rpc PRIVATE Threads::Threads)
@@ -1870,6 +1871,18 @@ target_link_libraries(test_sim_topology PRIVATE nlohmann_json::nlohmann_json)
 set_target_properties(test_sim_topology PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_sim_topology COMMAND test_sim_topology
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+# Feature history of an assembly's parts, read from their files. The test stands in for anim.cpp.
+add_executable(test_feature_tree_nested
+  src/ui/feature_tree_nested.cpp
+  tests/test_feature_tree_nested.cpp)
+target_include_directories(test_feature_tree_nested PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/../core ${imgui_SOURCE_DIR})
+target_link_libraries(test_feature_tree_nested PRIVATE nlohmann_json::nlohmann_json chudware_host_miniz)
+set_target_properties(test_feature_tree_nested PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_feature_tree_nested COMMAND test_feature_tree_nested
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 add_executable(test_loose_note tests/test_loose_note.cpp)

@@ -23,6 +23,7 @@
 
 #include <nlohmann/json.hpp>
 #include <TopoDS_Shape.hxx>
+#include "doc/geometry_text.h"  // kMaxEditableEntryBytes, kMaxGeometryTextBytes
 #include "doc/native_policy.h"
 #include "util/byte_pieces.h"
 
@@ -74,8 +75,6 @@ StepPlusDoc stepplus_open(const std::string& path, std::vector<std::uint8_t>* pa
 // Use stepplus_open for editable sessions so unknown entries survive a later save.
 nlohmann::json stepplus_read_document(const std::string& path);
 StepPlusDoc stepplus_open_component(const std::string& path);
-// The most an entry of these containers may hold, apart from stored geometry caches.
-inline constexpr std::size_t kMaxEditableEntryBytes = 64u * 1024u * 1024u;
 
 // Shared editable-container machinery used by .step+ and standalone .draw+.
 // `container` is the exact meta.json identity (for example "aicad.draw+/1");
@@ -90,6 +89,10 @@ StepPlusDoc editable_container_open(const std::string& path,
                                     const std::string& format_name);
 // Canonical document.json bytes used by every editable container and nested source.
 std::string editable_document_json(const nlohmann::json& doc);
+
+// Refuse a document whose own text is above the limit of an archive entry, as stepplus_save does,
+// before a save builds the rest of the file.
+void require_savable_size(const nlohmann::json& doc);
 
 // Metadata-only inspection and copy-only relocation of native files. Never compiles
 // geometry or registers a session. Relocation preserves authored data and invalidates

@@ -14,6 +14,7 @@
 
 #include "miniz.h"
 #include "anim.h"
+#include "doc/geometry_text.h"
 #include "../core/doc_mirror.h"
 
 namespace ui {
@@ -88,19 +89,24 @@ void deriveFeatures(NestedDocument& document) {
     }
 }
 
-bool readZipEntry(const std::string& zipPath, const char* entry, std::string& out) {
+// document.json of a native file, within the limits the engine reads it under.
+bool readDocument(const std::string& zipPath, std::string& out) {
     mz_zip_archive zip;
     std::memset(&zip, 0, sizeof(zip));
     if (!mz_zip_reader_init_file(&zip, zipPath.c_str(), 0)) return false;
     bool ok = false;
-    const int index = mz_zip_reader_locate_file(&zip, entry, nullptr, 0);
-    if (index >= 0) {
-        size_t size = 0;
-        void* data = mz_zip_reader_extract_to_heap(&zip, static_cast<mz_uint>(index), &size, 0);
-        if (data) {
-            out.assign(static_cast<const char*>(data), size);
-            mz_free(data);
-            ok = true;
+    const int index = mz_zip_reader_locate_file(&zip, "document.json", nullptr, 0);
+    mz_zip_archive_file_stat stat;
+    if (index >= 0 && mz_zip_reader_file_stat(&zip, static_cast<mz_uint>(index), &stat)) {
+        namespace doc = chudware::doc;
+        const mz_uint64 size = stat.m_uncomp_size;
+        if (size > 0 && stat.m_comp_size > 0 &&
+            size <= mz_uint64{doc::kMaxEditableEntryBytes} + doc::kMaxGeometryTextBytes &&
+            size / stat.m_comp_size <= doc::document_compression_limit(size)) {
+            out.resize(static_cast<size_t>(size));
+            ok = mz_zip_reader_extract_to_mem(&zip, static_cast<mz_uint>(index), out.data(), out.size(), 0) &&
+                 (size <= doc::kMaxEditableEntryBytes ||
+                  doc::document_fits(size, doc::geometry_text_bytes_in(out)));
         }
     }
     mz_zip_reader_end(&zip);
@@ -179,7 +185,7 @@ NestedDocument parseTree(const std::string& absPath, const nlohmann::json& tree)
 
 NestedDocument parseDocument(const std::string& absPath) {
     std::string documentJson;
-    if (!readZipEntry(absPath, "document.json", documentJson)) {
+    if (!readDocument(absPath, documentJson)) {
         NestedDocument result;
         result.path = absPath;
         result.fileName = fs::path(absPath).filename().string();
@@ -196,7 +202,8 @@ NestedDocument parseDocument(const std::string& absPath) {
         return result;
     }
     try {
-        return parseTree(absPath, nlohmann::json::parse(documentJson));
+        // The geometry of an import can be most of the document, and no row shows it.
+        return parseTree(absPath, chudware::doc::parse_document(documentJson, /*keep_geometry=*/false));
     } catch (const std::exception& e) {
         NestedDocument result;
         result.path = absPath;

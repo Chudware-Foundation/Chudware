@@ -404,7 +404,8 @@ private:
         if (method == "doc_new")
             return json{{"doc_id", "doc-cpp00000003"}, {"client_id", clientId}};
         if (method == "doc_activate")
-            return json{{"doc_id", "doc-cpp00000002"}, {"revision", 1}, {"tree", json::object()}};
+            return json{{"doc_id", "doc-cpp00000002"}, {"revision", 1}, {"tree", json::object()},
+                        {"omits_geometry_text", params.value("omit_geometry_text", false)}};
         if (method == "sim_mesh") {
             bump(meshesServed_);
             return json{{"ok", true}, {"mesh", "preview"}};
@@ -701,6 +702,7 @@ static void silentTopologySolveStaysPending(FakeHostd& hostd) {
                                    activated, activateErr, 5000);
     CHECK(activateOk);
     CHECK(activated.is_object() && activated.value("revision", 0) == 1);
+    CHECK(activated.value("omits_geometry_text", false));  // asked for with every such call of the app
     CHECK(!simDone.load());  // the GUI call finished while the solve was still pending
 
     job.join();

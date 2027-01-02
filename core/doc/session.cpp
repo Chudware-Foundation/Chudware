@@ -1288,12 +1288,12 @@ json doc_tree(const std::string& doc_id, const json& keys) {
     DocLock lk;
     Session& s = require_session(doc_id);
     const auto tree = [&]() -> json {
-        if (!keys.is_array()) return s.doc;
+        if (!keys.is_array()) return reply_tree(s.doc);
         json some = json::object();
         for (const json& key : keys)
             if (key.is_string())
                 if (const auto it = s.doc.find(key.get<std::string>()); it != s.doc.end()) some[it.key()] = *it;
-        return some;
+        return reply_tree(some);
     };
     if (s.is_assembly()) {
         AssemblySourceScope source_scope(assembly_sources_for_session(s));
@@ -1708,7 +1708,7 @@ static json mesh_ref_commit(Session& s, json refs) {
     s.dirty = true;
     if (warm) s.compiled_rev = s.revision;
     json response = warm ? ops_response(s, *s.compiled, json::object(), true)
-                         : json{{"revision", s.revision}, {"tree", s.doc}};
+                         : json{{"revision", s.revision}, {"tree", reply_tree(s.doc)}};
     response["doc_id"] = s.doc_id;
     response["ok"] = true;
     return response;
@@ -2201,8 +2201,9 @@ json doc_checkpoint(const std::string& doc_id) {
     DocLock lk;
     Session& s = require_session(doc_id);
     const std::string cid = new_checkpoint_id();
-    const auto* previous = s.checkpoints.empty() ? nullptr : &s.checkpoints.rbegin()->second;
-    s.checkpoints.emplace(cid, JsonSnapshot(s.doc.dump(), previous));
+    const auto* previous = s.checkpoints.empty() ? newest_snapshot(s)
+                                                  : &s.checkpoints.rbegin()->second;
+    s.checkpoints.emplace(cid, JsonSnapshot(document_json(s.doc), previous));
     // Cap retained PM-cancel snapshots. Checkpoint ids are zero-padded monotonic
     // hex, so the map's own key order IS mint order — erasing begin() drops the
     // oldest. Bounds the leak from the commit path, which never frees its snapshot.

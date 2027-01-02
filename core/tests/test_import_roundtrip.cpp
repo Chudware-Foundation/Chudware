@@ -29,6 +29,9 @@
 #endif
 #include <vector>
 #include <miniz.h>
+#if defined(__linux__) && defined(__GLIBC__)
+#  include <malloc.h>
+#endif
 
 #include <BRepAdaptor_Curve.hxx>
 #include <GCPnts_AbscissaPoint.hxx>
@@ -76,6 +79,7 @@
 #include <TopLoc_Location.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_MapOfShape.hxx>
+#include <UnitsMethods_LengthUnit.hxx>
 #include <XCAFApp_Application.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
@@ -810,6 +814,77 @@ TEST_CASE("saving and exporting a plate with very many holes compares no two of 
 #endif
 }
 
+// geometry.step is written without the kernel's graph of its entities and its second copy of the
+// text, which took more memory than the rest together.
+TEST_CASE("the STEP snapshot of a save is the kernel's file in much less memory") {
+    namespace doc = chudware::doc;
+    const auto kernel = [](const std::vector<TopoDS_Shape>& units, bool assembly) {
+        STEPControl_Writer writer;
+        doc::isolate_step_writer(writer);
+        DESTEP_Parameters params;
+        params.WriteSchema = DESTEP_Parameters::WriteMode_StepSchema_AP214IS;
+        params.WriteUnit = UnitsMethods_LengthUnit_Millimeter;
+        if (assembly) REQUIRE(doc::transfer_step_assembly(writer, params, units));
+        for (std::size_t i = 0; !assembly && i < units.size(); ++i) {
+            doc::choose_step_preparation(writer, {units[i]});
+            REQUIRE(writer.Transfer(units[i], STEPControl_AsIs, params, i + 1 == units.size()) ==
+                    IFSelect_RetDone);
+        }
+        std::ostringstream out;
+        REQUIRE(writer.WriteStream(out) == IFSelect_RetDone);
+        return out.str();
+    };
+    // Without the time and the numbers that the kernel counts through the life of the process.
+    const auto comparable = [](std::string step) {
+        const auto time = step.find("','", step.find("FILE_NAME(")) + 3;
+        step.erase(time, step.find('\'', time) - time);
+        for (const std::string name : {"'Product ", "OCCURRENCE('"})
+            for (auto at = step.find(name); at != std::string::npos; at = step.find(name, at + 1)) {
+                const auto number = at + name.size();
+                step.erase(number, step.find('\'', number) - number);
+            }
+        return step;
+    };
+    gp_Trsf aside;
+    aside.SetTranslation(gp_Vec(50, 0, 0));
+    const TopoDS_Shape plate = drilled_plate(3), box = BRepPrimAPI_MakeBox(4, 5, 6).Shape();
+    const TopoDS_Shape face = TopExp_Explorer(box, TopAbs_FACE).Current();
+    const TopoDS_Shape moved = box.Moved(TopLoc_Location(aside));
+    for (const auto& units : std::vector<std::vector<TopoDS_Shape>>{
+             {box}, {plate, box}, {face}, {box, face, moved}})
+        CHECK((comparable(doc::stepplus_geometry_step_bytes(units)) == comparable(kernel(units, false))));
+    CHECK((comparable(doc::stepplus_geometry_step_bytes({box, plate, moved}, true)) ==
+           comparable(kernel({box, plate, moved}, true))));
+    CHECK(doc::stepplus_geometry_step_bytes({}).empty());
+    CHECK(doc::stepplus_geometry_step_bytes({TopoDS_Shape()}).empty());
+
+    const TopoDS_Shape large = drilled_plate(60);
+    std::string ours, theirs;
+#if defined(__linux__) && defined(__GLIBC__)
+    const auto added_mb = [](const auto& work) {
+        const auto kept_mb = [](const std::string& name) {
+            std::ifstream status("/proc/self/status");
+            for (std::string line; std::getline(status, line);)
+                if (line.rfind(name, 0) == 0) return std::stod(line.substr(name.size())) / 1024;
+            return 0.0;
+        };
+        malloc_trim(0);
+        std::ofstream("/proc/self/clear_refs") << 5;  // forget the peak so far
+        const double before = kept_mb("VmRSS:");
+        work();
+        return kept_mb("VmHWM:") - before;
+    };
+    const double ours_mb = added_mb([&] { ours = doc::stepplus_geometry_step_bytes({large}); });
+    const double kernel_mb = added_mb([&] { theirs = kernel({large}, false); });
+    MESSAGE("MB added: " << ours_mb << ", by the kernel's writer " << kernel_mb);
+    CHECK(ours_mb < 0.7 * kernel_mb);
+#else
+    ours = doc::stepplus_geometry_step_bytes({large});
+    theirs = kernel({large}, false);
+#endif
+    CHECK((comparable(ours) == comparable(theirs)));
+}
+
 TEST_CASE("STEP writers of several threads do not change each other's settings") {
     // Two square holes that meet in one corner. Only the kernel's SplitCommonVertex, which every
     // writer runs unless told otherwise, gives each of them a corner of its own.
@@ -1321,6 +1396,48 @@ TEST_CASE("saved .step+ survives source deletion; open/import route by extension
     fs::remove(native);
 }
 
+// A closed mesh of 40,000 triangles makes a document this large. A box with text after it does too, without
+// the minutes and the memory of the mesh.
+TEST_CASE("a part whose imported geometry makes its document larger than 64 MiB is saved and opens again") {
+    using namespace chudware::doc;
+    std::string text;
+    double height = 30.0;
+    // Without the padding of base64 more can follow. The kernel reads to the end of the shape.
+    do text = shape_to_brep_b64(BRepPrimAPI_MakeBox(10.0, 20.0, height += 0.125).Shape());
+    while (text.back() == '=');
+    text.reserve(68'000'000);
+    std::uint64_t state = 1;
+    while (text.size() < 68'000'000 - 4) {
+        state = state * 6364136223846793005u + 1442695040888963407u;
+        for (int i = 0; i < 4; ++i)
+            text += "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[state >> (58 - 6 * i) & 63];
+    }
+    const std::string id = doc_new("part", "LargeImport").at("doc_id");
+    json params = {{"source_path", "gone.step"}, {"format", "step"}, {"embedded_bodies", 1}};
+    params["embedded_brep"] = text;
+    doc_apply_ops(id, -1, json::array({{{"op", "add_feature"},
+        {"feature", {{"type", "import"}, {"name", "Scan"}, {"params", std::move(params)}}}}}), false);
+    const fs::path path = tmp("large_document.step+"), snapshot = tmp("large_document_recovery.step+");
+    doc_save(id, snapshot.string(), /*preserve_path=*/true);  // what an autosave writes
+    doc_save(id, path.string());
+    doc_close(id);
+    for (const auto& file : {path, snapshot}) {
+        mz_zip_archive zip{};
+        REQUIRE(mz_zip_reader_init_file(&zip, file.string().c_str(), 0));
+        mz_zip_archive_file_stat stat{};
+        REQUIRE(mz_zip_reader_file_stat(&zip, mz_zip_reader_locate_file(&zip, "document.json", nullptr, 0), &stat));
+        CHECK(stat.m_uncomp_size > 64u * 1024u * 1024u);
+        mz_zip_reader_end(&zip);
+        const json opened = doc_open(file.string(), true);
+        const std::string again = opened.at("doc_id");
+        CHECK(body_count(opened) == 1);
+        CHECK(opened.at("exact").at("volume_mm3").get<double>() == doctest::Approx(200.0 * height));
+        CHECK((opened.at("tree").at("features").at(0).at("params").at("embedded_brep") == text));
+        doc_close(again);
+        fs::remove(file);
+    }
+}
+
 TEST_CASE("modern SolidWorks part becomes native geometry and meshes with Polyhedral-FEA") {
     using chudware::doc::doc_import_file;
     using chudware::doc::doc_open;
@@ -1654,11 +1771,11 @@ TEST_CASE("a mesh whose body does not fit in the free memory is refused before i
         Probe probe([] { return governor::HostMem{8 * kGb, 2 * kGb}; });
         if (governor::free_bytes() != 2 * kGb) return;  // limited from outside, or switched off
         MeshMemory one;
-        CHECK_FALSE(refused(one, 50'000));
+        CHECK_FALSE(refused(one, 100'000));  // measured: 1.7 GB with the autosave after it
         CHECK(refused(one, 1'000'000));  // the same mesh, counted again
-        CHECK_FALSE(refused(one, 50'000));
+        CHECK_FALSE(refused(one, 100'000));
         one.next_mesh();
-        CHECK(refused(one, 50'000));  // two such bodies do not fit
+        CHECK(refused(one, 100'000));  // two such bodies do not fit
         const char* set = std::getenv("CHUDWARE_GOVERNOR");
         const std::string previous = set ? set : "";
         chudware::test::setOrUnsetEnvironment("CHUDWARE_GOVERNOR", "0");
@@ -1668,7 +1785,7 @@ TEST_CASE("a mesh whose body does not fit in the free memory is refused before i
     }
     Probe probe([] { return governor::HostMem{8 * kGb, kGb / 4}; });
     REQUIRE(governor::free_bytes() == kGb);  // what a small import may always try
-    const auto torus = torus_mesh(160, 160);
+    const auto torus = torus_mesh(200, 200);
     const std::uint64_t before = governor::process_rss_bytes();
     const std::clock_t started = std::clock();
     MeshMemory memory;

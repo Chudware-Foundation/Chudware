@@ -1391,3 +1391,13 @@ with the memory that is free (`governor::free_bytes`).
 - STL, OBJ and PLY files then open as a mesh reference, as in that section, and the `warnings` entry
   states both figures. All other formats that hold meshes fail with `mesh_too_large`.
 - `CHUDWARE_GOVERNOR=0` switches the estimate off.
+
+## Imports too large for a file (append-only, 2027-01-02)
+
+A file holds at most `kMaxGeometryTextBytes` (960 MiB) of imported geometry above the limit of an entry
+(stepplus.md §50), and a part no more than that in all. So that nobody works on a part that cannot be saved:
+
+- An import, or any other edit, that takes the `embedded_brep` text of a part past the limit fails with
+  `OpError("geometry_too_large")` and the details `{reason: "file_size", bytes, limit}`. The part stays as it was.
+- STL, OBJ and PLY files open as a mesh reference instead, as in "Large open mesh imports", and the `warnings`
+  entry says that the part would be too large to save.

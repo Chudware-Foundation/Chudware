@@ -27,7 +27,8 @@ Rotate credentials previously shared in history (history is not rewritten).
 Git uses validated names/revisions, fixed transport schemes, a minimal process
 environment and disabled hooks/fsmonitor/external diff. Reserved project control
 paths cannot be tracked/restored. Snapshot attachment budgets are 4096 members,
-64 MiB/member, 256 MiB expanded aggregate and 1000:1 compression ratio; solved
+64 MiB/member, 256 MiB expanded aggregate and 1000:1 compression ratio; the geometry
+text of imports in a document has a budget of its own (services/native_document.py); solved
 state is skipped without opening it, leaving warm live caches untouched.
 Box mirrors regular files through no-follow directory/file handles, hashing and
 uploading the same bounded verified bytes. Live relays require a bearer token

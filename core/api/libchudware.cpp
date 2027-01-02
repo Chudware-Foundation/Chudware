@@ -18,6 +18,7 @@
 #include "api/libchudware.h"
 #include "geom/booleans.h"
 #include "doc/build_watch.h"
+#include "doc/geometry_text.h"
 #include "doc/request_cancel.h"
 
 #include "util/aicm_handoff.h"
@@ -1510,6 +1511,9 @@ static int chudware_call_inner(const char* method, const char* params_json, char
         explicit RpcMethodScope(const char* s) { chudware::doc::set_current_rpc_method(s); }
         ~RpcMethodScope() { chudware::doc::set_current_rpc_method(nullptr); }
     } _rpc_method_scope(m.c_str());
+    const auto omit = params.find(chudware::doc::kOmitGeometryText);
+    chudware::doc::doc_reply_geometry_text(!(omit != params.end() && omit->is_boolean() && omit->get<bool>() &&
+                                             chudware::doc::omits_geometry_text(m)));
 
     try {
         std::optional<chudware::sim::CellPrincipal> cellPrincipal;
