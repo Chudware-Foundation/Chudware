@@ -260,9 +260,11 @@ void choose_step_preparation(STEPControl_Writer& writer, const std::vector<TopoD
 
 // Transfer `units` as a STEP assembly: each distinct solid once, each occurrence as a usage of it
 // with its own placement. `labels`, one per unit or none, name the occurrences (empty: no name).
+// Without `graph` the kernel makes no graph of the entities, which only STEPControl_Writer::Write
+// needs.
 bool transfer_step_assembly(STEPControl_Writer& writer, DESTEP_Parameters params,
                             const std::vector<TopoDS_Shape>& units,
-                            const std::vector<std::string>& labels = {});
+                            const std::vector<std::string>& labels = {}, bool graph = true);
 
 // Serialize a shape to a base64-encoded OCCT BREP blob, and back. Used to BAKE imported
 // geometry directly into the .step+ container (document.json) so a saved assembly no
