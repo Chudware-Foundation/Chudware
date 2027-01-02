@@ -94,6 +94,7 @@ def test_rendered_search_cards(monkeypatch):
 @pytest.mark.parametrize("content,reason", [
     ("<html>unexpected markup</html>", "parse_failed"),
     ("<html>Access Denied</html>", "blocked"),
+    ("<head>\n<title>Site Maintenance</title></head>error code 0.ae3a", "blocked"),
     ("<html>Please complete the security check</html>", "captcha"),
     ("<html>You must be logged in to download</html>", "login_required"),
 ])

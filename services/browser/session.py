@@ -22,6 +22,7 @@ import concurrent.futures
 import errno
 import math
 import os
+import re
 import socket
 import ssl
 import tempfile
@@ -130,6 +131,8 @@ COOLDOWN_WAIT_BUDGET_S = _env_float("CHUDWARE_BROWSER_COOLDOWN_BUDGET_S", 20.0)
 def _browser_fail(site: str, op: str, reason: str, hint: str, *, url: str,
                   status: int | None = None, retry_after_s: float | None = None) -> dict:
     """C1 failure envelope without importing the adapter registry."""
+    # Playwright adds the browser's whole command line and log to its message.
+    hint = re.split(r"\n(?:Browser logs|Call log):", hint, maxsplit=1)[0].strip()
     return {"ok": False, "site": site, "op": op, "reason": reason, "hint": hint,
             "url": url, "status": status, "retry_after_s": retry_after_s,
             "ask_user": None}
@@ -1032,17 +1035,25 @@ def browser_interact(url: str, site: str, script: str, *,
                      settle: float = DEFAULT_RENDER_SETTLE_S,
                      timeout: float = 12.0,
                      min_interval: float = ratelimit.DEFAULT_MIN_INTERVAL_S,
+                     cache_key: str = "", cacheable: Callable[[str], bool] | None = None,
                      _cef: Any | None = None) -> dict:
     """Load ``url`` HEADLESS under ``site``'s session, run ``script`` in the page,
     and return the latest HTML after ``script`` publishes a result into a sentinel
     DOM element (id ``sentinel``), or after the bounded wait. Same posture as
     :func:`browser_fetch` (rate limit and profile lock); this primitive supports
     SPA configurators whose download URL is generated client-side.
+
+    ``cache_key`` (an address naming this request, such as the search it runs) reuses
+    the page cache of :func:`browser_fetch`; ``cacheable(html)`` says which pages to keep.
     """
     from services.agent.request_context import in_cell
     if in_cell():
         return _browser_fail(site, "interact", "policy_refused",
                              "Rendered browsing is unavailable in tenant cells.", url=url)
+    from . import page_cache
+    if cache_key and (hit := page_cache.get(cache_key, site)) is not None:
+        return _dated(hit)
+    generation = page_cache.generation()
     profiles.ensure_profile(site)
     lock = profiles.profile_lock(site)
     if not lock.acquire(blocking=False):
@@ -1071,7 +1082,9 @@ def browser_interact(url: str, site: str, script: str, *,
                   "fetched_ts": now_ts(), "session_profile_used": _session_profile(site, _cef)}
         if result.get("script_error"):
             output["script_error"] = result["script_error"]
-        return output
+        elif cache_key and (cacheable is None or cacheable(output["content"])):
+            page_cache.put(cache_key, site, output, expected_generation=generation)
+        return _dated(output)
     finally:
         lock.release()
 

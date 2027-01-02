@@ -191,3 +191,36 @@ def test_native_login_hooks_remain_available(vendor):
     assert vendor.NATIVE_CHROME_LOGIN and vendor.ADAPTER.NATIVE_CHROME_LOGIN
     assert vendor.is_logged_in("", vendor.POST_LOGIN_URL)
     assert not vendor.is_logged_in("Customer Login", vendor.LOGIN_URL)
+
+
+def test_search_for_a_kind_of_product_lists_its_series(vendor, monkeypatch):
+    """ "stepper motor" is redirected to a category page; both tile shapes are from 2027-01-02."""
+    _fetch(monkeypatch, vendor, '''
+      <div class="block-grid-item"><img src="https://anaheimautomation.com/media/square.png">
+       <div class="block-grid-item-title"><span>Square Stepper Motors</span></div>
+       <a href="/stepper/square/" class="block-grid-item-link"></a></div>
+      <div class="block-grid-item"><div class="block-grid-item-info">
+       <h3 class="block-grid-item-info-title"><span>08Y</span></h3>
+       <div class="block-grid-item-info-description"><ul><li>Frame Size: NEMA 08</li><li>Current: 0.6-1.1A</li></ul></div></div>
+       <a href="/stepper/square/08y/" class="block-grid-item-link"></a></div>''')
+    kind, series = vendor.ADAPTER.search("stepper motor")
+    assert (kind["kind"], kind["title"]) == ("series", "Square Stepper Motors")
+    assert kind["url"] == "https://anaheimautomation.com/stepper/square/"
+    assert kind["thumbnail"] == "https://anaheimautomation.com/media/square.png"
+    assert (series["title"], series["description"]) == ("08Y", "Frame Size: NEMA 08, Current: 0.6-1.1A")
+
+
+def test_series_address_lists_its_parts(vendor, monkeypatch):
+    def cell(kind, label, value):
+        return (f'<td class="block-table-cell-{kind}"><span class="block-table-cell-title">'
+                f'<a class="sorter" href="?order=x">{label}</a></span>{value}</td>')
+    address = "https://anaheimautomation.com/stepper/square/08y/"
+    calls = _fetch(monkeypatch, vendor, "<table><tr class='block-table-row'>" + cell(
+        "name", "Sort by Name", '<a href="/08y403d-lw4.html">08Y403D-LW4</a>') + cell(
+        "nowrap", "NEMA Size", "<span>8</span>") + cell("price ", "1pc Price (USD)", "<span>$69.00</span>")
+        + '<td class="block-table-cell-add"><form>Add to Cart</form></td></tr></table>')
+    hit, = vendor.ADAPTER.search(address)
+    assert calls[0][0] == address
+    assert (hit["sku"], hit["kind"], hit["price"], hit["currency"]) == ("08Y403D-LW4", "product", 69.0, "USD")
+    assert hit["url"] == "https://anaheimautomation.com/08y403d-lw4.html"
+    assert hit["description"] == "NEMA Size 8"

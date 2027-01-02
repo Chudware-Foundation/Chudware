@@ -22,7 +22,8 @@ _MAX_IMAGE_BYTES = 4 * 1024 * 1024
 _MAX_CAD_BYTES = 128 * 1024 * 1024
 _MAX_RENDER_FEATURES = 256
 _RENDER_VERSION = "parts-preview-v3"
-_IMAGE_EXTENSIONS = {"PNG": "image/png", "JPEG": "image/jpeg", "GIF": "image/gif", "WEBP": "image/webp"}
+# What the app can draw. A vendor's WebP or AVIF is converted (:func:`_drawable`).
+_IMAGE_EXTENSIONS = {"PNG": "image/png", "JPEG": "image/jpeg", "GIF": "image/gif"}
 _BROWSING_UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
                 "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
 _LOGO_COMPONENT = re.compile(r"(?:^|[/_.-])(?:favicons?|logos?|sprites?|placeholders?|icons?|globe)(?:$|[/_.-])", re.I)
@@ -212,6 +213,20 @@ def _network_allowed() -> bool:
         return False
 
 
+def _drawable(data: bytes) -> bytes:
+    """A WebP or AVIF picture as PNG; anything else unchanged."""
+    if data[:4] != b"RIFF" and data[4:12] not in (b"ftypavif", b"ftypavis"):
+        return data
+    from PIL import Image
+    with Image.open(io.BytesIO(data)) as image:
+        if image.width * image.height > 16_000_000:
+            return data
+        out = io.BytesIO()
+        image.thumbnail((800, 800))
+        image.save(out, "PNG")
+    return out.getvalue()
+
+
 def _http_image_get(url: str, headers: dict, deadline: float, *, product: bool) -> tuple[bytes | None, int]:
     from services.net.safe_http import get
     remaining = deadline - time.monotonic()
@@ -222,7 +237,7 @@ def _http_image_get(url: str, headers: dict, deadline: float, *, product: bool) 
                        idle_timeout=min(_fetch_timeout_s(), remaining))
         if product and _is_logo_url(response.url):
             return None, 404
-        body = response.content
+        body = _drawable(response.content)
         if _image_mime(body, product=product):
             return body, response.status_code
         return None, response.status_code
@@ -243,7 +258,7 @@ def _fetch_image_bytes(url: str, item_id: str, deadline: float, *, logo: bool = 
         except ValueError:
             pass
     headers = {"User-Agent": _BROWSING_UA,
-               "Accept": "image/avif,image/webp,image/png,image/*,*/*;q=0.8"}
+               "Accept": "image/png,image/jpeg,image/gif,image/*;q=0.5,*/*;q=0.3"}
     if referer:
         headers["Referer"] = referer
     data, status = _http_image_get(url, headers, deadline, product=not logo)

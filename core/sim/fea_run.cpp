@@ -8304,7 +8304,12 @@ static nlohmann::json fea_run_static_impl(
         out["summary"]["max_disp_large_movement_mm"] = round_nd(share * r.max_disp_mm, 6);
         if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
         char text[720];
-        std::snprintf(text, sizeof text,
+        if (std::abs(share - 1.0) <= 0.02)
+            std::snprintf(text, sizeof text,
+                          "large_movement: the part stretches as it moves. That hardly changes how far it goes, but where the supports hold it from moving inwards "
+                          "they are pulled as well: reactions.supports gives that as stretch_force_n.%s",
+                          bolts.empty() ? "" : " The friction that the bolted faces need counts that pull.");
+        else std::snprintf(text, sizeof text,
                       "large_movement: the part moves so far that it carries the load in another way than the solve assumes. With that counted it moves about "
                       "%.3g mm, %.2g times the %.3g mm shown. %s%s",
                       share * r.max_disp_mm, share, r.max_disp_mm,
@@ -8318,6 +8323,11 @@ static nlohmann::json fea_run_static_impl(
         out["warnings"].push_back("large_movement: the part moves so far that it carries the load in another way than the solve assumes, and parts of it yield besides. "
                                   "How far it really moves is not known. Where the supports hold it from moving inwards they are pulled as well, and the result "
                                   "does not show that pull. Use a stiffer part, or check it with a large-movement calculation");
+    } else if (r.large_unknown && !movement.no_margin()) {
+        if (!out.contains("warnings") || !out["warnings"].is_array()) out["warnings"] = json::array();
+        out["warnings"].push_back("large_movement: a part comes to rest on another one under the load, and whether it also stretches could not be worked out. If it is thin "
+                                  "and its supports hold it from moving inwards, they can be pulled harder than shown. Use a stiffer part, or check it with a "
+                                  "large-movement calculation");
     } else if (movement.large() && !movement.no_margin()) {
         if (!out.contains("warnings") || !out["warnings"].is_array())
             out["warnings"] = json::array();

@@ -192,8 +192,8 @@ def test_catalog_adapters_refuse_existing_symlink_escape(
 
 def _acquire_mcmaster_file(monkeypatch, file_path):
     from services.browser.adapters import mcmaster
-    monkeypatch.setattr(session, "browser_interact", lambda *_: {
-        "ok": True, "content": '<div id="__aicad_capture" data-status="ok" data-fp="'
+    monkeypatch.setattr(session, "browser_interact", lambda *_, **__: {
+        "ok": True, "content": '<div id="__aicad_capture" data-status="ok" data-url="https://www.mcmaster.com/91290A115/" data-file="'
         + html.escape(file_path, quote=True) + '"></div>'})
     return mcmaster.ADAPTER.acquire(
         {"url": "https://www.mcmaster.com/91290A115/", "part_number": "91290A115"})
@@ -263,7 +263,7 @@ def test_freecadlibrary_raw_query_never_controls_destination(
     plain = freecadlibrary.ADAPTER.acquire({"raw_url": raw_url})
     assert out["ok"] is True and Path(out["artifact_path"]) == expected
     assert plain["ok"] is True and Path(plain["artifact_path"]) == expected
-    assert out["title"] == "轴 bracket.stp"
+    assert out["title"] == "轴 bracket"
     assert expected.read_bytes() == payload
 
 

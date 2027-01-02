@@ -1,6 +1,7 @@
 """Parts Library GUI search routing in a desktop build without CEF."""
 from __future__ import annotations
 
+import json
 import threading
 import time
 from types import SimpleNamespace
@@ -355,6 +356,11 @@ def test_a_search_can_be_opened_on_the_vendors_own_site(site, page):
     assert gui_rpc._own_search_page(site, "608 bearing") == page
 
 
+def test_a_series_that_cannot_be_read_offers_its_own_page():
+    assert gui_rpc._own_search_page("misumi", _SERIES) == _SERIES
+    assert gui_rpc._own_search_page("mcmaster", _SERIES) == ""
+
+
 def test_a_vendor_that_refuses_offers_its_own_search_page(monkeypatch):
     from services import parts
 
@@ -369,6 +375,66 @@ def test_a_vendor_that_refuses_offers_its_own_search_page(monkeypatch):
     notice, = job["notices"]
     assert notice["reason"] == "captcha"
     assert notice["search_url"] == "https://www.homedepot.com/s/608%20bearing"  # not the check page
+
+
+_SERIES = "https://us.misumi-ec.com/vona2/selector/linear-shafts/"
+
+
+@pytest.mark.parametrize(("address", "sites"), [
+    (_SERIES, ["misumi"]),
+    ("https://www.mcmaster.com/products/screws/", ["mcmaster"]),
+    ("https://www.pololu.com/product/2993", []),  # no adapter there opens an address
+    ("https://example.com/part", []),
+])
+def test_an_address_is_only_sent_to_its_own_vendor(address, sites):
+    from services.parts.gui_rpc import _compute_routing
+
+    routing = _compute_routing({"query": address, "category_id": "bearings_motion"})
+    assert (routing["route_sites"], routing["domain"]) == (sites, "catalog")
+
+
+def test_a_series_address_lists_its_parts_in_the_order_of_the_page(monkeypatch):
+    """The address has no word in common with its parts, which the relevance filter must not mind."""
+    from services import parts
+    from services.mcp import parts_tools, result_serving
+
+    def row(name, **params):
+        url = _SERIES + name + "/"
+        return {"part_id": f"catalog:misumi::{url}", "domain": "catalog", "title": name, "source": "live",
+                "params": {"site": "misumi", "url": url, **params}, "sourcing": []}
+
+    rows = [row("Tapped"), row("Round", kind="series", lists_parts=True)]
+    monkeypatch.setattr(gui_rpc, "_local_records", lambda *a, **k: [])
+    monkeypatch.setattr(parts, "search", lambda query, **kw: [dict(r) for r in rows]
+                        if (query, kw["sites"]) == (_SERIES, ["misumi"]) else [])
+    found = parts_tools.search_parts_v2(_SERIES)
+    assert [r["title"] for r in found["results"]] == ["Tapped", "Round"]
+    assert "unmatched_terms" not in found and "address" not in found["results"][0]
+    assert (found["results"][1]["kind"], found["results"][1]["address"]) == ("series", _SERIES + "Round/")
+    assert gui_rpc._record_to_item(rows[1])["lists_parts"] is True
+
+
+def test_an_article_that_names_the_part_ranks_behind_it():
+    """THK answers "SSR15" with two questions from its FAQ first."""
+    from services.parts.search_relevance import score_record
+    faq = {"part_id": "catalog:thk::faq", "title": "What does SSR15 mean?", "domain": "catalog", "source": "live",
+           "params": {"site": "thk", "kind": "page"}}
+    rail = {**faq, "title": "Model SSR15", "params": {"site": "thk", "kind": "series"}}
+    assert score_record(faq, "ssr15") < score_record(rail, "ssr15")
+
+
+def test_a_vendor_result_shows_its_description_and_part_number_only():
+    """The details used to list "site=… url=…" and call "08y403d-lw4.html" the part number."""
+    url = "https://www.anaheimautomation.com/08y403d-lw4.html"
+    rec = {"part_id": "catalog:anaheimautomation::" + url, "title": "Stepper Motor", "domain": "catalog",
+           "source": "live", "params": {"site": "anaheimautomation", "url": url, "kind": "product",
+                                        "description": "NEMA 08, 1.8°"}}
+    item = gui_rpc._record_to_item(rec)
+    assert item["part_number"] == "08y403d-lw4"
+    assert "NEMA 08" in json.dumps(item, ensure_ascii=False) and "site=" not in json.dumps(item)
+    rec["params"]["sku"] = "08Y403D-LW4"
+    assert gui_rpc._record_to_item(rec)["part_number"] == "08Y403D-LW4"
+    assert gui_rpc._site_label("anaheimautomation") == "Anaheim Automation"
 
 
 @pytest.mark.parametrize("title, shown", [

@@ -35,15 +35,14 @@ class BuildGeometry:
         self.vertices = mesh.vertices @ self.rotation.T
         self.z_min = float(self.vertices[:, 2].min())
         self.vertices[:, 2] -= self.z_min
-        self.triangles = self.vertices[mesh.triangles]
-        self.areas = np.empty(len(self.triangles))
-        self.normals = np.zeros((len(self.triangles), 3))
-        for part in blocks(len(self.triangles)):
-            t = self.triangles[part]
-            cross = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
-            lengths = row_lengths(cross)
+        # Corners and normals of a triangle are worked out from its vertices where a check needs
+        # them. Kept for all triangles they would take more memory than everything else together.
+        self.areas = np.empty(len(mesh.triangles))
+        self.normal_z = np.empty(len(mesh.triangles))
+        for part in blocks(len(mesh.triangles)):
+            normals, lengths = self._normals(part)
             self.areas[part] = lengths * 0.5
-            np.divide(cross, lengths[:, None], out=self.normals[part], where=lengths[:, None] > 0)
+            self.normal_z[part] = normals[:, 2]
         self.bounds = np.array([[column.min() for column in self.vertices.T],
                                 [column.max() for column in self.vertices.T]])
 
@@ -51,41 +50,74 @@ class BuildGeometry:
     def size(self) -> np.ndarray:
         return self.bounds[1] - self.bounds[0]
 
-    def centroids_of(self, tids) -> np.ndarray:
-        # One corner after the other: many times faster than a reduction over the three.
-        a, b, c = (self.triangles[tids, i] for i in range(3))
-        return (a + b + c) / 3
+    def corners_of(self, tids) -> np.ndarray:
+        """The three corners of each triangle in `tids`, which is a slice or an array of ids."""
+        return self.vertices.take(self.mesh.triangles[tids], axis=0)  # faster than an index
 
-    @cached_property
-    def centroids(self) -> np.ndarray:
-        return self.centroids_of(slice(None))
+    def _normals(self, tids) -> tuple[np.ndarray, np.ndarray]:
+        """(outward unit normals, twice the areas)"""
+        t = self.corners_of(tids)
+        cross = np.cross(t[..., 1, :] - t[..., 0, :], t[..., 2, :] - t[..., 0, :])
+        lengths = np.sqrt(sum(cross[..., i] * cross[..., i] for i in range(3)))
+        return np.divide(cross, lengths[..., None], out=np.zeros_like(cross), where=lengths[..., None] > 0), lengths
+
+    def normals_of(self, tids) -> np.ndarray:
+        return self._normals(tids)[0]
+
+    def centroids_of(self, tids, count: int = 3) -> np.ndarray:
+        """The sum of the corners over `count`: 3 for the triangle, 4 for the solid up to the origin."""
+        # One corner after the other: many times faster than a reduction over the three.
+        a, b, c = np.moveaxis(self.corners_of(tids), 1, 0)
+        return (a + b + c) / count
+
+    def summed(self, rows) -> np.ndarray:
+        """The sum of `rows(part)` over all triangles, added up one triangle after the other."""
+        total = np.zeros((1, 3))
+        for part in blocks(len(self.areas)):
+            total[0] = np.concatenate((total, rows(part))).sum(axis=0)
+        return total[0]
+
+    def centred_in(self, low, high) -> np.ndarray:
+        """The triangles with their centroid in this box."""
+        found = []
+        for part in blocks(len(self.areas)):
+            centres = self.centroids_of(part)
+            found.append(part.start + np.flatnonzero(np.all(centres >= low, axis=1) & np.all(centres <= high, axis=1)))
+        return np.concatenate(found)
 
     def model_points(self, points: ArrayLike) -> np.ndarray:
         return (np.asarray(points, dtype=float) + [0., 0., self.z_min]) @ self.rotation
 
-    @cached_property
-    def triangle_tops(self) -> np.ndarray:
-        """The height of the highest corner of every triangle."""
-        a, b, c = (self.triangles[:, i, 2] for i in range(3))
-        return np.maximum(np.maximum(a, b), c)
+    def on_bed(self, height: float) -> np.ndarray:
+        """Whether the highest corner of every triangle is at most this high."""
+        below = self.vertices[:, 2] <= height
+        a, b, c = (below[self.mesh.triangles[:, i]] for i in range(3))
+        return a & b & c
 
     @cached_property
     def triangle_bounds(self) -> tuple[np.ndarray, np.ndarray]:
         """(lowest, highest) corner of every triangle, one row per axis."""
-        a, b, c = (self.triangles[:, i].T for i in range(3))
-        lowest, highest = np.empty(a.shape), np.empty(a.shape)
-        np.minimum(np.minimum(a, b, out=lowest), c, out=lowest)
-        np.maximum(np.maximum(a, b, out=highest), c, out=highest)
+        lowest, highest = (np.empty((3, len(self.mesh.triangles))) for _ in range(2))
+        for part in blocks(len(self.mesh.triangles)):
+            a, b, c = np.moveaxis(self.corners_of(part), 1, 0).transpose(0, 2, 1)
+            np.minimum(np.minimum(a, b), c, out=lowest[:, part])
+            np.maximum(np.maximum(a, b), c, out=highest[:, part])
         return lowest, highest
 
+    def triple_products_of(self, tids) -> np.ndarray:
+        """Six times the signed volume between each triangle and the origin; together, of the part."""
+        a, b, c = np.moveaxis(self.corners_of(tids), 1, 0)
+        return np.einsum("ij,ij->i", a, np.cross(b, c))
+
     @cached_property
-    def triple_products(self) -> np.ndarray:
-        """Six times the signed volume between every triangle and the origin; together, of the part."""
-        products = np.empty(len(self.triangles))
+    def signed_volumes(self) -> tuple[float, float]:
+        """The sum of the triple products of all triangles, and the sum of a sixth of each."""
+        products = np.empty(len(self.mesh.triangles))
         for part in blocks(len(products)):
-            a, b, c = (self.triangles[part, i] for i in range(3))
-            products[part] = np.einsum("ij,ij->i", a, np.cross(b, c))
-        return products
+            products[part] = self.triple_products_of(part)
+        total = products.sum()
+        products /= 6
+        return total, products.sum()
 
     @cached_property
     def welded_vertices(self) -> np.ndarray:
@@ -197,7 +229,7 @@ class DepthPeel:
 
 def _crossings(geom, part, cell, shape, origin):
     """(cells, heights, triangles) batches where the triangles in the slice ``part`` cross the grid."""
-    triangles, normal_z = geom.triangles[part], geom.normals[part, 2]
+    triangles, normal_z = geom.corners_of(part), geom.normal_z[part]
     active = np.abs(normal_z) > 1e-12
     lower, upper = [], []
     for axis in range(2):
@@ -241,7 +273,7 @@ def _crossings(geom, part, cell, shape, origin):
 
 def _peel(geom, cell, shape, origin):
     found = []
-    for part in blocks(len(geom.triangles)):  # one list of all crossings, sorted below
+    for part in blocks(len(geom.areas)):  # one list of all crossings, sorted below
         found.extend(_crossings(geom, part, cell, shape, origin))
     if not found:
         empty = np.empty(0, dtype=np.int64)
@@ -251,14 +283,14 @@ def _peel(geom, cell, shape, origin):
     cells, z, tri = map(np.concatenate, zip(*found))
     order = np.lexsort((tri, z, cells))
     cells, z, tri = cells[order], z[order], tri[order]
-    signs = np.sign(geom.normals[tri, 2]).astype(np.int32)
+    signs = np.sign(geom.normal_z[tri]).astype(np.int32)
     new = np.r_[True, (cells[1:] != cells[:-1]) | (np.diff(z) > _HIT_EPS)]
     starts = np.flatnonzero(new)
     winding = np.add.reduceat(signs, starts)
     # Pick the lowest triangle id among sheets with the surviving outward sign.
     group = np.cumsum(new) - 1
     eligible = signs == np.sign(winding[group])
-    representatives = np.minimum.reduceat(np.where(eligible, tri, len(geom.triangles)), starts)
+    representatives = np.minimum.reduceat(np.where(eligible, tri, len(geom.areas)), starts)
     keep = winding != 0
     crossing_cells = cells[starts][keep]
     entering = -winding[keep]
@@ -317,7 +349,8 @@ def wall_thickness(vertices, triangles, points, normals) -> dict:
     try:
         with os.fdopen(fd, "wb") as f:
             for values, dtype in ((vertices, "<f4"), (triangles, "<u4"), (points, "<f4"), (normals, "<f4")):
-                f.write(np.ascontiguousarray(values, dtype=dtype))
+                for part in blocks(len(values)):
+                    f.write(np.ascontiguousarray(values[part], dtype=dtype))
         return core_bridge.call("mesh_wall_thickness", {
             "data_path": path, "counts": [len(vertices), len(triangles), len(points)]})
     finally:
@@ -352,8 +385,8 @@ def fit_cylinder_patches(geom: BuildGeometry, patches: list) -> list:
         for start in range(0, len(members), step):
             some = members[start:start + step]
             tids = np.stack([patches[index] for index in some])
-            for index, fit in zip(some, _fit_cylinders(geom.triangles[tids].reshape(len(some), -1, 3),
-                                                       np.repeat(geom.normals[tids], 3, axis=1))):
+            for index, fit in zip(some, _fit_cylinders(geom.corners_of(tids).reshape(len(some), -1, 3),
+                                                       np.repeat(geom.normals_of(tids), 3, axis=1))):
                 fits[index] = fit
     return fits
 
@@ -421,11 +454,11 @@ def surface_samples(geom: BuildGeometry, max_samples: int = 20000) -> tuple[np.n
     if len(ids) > max_samples:
         ends = np.cumsum(geom.areas[ids])
         tri = ids[np.searchsorted(ends, (np.arange(max_samples) + .5) * total_area / max_samples)]
-        counts = np.bincount(tri, minlength=len(geom.triangles))
+        counts = np.bincount(tri, minlength=len(geom.areas))
         weights = np.full(max_samples, total_area / max_samples)
     else:
         quota = geom.areas[ids] / total_area * (max_samples - len(ids))
-        counts = np.zeros(len(geom.triangles), dtype=np.int64)
+        counts = np.zeros(len(geom.areas), dtype=np.int64)
         allocation = np.floor(quota).astype(np.int64) + 1
         remainder = max_samples - int(allocation.sum())
         order = np.lexsort((ids, -(quota - np.floor(quota))))
@@ -440,5 +473,5 @@ def surface_samples(geom: BuildGeometry, max_samples: int = 20000) -> tuple[np.n
     t = np.mod((local + 1) * .5698402909980532, 1.)
     bary = np.column_stack((1 - s, s * (1 - t), s * t))
     bary[local == 0] = 1 / 3
-    points = np.einsum("ij,ijk->ik", bary, geom.triangles[tri])
-    return points, geom.normals[tri], tri, weights
+    points = np.einsum("ij,ijk->ik", bary, geom.corners_of(tri))
+    return points, geom.normals_of(tri), tri, weights

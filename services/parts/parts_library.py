@@ -497,6 +497,16 @@ def acquire_part(part_id: str, *, offline: bool = False) -> dict:
         if not record:
             raise KeyError(f"unknown part: {part_id}")
         if not record.get("geometry_ref"):
+            params = record.get("params") or {}
+            if params.get("datasheet_path"):
+                return {"ok": False, "reason": "datasheet_only", "part_id": part_id, "url": page,
+                        "datasheet_path": params["datasheet_path"],
+                        "hint": "The vendor's page gave a datasheet and no CAD file. Model the part from the datasheet, or "
+                                "ask the user to look for a 3D model on the page (some vendors give one only to a "
+                                "person) and open the file with import_part."}
+            if params.get("artifact_notice"):
+                return {"ok": False, "reason": "unsupported", "part_id": part_id, "url": page,
+                        "artifact_path": params.get("artifact_path"), "hint": params["artifact_notice"]}
             raise ValueError(f"part has no geometry: {part_id}")
         return record
     artifact = row["part_record"].get("artifact")

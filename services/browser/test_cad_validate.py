@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import struct
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -121,3 +122,15 @@ def test_same_named_formats_prefer_step(tmp_path):
     _zip(path, {"part.stl": STL, "part.step": STEP})
     result = cad_validate.validate_cad(path)
     assert result["ok"] and result["format"] == "step" and result["member"] == "part.step"
+
+
+@pytest.mark.parametrize(("member", "name"), [
+    ("1627-0722-0008/Flanged Bearing.STEP", "Flanged Bearing.step"), ("con.step", "model.step")])
+def test_a_model_from_a_zip_keeps_its_own_name(tmp_path, member, name):
+    """The part is named after the file: it was called ".cad-member-8a2c4yh0"."""
+    archive = tmp_path / "1627-0722-0008.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr(member, "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n")
+    first, second = (cad_validate.extract_cad(archive) for _ in range(2))
+    assert first["ok"] and Path(first["artifact_path"]).name == name
+    assert first["artifact_path"] != second["artifact_path"] and Path(first["artifact_path"]).is_file()

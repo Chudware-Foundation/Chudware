@@ -9,7 +9,8 @@ import html
 import re
 
 from .. import session as _session
-from . import abs_url, fail, login_required, make_hit, quote_query, register, source_failure
+from . import abs_url, fail, login_required, make_hit, own_address, quote_query, register, source_failure
+from ._rendered_cards import first, parse
 from ._retail import _price, _stock, card_image
 from .maxon import MotorAdapter, _card_fragments, _strip_tags
 
@@ -62,8 +63,54 @@ _STOCK_RE = re.compile(r'\bdata-stock-qty\s*=\s*["\']([^"\']+)["\']', re.I)
 _CURRENCY_RE = re.compile(r'\bdata-(?:price-)?currency(?:-code)?\s*=\s*["\']([A-Z]{3})["\']', re.I)
 
 
+def _tiles(content: str, base: str) -> list[dict]:
+    """The series a search for a kind of product leads to ("stepper motor")."""
+    hits = []
+    for tile in parse(content).find_all(lambda n: n.has_class("block-grid-item")):
+        link = first(tile, lambda n: n.has_class("block-grid-item-link"))
+        title = first(tile, lambda n: n.has_class("block-grid-item-title") or n.has_class("block-grid-item-info-title"))
+        facts = first(tile, lambda n: n.has_class("block-grid-item-info-description"))
+        image = first(tile, lambda n: n.tag == "img")
+        url = abs_url(base, link.attrs.get("href")) if link else None
+        if not url or not title or not title.text():
+            continue
+        points = [item.text() for item in facts.find_all(lambda n: n.tag == "li")] if facts else []
+        hits.append(make_hit(SITE, title=title.text(), url=url, kind="series", manufacturer="Anaheim Automation",
+                             thumbnail=image.attrs.get("src") if image else None,
+                             extra={"description": ", ".join(points), "lists_parts": True}))
+    return hits
+
+
+def _series_rows(content: str, base: str) -> list[dict]:
+    """The parts in a series page's table, with the values its columns give."""
+    hits = []
+    for row in parse(content).find_all(lambda n: n.tag == "tr" and n.has_class("block-table-row")):
+        link, facts, price = None, [], None
+        for cell in row.find_all(lambda n: n.tag == "td"):
+            label = first(cell, lambda n: n.has_class("block-table-cell-title"))
+            name = label.text().removeprefix("Sort by ").strip() if label else ""
+            # The label is repeated in every cell, for narrow screens.
+            value = " ".join(child.text() for child in cell.children
+                             if not isinstance(child, str) and child is not label).strip()
+            if cell.has_class("block-table-cell-name"):
+                link = first(cell, lambda n: n.tag == "a" and not n.has_class("sorter"))
+            elif cell.has_class("block-table-cell-price"):
+                price = _price(amount.group(1)) if (amount := re.search(r"\$\s*([\d,.]+)", value)) else None
+            elif name and value and "add to cart" not in value.lower():
+                facts.append(f"{name} {value}")
+        url = abs_url(base, link.attrs.get("href")) if link else None
+        if not url or not link.text():
+            continue
+        hits.append(make_hit(SITE, title=link.text(), url=url, sku=link.text(), mpn=link.text(),
+                             manufacturer="Anaheim Automation", price=price,
+                             currency="USD" if price is not None else None,
+                             extra={"description": ", ".join(facts)} if facts else None))
+    return hits
+
+
 class AnaheimAutomationAdapter(MotorAdapter):
     key = SITE
+    opens_addresses = True
     license_note = LICENSE_NOTE
     login_markers = _LOGIN_WALL_MARKERS
     LOGIN_URL = LOGIN_URL
@@ -75,7 +122,7 @@ class AnaheimAutomationAdapter(MotorAdapter):
         return is_logged_in(content, url)
 
     def search(self, query: str) -> list[dict]:
-        url = SEARCH_URL_TMPL.format(query=quote_query(query))
+        url = own_address(query, "anaheimautomation.com") or SEARCH_URL_TMPL.format(query=quote_query(query))
         result = _session.browser_fetch(url, SITE)
         if not result.get("ok"):
             return [source_failure(SITE, "search", result, url=url)]
@@ -115,6 +162,7 @@ class AnaheimAutomationAdapter(MotorAdapter):
                                  price=price, currency=currency,
                                  stock=_stock(stock_match.group(1)) if stock_match else None,
                                  thumbnail=card_image(card, base)))
+        hits = hits or _series_rows(content, base) or _tiles(content, base)
         if not hits and not re.search(r"(?:no results|no products found|search returned no results|0 results)",
                                       content, re.I):
             if (re.search(r"/customer/(?:account|ajax)/login(?:[/?#]|$)", base, re.I)

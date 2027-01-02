@@ -178,7 +178,8 @@ constexpr const char* kBlobMagic = "AICRES1";
 // /145: frequencies under a load that stretches the part are those of the stretched part.
 // /146: the pull of a sheet counts where a small gap closes too, and the buckling search stops sooner above 30.
 // /147: the pull of a bolted cover counts where the bolts close a gap below it.
-constexpr const char* kCacheSchema = "chudware-simcache/147";
+// /148: the pull of a sheet counts where the load brings it to rest on a stop.
+constexpr const char* kCacheSchema = "chudware-simcache/148";
 constexpr size_t kMemCapEntries = 64;
 constexpr size_t kMaxSidecarOverhead = 4096;
 

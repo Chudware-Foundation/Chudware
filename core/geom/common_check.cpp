@@ -126,7 +126,8 @@ bool point_is_wrong(const TopoDS_Shape& a, const TopoDS_Shape& b, const TopoDS_S
 }
 
 // The shared volume, when it is surely not `given`.
-std::optional<double> volume_unlike(const TopoDS_Shape& a, const TopoDS_Shape& b, double given) {
+std::optional<double> volume_unlike(const TopoDS_Shape& a, const TopoDS_Shape& b, double given,
+                                    LineMeshes* meshes = nullptr) {
     const double volume_a = volume_of(a), volume_b = volume_of(b);
     const bool parallel = !chudware::pool::in_forked_child();
     const auto fits = [&](const PairLines& lines) {
@@ -134,13 +135,13 @@ std::optional<double> volume_unlike(const TopoDS_Shape& a, const TopoDS_Shape& b
                std::abs(lines.volume_b - volume_b) <= 0.01 * volume_b;
     };
     for (const double deflection : {5e-4, 1e-4, 1e-5}) {
-        const PairLines lines = pair_lines(a, b, 300, deflection, parallel);
+        const PairLines lines = pair_lines(a, b, 300, deflection, parallel, meshes);
         if (!fits(lines)) return std::nullopt;
         const double off = std::abs(lines.common - given);
         if (off <= 0.003 * std::max(lines.common, given)) return std::nullopt;
         // A finer mesh can tell. Flat faces have no mesh error, only rounding.
         if (off <= std::max(3 * lines.error, 1e-6 * std::min(volume_a, volume_b))) continue;
-        const PairLines fine = pair_lines(a, b, 1000, std::min(deflection, 1e-4), parallel);
+        const PairLines fine = pair_lines(a, b, 1000, std::min(deflection, 1e-4), parallel, meshes);
         if (!fits(fine)) return std::nullopt;
         return std::min({fine.common, volume_a, volume_b});
     }
@@ -160,10 +161,11 @@ auto quietly(Work work) -> decltype(work()) {
 }  // namespace
 
 std::optional<double> corrected_common_volume(const TopoDS_Shape& a, const TopoDS_Shape& b, const TopoDS_Shape& common,
-                                              const std::vector<Bnd_Box>& faces_a, const std::vector<Bnd_Box>& faces_b) {
+                                              const std::vector<Bnd_Box>& faces_a, const std::vector<Bnd_Box>& faces_b,
+                                              LineMeshes* meshes) {
     return quietly([&]() -> std::optional<double> {
         if (!point_is_wrong(a, b, common, Result::common, faces_a, faces_b)) return std::nullopt;
-        return volume_unlike(a, b, volume_of(common));
+        return volume_unlike(a, b, volume_of(common), meshes);
     });
 }
 
@@ -174,8 +176,9 @@ bool cut_left_material(const TopoDS_Shape& a, const TopoDS_Shape& b, const TopoD
     }).has_value();
 }
 
-std::optional<double> shared_volume_by_lines(const TopoDS_Shape& a, const TopoDS_Shape& b) {
-    return quietly([&] { return volume_unlike(a, b, 0.0); });
+std::optional<double> shared_volume_by_lines(const TopoDS_Shape& a, const TopoDS_Shape& b,
+                                             LineMeshes* meshes) {
+    return quietly([&] { return volume_unlike(a, b, 0.0, meshes); });
 }
 
 }  // namespace chudware::geom

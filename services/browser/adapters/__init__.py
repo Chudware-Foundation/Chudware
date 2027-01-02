@@ -63,6 +63,17 @@ def abs_url(base: str, href: str | None) -> str | None:
         return None
 
 
+def own_address(query: str, *hosts: str) -> str:
+    """``query`` when it is a page of one of ``hosts``: an adapter with ``opens_addresses`` lists
+    the parts on a series or category page that a search found."""
+    try:
+        parsed = urlparse(query.strip())
+    except ValueError:
+        return ""
+    host = (parsed.hostname or "").removeprefix("www.")
+    return query.strip() if parsed.scheme == "https" and host in hosts else ""
+
+
 def make_hit(site: str, *, title: str, url: str, kind: str = "product",
              sku: str | None = None, mpn: str | None = None, manufacturer: str | None = None,
              price: float | None = None, currency: str | None = None, stock: int | None = None,
@@ -203,6 +214,18 @@ def get_adapter(key: str) -> "SourceAdapter | None":
 
 def all_adapters() -> list["SourceAdapter"]:
     return list(_REGISTRY.values())
+
+
+def site_of(url: str) -> str:
+    """Key of the adapter whose site ``url`` is on, or an empty string."""
+    try:
+        host = (urlparse(url.strip()).hostname or "").lower().removeprefix("www.")
+    except ValueError:
+        return ""
+    owned = [(len(domain), adapter.key) for adapter in all_adapters()
+             for domain in (name.lower().removeprefix("www.") for name in adapter.hosts)
+             if host == domain or host.endswith("." + domain)]
+    return max(owned, key=lambda item: item[0])[1] if owned else ""
 
 
 # Sites where the login wizard provisions a session needed to **download importable
@@ -353,7 +376,11 @@ def download_public_cad(url: str, dest: Path, *, max_bytes: int = 200 * 1024 * 1
         if response.status_code >= 400:
             return source_failure(urlparse(url).hostname or "", "download",
                                   {"ok": False, "reason": f"http_{response.status_code}",
-                                   "status": response.status_code}, url=url)
+                                   "status": response.status_code,
+                                   "hint": "The vendor refused the download. Open the product page, download the file "
+                                           "there and add it to your saved parts." if response.status_code == 403
+                                           else f"The vendor's server answered the download with HTTP {response.status_code}."},
+                                  url=url)
         checked = validate_cad(staging, requested_format=requested_format, requested_member=requested_member)
         if not checked["ok"]:
             site = urlparse(url).hostname or ""

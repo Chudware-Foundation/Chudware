@@ -281,6 +281,11 @@ packet of it (34 MB for a plate with 1,600 holes), and Python reads the field fr
 `wall_thickness` peaks 225 MB above its start instead of 250 MB, and 30 MB less stay afterwards. Most of the peak is the
 mesh of the samples and the search index.
 
+Later the field was written from the arrays of the mesh, without a packet beside them. Refinement now lists only the
+triangles that it splits, 13,000 of 813,000 on this plate, and the set of counted edges holds 4 bytes for an entry instead of
+8, in a table that fits. The search trees are made of the samples themselves, so no second copy of those is needed. In
+the daemon this plate now peaks 153 to 161 MB above its start instead of 180 to 214.
+
 ### Long feature history
 
 On the same machine, a single 1,000-body run compared the original build
@@ -946,8 +951,24 @@ so the answers are the same to the last bit. Centres and bounds of triangles are
 | plate with 1,600 holes, FDM or resin | 419 MB | 366 MB |
 | plate with 1,600 holes, milling | 379 MB | 239 MB |
 
-These are the engine and the checks together, in one process; in the app they are two. The time is the same. What is left
-are the triangles themselves with their normals, in Python and again in the engine, and the index of the wall measurement.
+These are the engine and the checks together, in one process; in the app they are two. The time is the same. What was left
+were the triangles themselves with their normals, in Python and again in the engine, and the index of the wall measurement.
+
+Both sides now keep the vertices and the triangles' indices alone. Python works out the corners, the normals and the
+centres of a triangle where a check reads them, in blocks, and keeps an area and the slope of every triangle. The engine
+measures the raw mesh as if each triangle had three vertices of its own (`measure_mesh_thickness`). It reads those corners
+from the mesh and stores only the points that refinement adds. Peaks above the start, in separate processes, with the
+processor time of both; three runs each in turns:
+
+| `dfm_check` | Engine before | now | Python before | now | CPU s before | now |
+|---|---:|---:|---:|---:|---:|---:|
+| 600 components, FDM | 290-293 MB | 138-141 MB | 584 MB | 342-345 MB | 8.3-10.7 | 6.7-8.2 |
+| plate with 1,600 holes, FDM | 194-243 MB | 84-99 MB | 290-294 MB | 203-205 MB | 3.8-5.0 | 4.2-5.1 |
+| plate with 1,600 holes, milling | 67-78 MB | 36-50 MB | 47-51 MB | 30-36 MB | 1.6-2.6 | 2.0-2.4 |
+
+The replies are the same to the last bit for 211 generated parts and assemblies, 16 imported models and 150 raw meshes, among
+them open, inverted and self-crossing ones. NumPy adds pairs of numbers, and differently for each length of an array, so a sum
+over all triangles still has to go over one whole array.
 
 ### Print orientation of a large assembly
 
@@ -1909,6 +1930,39 @@ rounds differently, by at most 1e-14 of the value.
 A result is not reused for copies of the same two parts elsewhere in the assembly. It would be
 exact only where the relative placement agrees to the last bit, and the location of the overlap
 would be rounded differently. 300 parts made of 50 copies of one unit take about 1 s in all.
+
+**The first check of imported parts.** An assembly of 75 detailed imported parts took about 185 s of
+CPU. The same questions were asked several times, and some did not need their exact answer:
+
+* Two solids whose faces have overlapping boxes went to a Boolean. Now each such pair of faces is
+  first held against a plane between their convex hulls. The hulls contain the faces, and the plane
+  must leave the tolerances of both plus 1e-6 mm free, so faces that touch or nearly touch never
+  pass. Corners of every shell then tell whether one solid lies inside the other. Without that
+  proof the Boolean runs as before. It answers 298 of the 664 pairs of solids here.
+* Only the tightest gaps are listed (20 by default), but every gap was measured exactly. The search
+  now stops for a pair once its gap is proven larger than the last one that is listed.
+* A pair whose Common lost material is measured along lines. The mesh for that was made twice. It
+  is now kept until the pair is done, and stores each corner once.
+* The kernel tested each solid for being inside out again in every Boolean. That is now asked once.
+* The faces around an overlap are first tried by the distance to their plane, cylinder, cone, sphere
+  or torus.
+
+Ranges of three alternating runs in a daemon on Linux, memory in MB:
+
+| 75 imported parts, 2,775 pairs, 89 clashes | Before | After |
+|---|---:|---:|
+| CPU seconds | 183-187 | 133-139 |
+| seconds | 26.5-28.3 | 23.2-25.1 |
+| memory at the start | 108-109 | 108-110 |
+| peak | 797-891 | 689-717 |
+| right after | 592-800 | 256-261 |
+| some seconds later | 169-171 | 165 |
+
+Assemblies of 300 simple parts take as long and as much memory as before. The remaining time is
+mostly Booleans of parts that do touch.
+
+A gap that is not listed is no longer measured, so a failure to measure it no longer makes the
+report incomplete. A pair that a plane separates no longer mentions a Boolean that failed.
 
 ### Assembly edits and open documents
 
