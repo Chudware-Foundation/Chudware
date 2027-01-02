@@ -1512,6 +1512,7 @@ if(CHUDWARE_WITH_OCCT)
   # planar faces (lifted via chudware_geom's SketchPlane), so this lib now also links
   # chudware_geom (SketchPlane/Eigen) and nlohmann_json.
   add_library(chudware_geom_occt STATIC
+    geom/delabella.cpp
     geom/sweep_triangulate.cpp
     geom/tessellate.cpp
     geom/optimal_box.cpp

@@ -189,6 +189,22 @@ wavy sheets took 884 s before and 713 s after, and none stopped finishing. `test
 holds a lofted wing, a swept tube, a coil spring and a kinked tube to a triangle budget, and
 the wing and tube to the display tolerance and the volume.
 
+### Corners beside holes that touch a side
+
+Linux meshes the faces of the display with Delabella, which reads the triangles from a convex
+hull. Where all points of a face are on one circle, as on the corner a hole leaves when it
+touches two sides of a block, rounding can break that hull. OCCT's copy does not notice. It
+takes the start of the next step from memory that was never set: most often it crashed, which
+the engine survived but the face had no triangles, and sometimes it ran in a circle without
+end, so the edit took until the 20 minute limit for one step. An 8 mm block with an 8 mm hole,
+placed 0.1 mm from the origin, lost its top and bottom that way.
+
+`core/geom/delabella.cpp` is the same algorithm with a check after every point. In a closed hull
+the faces a point sees have an outline of two edges more than there are faces, and it passes
+each corner once. When that fails, Watson meshes the face. The check is exact and costs nothing
+that can be measured; never replace it with a time limit, or the mesh depends on how busy the
+computer is. Keep the arithmetic and the order of the steps, because the triangles follow from them.
+
 ### Wall thickness and printability
 
 A check of a part with several bodies measures every body, and more than once: `dfm_check`
