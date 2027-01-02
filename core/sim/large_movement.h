@@ -20,6 +20,7 @@ struct LargeMovement {
     std::vector<double> more_mm;       // three per node: the movement beside that of the linear result; empty like the forces
     std::vector<double> linear_mm;     // with solved friction: that linear result, in which everything that touches grips
     std::vector<Eigen::Vector3d> grip_n;  // per contact spring: what it then holds sideways. Empty where the same points touch as in the linear result
+    bool solved = false;               // the whole balance was solved, so the stress of that movement is that of the part. Otherwise it is the estimate from one shape
     bool pulls = false;                // the supports carry more than a tenth of the load besides, however little the movement changes
 };
 
@@ -40,14 +41,17 @@ std::optional<LargeMovement> large_movement(const std::vector<double>& points, c
                                             const std::vector<double>& moved, const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& solve, int threads,
                                             const std::vector<double>& held_heat = {});
 
-// The same for parts that come to rest on each other under the load, which no single shape describes. Solves the whole balance from the linear
-// result on: `rest` gives the forces at the free rows that the linear model leaves at a movement of them, zero at `linear`. `solve` is that model near there, and `renew` makes
-// it that near another movement, false where other parts do not touch there or nothing holds them. `load_n` is the size of the load. Empty when it does not settle.
-std::optional<LargeMovement> large_movement_on_stops(const std::vector<double>& points, const std::vector<int>& tets, const std::vector<int>& reduced, int n_free,
-                                                     const std::function<Eigen::Matrix<double, 6, 6>(int)>& stiffness_of_element, const Eigen::VectorXd& linear,
-                                                     const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& rest,
-                                                     const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& solve,
-                                                     const std::function<bool(const Eigen::VectorXd&)>& renew, double load_n, int threads);
+// The same from the whole balance, solved step by step, for what no single shape describes: a sheet that stretches much, or parts that come to
+// rest on each other under the load. `rest` gives the forces at the free rows that the linear model leaves at a movement of them, zero at `linear`,
+// or with `elements` only those of what holds the part besides its elements. `solve` is that model near there, and `renew` makes it that near another
+// movement, false where other parts do not touch there or nothing holds them; empty where nothing touches. `load_n` is the size of the load, `start`
+// where to begin. Empty when it does not settle, as for an arm that bends far without a support to pull on.
+std::optional<LargeMovement> solved_large_movement(const std::vector<double>& points, const std::vector<int>& tets, const std::vector<int>& reduced, int n_free,
+                                                   const std::function<Eigen::Matrix<double, 6, 6>(int)>& stiffness_of_element, const Eigen::VectorXd& linear,
+                                                   const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& rest, bool elements,
+                                                   const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& solve,
+                                                   const std::function<bool(const Eigen::VectorXd&)>& renew, double load_n, int threads,
+                                                   const Eigen::VectorXd& start);
 
 // What the movement `moved` of a ten-node tet adds to its stiffness against further small movements: it carries stress (less `held_heat`, its
 // four corners, if not null) and stands in another shape. False when the element is folded.

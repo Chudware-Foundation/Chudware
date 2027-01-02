@@ -5954,3 +5954,10 @@ closed. They are left out where gaps that the load closes take up more than 5 % 
 Contact studies without heat, with bolts or without, give `summary.max_disp_large_movement_mm`, `stretch_force_n` and the warning `large_movement:` also where gaps
 that the load closes take up more than 5 % of the movement. They give them too where the movement changes by less than 2 % but the supports carry more than a tenth
 of the load besides. Where that could not be worked out the warning comes alone. A clamped face is one that the bolts press together before the load comes.
+
+## Stress of a part that moves far (append-only, 2027-01-02)
+
+With the warning `large_movement:` a static or contact study, with bolts or without, also gives `summary.max_von_mises_large_movement_mpa`, the peak stress with that
+movement counted, read at the same places as `max_von_mises_mpa`, and `summary.min_fos_large_movement`, its safety factor. `min_fos` is the lower one of the
+two; `max_von_mises_mpa`, `min_fos_masked`, `min_fos_raw` and the fields at the nodes stay those of the linear solve. Left out with a temperature, for an arm that bends far without
+a support to pull on, and where the warning comes alone.

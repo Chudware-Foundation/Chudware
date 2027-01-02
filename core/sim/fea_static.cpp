@@ -2650,6 +2650,32 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         const auto stiffness = [&](int e) { return element_material(e).C; };
         const int nthreads = fea_solver_threads(n_free);
         res.large = large_movement(points, tets, free, n_free, pressed->nodal_forces, stiffness, moved, solve, nthreads, pressed->held_heat_mpa);
+        // One shape is not enough for a part that moves much, and gives no stress. Heat is not in that balance, and it does not settle for an arm
+        // that bends far without a support to pull on.
+        if (res.large && std::abs(res.large->share - 1.0) > 0.02 && pressed->held_heat_mpa.empty()) {
+            const auto half_of = [](const std::vector<double>& forces) {
+                double sum = 0.0;
+                for (std::size_t d = 0; d + 2 < forces.size(); d += 3) sum += 0.5 * Eigen::Map<const Eigen::Vector3d>(&forces[d]).norm();
+                return sum;
+            };
+            const double load_n = 2.0 * half_of(pressed->nodal_forces);
+            if (res.large->share > 1.0 || half_of(res.large->held_force_n) > load_n) {
+                Eigen::VectorXd start = uf;
+                for (int d = 0; d < n_dof; ++d)
+                    if (free[d] >= 0) start(free[d]) += res.large->more_mm[static_cast<std::size_t>(d)];
+                const auto joints = [&](const Eigen::VectorXd& u) {
+                    Eigen::VectorXd out = Eigen::VectorXd::Zero(n_free);
+                    for (const BondSpring& s : bond_springs)
+                        s.stiffness([&](int row, int i, int column, int j, double k) {
+                            const int at = free[static_cast<std::size_t>(3 * row + i)], by = free[static_cast<std::size_t>(3 * column + j)];
+                            if (at >= 0 && by >= 0) out(at) += k * (u(by) - uf(by));
+                        });
+                    return out;
+                };
+                if (auto whole = solved_large_movement(points, tets, free, n_free, stiffness, uf, joints, true, solve, {}, load_n, nthreads, start))
+                    res.large = std::move(whole);
+            }
+        }
         prof.mark("large-movement check");
         if (cancelled()) return;
         if (pressed->reverses && pressed->held_heat_mpa.empty()) {
@@ -5339,7 +5365,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                         };
                         double load_n = 0.0;
                         for (std::size_t d = 0; d + 2 < loads.size(); d += 3) load_n += Eigen::Map<const Eigen::Vector3d>(&loads[d]).norm();
-                        std::optional<LargeMovement> out = large_movement_on_stops(points, tets, free, n_free, stiffness, uf, rest, again, renew, load_n, nthreads);
+                        std::optional<LargeMovement> out = solved_large_movement(points, tets, free, n_free, stiffness, uf, rest, false, again, renew, load_n, nthreads, uf);
                         if (out && !out->more_mm.empty())
                             for (std::size_t p = 0; p < pairs.size(); ++p) {
                                 const std::array<double, 3> by = pair_opening(pairs[p], out->more_mm);
@@ -5349,6 +5375,45 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                             }
                         res.large_unknown = !out;
                         return out;
+                    };
+                    // Where the same points stay in touch, the whole balance betters the estimate from one shape. They hold like in that estimate.
+                    const auto better = [&](const std::function<double(const ContactPair&)>& grip) {
+                        if (!res.large || std::abs(res.large->share - 1.0) <= 0.02) return;
+                        const Eigen::Map<const Eigen::SparseMatrix<double>> without(n_free, n_free, static_cast<Eigen::Index>(knnz), Kff.outerIndexPtr(),
+                                                                                    Kff.innerIndexPtr(), base_values.data());
+                        Eigen::VectorXd from = uf, start;
+                        for (int d = 0; !res.large->linear_mm.empty() && d < n_dof; ++d)
+                            if (free[d] >= 0) from(free[d]) = contact_options.tightened_mm[static_cast<std::size_t>(d)] + res.large->linear_mm[static_cast<std::size_t>(d)];
+                        start = from;
+                        for (int d = 0; d < n_dof; ++d)
+                            if (free[d] >= 0) start(free[d]) += res.large->more_mm[static_cast<std::size_t>(d)];
+                        const auto rest = [&](const Eigen::VectorXd& u) {
+                            const Eigen::VectorXd more_moved = u - from;
+                            Eigen::VectorXd out = without * more_moved;
+                            whole_bolts.add(more_moved, out);
+                            for (std::size_t p = 0; p < pairs.size(); ++p) {
+                                if (!contact_active[p]) continue;
+                                Eigen::Vector3d by = Eigen::Vector3d::Zero();
+                                for (const auto& [node, weight] : pairs[p].opening)
+                                    for (int k = 0; k < 3; ++k)
+                                        if (const int at = free[static_cast<std::size_t>(3 * node + k)]; at >= 0) by(k) += weight * more_moved(at);
+                                const Eigen::Vector3d n = Eigen::Vector3d::Map(pairs[p].n), across = n.dot(by) * n;
+                                const Eigen::Vector3d force = pairs[p].k * across + grip(pairs[p]) * (by - across);
+                                for (const auto& [node, weight] : pairs[p].opening)
+                                    for (int k = 0; k < 3; ++k)
+                                        if (const int at = free[static_cast<std::size_t>(3 * node + k)]; at >= 0) out(at) += weight * force(k);
+                            }
+                            return out;
+                        };
+                        double load_n = 0.0;
+                        for (std::size_t d = 0; d + 2 < loads.size(); d += 3) load_n += Eigen::Map<const Eigen::Vector3d>(&loads[d]).norm();
+                        auto whole = solved_large_movement(points, tets, free, n_free, stiffness, uf, rest, false, again, {}, load_n, nthreads, start);
+                        if (!whole) return;
+                        if (!res.large->linear_mm.empty()) {  // from here on beside the result that is shown, in which some of it slid
+                            whole->linear_mm = everywhere(uf);
+                            for (int d = 0; d < n_dof; ++d) whole->linear_mm[static_cast<std::size_t>(d)] -= free[d] >= 0 ? contact_options.tightened_mm[static_cast<std::size_t>(d)] : 0.0;
+                        }
+                        res.large = std::move(whole);
                     };
                     // A thin cover pulls at its bolts once it sags. The load alone moves the parts by `movement_rate` while the joint stays shut.
                     // Gaps that the tightening closed change nothing about that, and one that the load closes only little.
@@ -5376,9 +5441,13 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                             else if (frictional) cp.kt = cp.k;  // the pull goes against the way the feet of a cover slid, so they grip again
                         }
                         if (frictional) moves(std::numeric_limits<double>::infinity(), movement_rate, more);
-                        res.large = stays ? large_movement(points, tets, free, n_free, loads, stiffness, movement_rate, again, nthreads)
-                                          : on_stops([](const ContactPair& cp) { return std::max(cp.kt, 1e-6 * cp.k); }, Hold::Usual);
-                        if (frictional && stays && res.large) res.large->linear_mm = movement_rate;
+                        if (stays) {
+                            res.large = large_movement(points, tets, free, n_free, loads, stiffness, movement_rate, again, nthreads);
+                            if (frictional && res.large) res.large->linear_mm = movement_rate;
+                            better([](const ContactPair& cp) { return cp.kt; });
+                        } else {
+                            res.large = on_stops([](const ContactPair& cp) { return std::max(cp.kt, 1e-6 * cp.k); }, Hold::Usual);
+                        }
                         for (std::size_t p = 0; p < pairs.size(); ++p) pairs[p].kt = usual[p];
                         prof.mark("large-movement check");
                     }
@@ -5387,10 +5456,12 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                     if (bolts.empty() && res.buckles_at && *res.buckles_at > 1.0) {
                         std::vector<double> loose;
                         const double largest = moves(std::numeric_limits<double>::infinity(), loose, more, Hold::Nothing);
-                        if (std::isfinite(largest) && std::abs(largest - uf.lpNorm<Eigen::Infinity>()) < 0.05 * largest)
+                        const auto slides = [&](const ContactPair&) { return slack; };
+                        if (std::isfinite(largest) && std::abs(largest - uf.lpNorm<Eigen::Infinity>()) < 0.05 * largest) {
                             res.large = large_movement(points, tets, free, n_free, loads, stiffness, loose, again, nthreads,
                                                        contact_options.pressed->held_heat_mpa);
-                        else if (closes && std::isfinite(largest) && contact_options.pressed->held_heat_mpa.empty()) {
+                            if (contact_options.pressed->held_heat_mpa.empty()) better(slides);
+                        } else if (closes && std::isfinite(largest) && contact_options.pressed->held_heat_mpa.empty()) {
                             Eigen::VectorXd left = more;  // of the load, once the parts that closed their gaps took theirs
                             for (std::size_t p = 0; p < pairs.size(); ++p)
                                 if (contact_active[p])
@@ -5399,7 +5470,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                                             if (const int at = free[static_cast<std::size_t>(3 * node + k)]; at >= 0) left(at) -= pairs[p].k * pairs[p].gap0 * weight * pairs[p].n[k];
                             const Eigen::VectorXd alone = again(left);
                             if (alone.size() == n_free && (alone - uf).lpNorm<Eigen::Infinity>() < 0.05 * uf.lpNorm<Eigen::Infinity>())
-                                res.large = on_stops([&](const ContactPair&) { return slack; }, Hold::Nothing);
+                                res.large = on_stops(slides, Hold::Nothing);
                         }
                         prof.mark("large-movement check");
                     }
@@ -5692,10 +5763,13 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
         for (const FeaBolt& b : bolts)
             for (std::size_t row = 0; row < b.rows.size(); ++row) {
                 const double pull = b.stiffness(row) * b.stretch(u_full, static_cast<int>(row));
+                const double more = res.large && res.large->solved ? b.stiffness(row) * b.stretch(res.large->more_mm, static_cast<int>(row)) : 0.0;
                 for (std::size_t i = 0; i < b.nodes.size(); ++i)
                     for (std::size_t c = 0; c < 3; ++c) {
                         const std::size_t d = static_cast<std::size_t>(b.nodes[i]) * 3 + c;
-                        if (fixed_dof[d]) f_int[d] += pull * b.rows[row][i][c];
+                        if (!fixed_dof[d]) continue;
+                        f_int[d] += pull * b.rows[row][i][c];
+                        if (more != 0.0) res.large->held_force_n[d] += more * b.rows[row][i][c];
                     }
             }
         // Active contact pairs are load-carrying members: their internal force at a
@@ -6075,7 +6149,7 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     };
     // One element's recovered stress AT EACH OF ITS NODES, for whichever order this
     // mesh carries.
-    auto elem_stress = [&](int e, const std::vector<double>& u) -> ElemStress {
+    auto elem_stress = [&](int e, const std::vector<double>& u, bool large = false) -> ElemStress {
         ElemStress out{};
         if (hex8) {
             std::array<Eigen::Vector3d, 8> ep;
@@ -6123,7 +6197,14 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
                 if (!tet10_B_at(ep, gauss.pt[g][0], gauss.pt[g][1], gauss.pt[g][2], B, detJ,
                                 dNxyz))
                     continue;
-                gp.col(ngp++) = plastic_stress(e, g, B * ue);
+                Eigen::Matrix<double, 6, 1> strain = B * ue;
+                if (large) {  // the stretch that comes with the square of the movement
+                    const Eigen::Matrix3d slope = Eigen::Map<const Eigen::Matrix<double, 3, 10>>(ue.data()) * dNxyz;
+                    const Eigen::Matrix3d square = 0.5 * slope.transpose() * slope;
+                    strain.head<3>() += square.diagonal();
+                    strain.tail<3>() += 2.0 * Eigen::Vector3d(square(0, 1), square(1, 2), square(0, 2));
+                }
+                gp.col(ngp++) = plastic_stress(e, g, strain);
             }
             if (ngp == 4) {
                 const Eigen::Matrix<double, 6, 1> gsum = gp.rowwise().sum();
@@ -6223,19 +6304,42 @@ static FeaStaticResult solve_impl(const std::vector<double>& points,
     for (int i = 0; i < n_nodes; ++i)
         if (vm_count[i] > 0) res.von_mises[i] = vm_accum[i] / vm_count[i];
     // Gives the stress that the movement `u` makes in each element at each of its nodes to `add`.
-    const auto stress_of = [&](const std::vector<double>& u, const auto& add) {
+    const auto stress_of = [&](const std::vector<double>& u, const auto& add, bool large = false) {
         for (int c0 = 0; c0 < n_tets && !cancelled(); c0 += stress_chunk) {
             const int c1 = std::min(n_tets, c0 + stress_chunk);
 #if defined(CHUDWARE_HAVE_OPENMP)
 #pragma omp parallel for schedule(static) num_threads(st_threads) if (st_threads > 1)
 #endif
             for (int e = c0; e < c1; ++e)
-                es[static_cast<std::size_t>(e - c0)] = elem_stress(e, u);
+                es[static_cast<std::size_t>(e - c0)] = elem_stress(e, u, large);
             for (int e = c0; e < c1; ++e)
                 for (int j = 0; j < stride; ++j)
                     add(tets[static_cast<std::size_t>(e) * stride + j], es[static_cast<std::size_t>(e - c0)].n[j]);
         }
     };
+    if (res.large && res.large->solved && !any_yields) {
+        std::vector<double> moved = u_full;
+        for (std::size_t i = 0; i < moved.size(); ++i) moved[i] += res.large->more_mm[i];
+        auto& real = res.large_stress.emplace();
+        real.von_mises.assign(n_nodes, 0.0), real.factor_of_safety.assign(n_nodes, 15.0);
+        for (auto& part : real.stress) part.assign(n_nodes, 0.0);
+        // As above: with several materials the highest stress of an element counts against its own strength.
+        std::vector<double> highest(heterogeneous ? n_tets : 0, 0.0);
+        std::size_t at = 0;
+        stress_of(moved, [&](int node, const NodeStress& s) {
+            const double parts[] = {s.sx, s.sy, s.sz, s.txy, s.tyz, s.txz};
+            for (std::size_t k = 0; k < 6; ++k) real.stress[k][node] += parts[k] / vm_count[node];
+            real.von_mises[node] += s.vm / vm_count[node];
+            if (heterogeneous) highest[at / stride] = std::max(highest[at / stride], s.vm), ++at;
+        }, true);
+        if (cancelled()) return cancel_result();
+        for (int i = 0; i < n_nodes && !heterogeneous; ++i) real.factor_of_safety[i] = safety_factor(elastic[0].yield_mpa, real.von_mises[i]);
+        for (std::size_t k = 0; k < tets.size() && heterogeneous; ++k) {
+            const auto& own = element_material(static_cast<int>(k / stride));
+            double& lowest = real.factor_of_safety[static_cast<std::size_t>(tets[k])];
+            if (!own.directional) lowest = std::min(lowest, safety_factor(own.yield_mpa, highest[k / stride]));
+        }
+    }
     for (const std::vector<double>& from : contact_options.change_from) {
         std::vector<double> moved(u_full.size()), change(n_nodes, 0.0);
         for (std::size_t i = 0; i < moved.size(); ++i) moved[i] = u_full[i] - from[i];

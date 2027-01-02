@@ -643,13 +643,28 @@ FeaStaticResult solve_bolted(const std::vector<double>& points, const std::vecto
             pulled.grip[p] += force;
             held.try_emplace(s.group, Eigen::Vector3d::Zero()).first->second += force;
         }
+        // The shanks carry a little of it, because the faces give a little. Counted as if the faces held that too.
+        std::map<int, std::vector<char>> bolts_of;
+        for (std::size_t p = 0; p < contact_springs.size(); ++p)
+            if (tight.clamp.at(contact_springs[p].group) > 0.0 && tight.press[p] > 0.0) {
+                auto& holds = bolts_of[contact_springs[p].group];
+                holds.resize(bolts.size());
+                holds[around_bolt(points, contact_springs[p], specs).bolt] = 1;
+            }
+        const auto shanks = [&](int group) {
+            double sum = 0.0;
+            const auto& holds = bolts_of[group];
+            for (std::size_t i = 0; i < holds.size(); ++i)
+                if (holds[i]) sum += bolts[i].k_side * std::hypot(bolts[i].stretch(last.large->more_mm, 1), bolts[i].stretch(last.large->more_mm, 2));
+            return sum;
+        };
         if (solved_friction)
-            for (const auto& [group, force] : held) pulled_n[group] = force.norm();
+            for (const auto& [group, force] : held) pulled_n[group] = force.norm() + shanks(group);
         std::map<int, std::vector<std::array<double, 2>>> same;
         if (!solved_friction)
             for (const auto& [group, force] : friction_needed(points, contact_springs, specs, tight, pulled, same)) {
                 auto& need = needed[group];
-                need = std::max(need, force);
+                need = std::max(need, force + shanks(group));
             }
     }
     if (joint) *joint = tight_joint(points, contact_springs, loaded, tight, service, needed, specs, bolts, friction);

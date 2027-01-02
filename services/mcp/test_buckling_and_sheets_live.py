@@ -179,31 +179,53 @@ def test_a_post_that_yields_says_when_it_buckles(tools, length):
 
 
 # Exact answers for large movements: von Karman's equations for the round plate and the strip, the elastica for the arm, each solved to five
-# digits. Linear theory gives 0.5332, 1.600, 1.422, 7.109 and 25.00 mm.
-@pytest.mark.parametrize("part, load, exact_mm, within, pull_n", [
-    ("plate", 0.1, 0.4745, 0.02, None), ("plate", 0.3, 1.0142, 0.05, None), ("strip", 0.1, 0.8969, 0.02, 863.4), ("strip", 0.5, 1.9271, 0.02, 4041.8),
-    ("arm", 5, 23.56, 0.02, None), ("arm", 1, None, None, None)])
-def test_a_thin_part_says_how_far_it_really_moves(tools, part, load, exact_mm, within, pull_n):
+# digits. Linear theory gives 0.5332, 1.600, 1.422, 7.109 and 25.00 mm. The stress is the von Mises stress at the held edge.
+@pytest.mark.parametrize("part, load, exact_mm, within, pull_n, exact_mpa", [
+    ("plate", 0.1, 0.4745, 0.005, None, 164.4), ("plate", 0.3, 1.0142, 0.005, None, 432.1), ("strip", 0.05, 0.5734, 0.005, 352.5, 208.8),
+    ("strip", 0.1, 0.8969, 0.005, 863.4, 370.0), ("strip", 0.5, 1.9271, 0.005, 4041.8, 1207.3), ("glued strip", 0.5, 1.9271, 0.005, 4041.8, 1207.3),
+    ("arm", 5, 23.56, 0.02, None, None), ("arm", 1, None, None, None, None)])
+def test_a_thin_part_says_how_far_it_really_moves(tools, part, load, exact_mm, within, pull_n, exact_mpa):
     steel = {"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 15000}
+    more = {}
     if part == "plate":  # radius 50, 1 mm thick, held all around
         doc = _part(tools, "round plate", _rod("Plate", 50, 1))
         fixtures, loads = [{"near": [0, 50, 0.5]}, {"near": [0, -50, 0.5]}], [{"face": "+z", "pressure": load}]
-    elif part == "strip":  # 100 mm between two walls, 20 mm wide, 1 mm thick
-        doc = _part(tools, "strip", _box("Strip", (100, 20, 1), (0, 0, 0)))
+    elif part != "arm":  # 100 mm between two walls, 20 mm wide, 1 mm thick
+        doc = _part(tools, part, *([_box("Strip", (100, 20, 1), (0, 0, 0))] if part == "strip" else
+                                   [_box("Half", (50, 20, 1), (0, 0, 0)), _box("Other half", (50, 20, 1), (50, 0, 0))]))
         fixtures, loads = ["-x", "+x", {"face": "-y", "dofs": [1]}, {"face": "+y", "dofs": [1]}], [{"face": "+z", "pressure": load}]
+        more = {} if part == "strip" else {"interfaces": {"default": "bonded"}}
     else:
         doc = _part(tools, "arm", _box("Arm", (100, 4, 1), (0, 0, 0)))
         fixtures, loads = ["-x"], [{"face": "+x", "force": [0, 0, -load]}]
-    out = _run(tools, "run_fea_static", doc_id=doc, material=steel, fixtures=fixtures, loads=loads)
+    out = _run(tools, "run_fea_static", doc_id=doc, material=steel, fixtures=fixtures, loads=loads, **more)
     warned = any(text.startswith("large_movement") for text in out.get("warnings") or [])
     assert warned == (exact_mm is not None)
+    assert ("max_von_mises_large_movement_mpa" in out["summary"]) == (exact_mpa is not None)
     if exact_mm is None:
         assert "max_disp_large_movement_mm" not in out["summary"]
         return
     assert out["summary"]["max_disp_large_movement_mm"] == pytest.approx(exact_mm, rel=within)
+    if exact_mpa:
+        assert out["summary"]["max_von_mises_large_movement_mpa"] == pytest.approx(exact_mpa, rel=0.015)
     if pull_n:
         ends = [support["stretch_force_n"][0] for support in out["reactions"]["supports"][:2]]
-        assert ends == pytest.approx([-pull_n, pull_n], rel=0.03)
+        assert ends == pytest.approx([-pull_n, pull_n], rel=0.01)
+
+
+@pytest.mark.parametrize("share", [0.04, 0.09])
+def test_a_bar_that_is_pressed_while_it_bends_has_more_stress(tools, share):
+    """A bar of 200 x 10 x 6 mm, clamped at one end, pushed sideways with 20 N at the other and pressed with a share of its buckling load. Exact: the sag
+    grows by 3 (tan x - x) / x^3 and the bending at the clamp by tan x / x, with x^2 = P L^2 / EI. The safety factor counts that."""
+    force = share * math.pi**2 * 2e5 * 180 / 4 / 200**2
+    x = 200 * math.sqrt(force / 2e5 / 180)
+    bends, presses = 20 * 200 * 3 / 180, force / 60
+    summary = _run(tools, "run_fea_static", doc_id=_part(tools, f"pressed bar {share}", _box("Bar", (200, 10, 6), (0, 0, 0))), fixtures=["-x"],
+                   material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 355}, loads=[{"face": "+x", "force": [-force, 0, -20]}])["summary"]
+    assert summary["max_disp_large_movement_mm"] / summary["max_disp_mm"] == pytest.approx(3 * (math.tan(x) - x) / x**3, rel=0.002)
+    more = summary["max_von_mises_large_movement_mpa"] / summary["max_von_mises_mpa"]
+    assert more == pytest.approx((bends * math.tan(x) / x + presses) / (bends + presses), rel=0.003)
+    assert summary["min_fos"] == summary["min_fos_large_movement"] == pytest.approx(355 / summary["max_von_mises_large_movement_mpa"], rel=1e-3)
 
 
 # The same strip after a change of temperature, from von Karman's equations. The heat pushes with P = E' h (1.3 alpha dT - stretch of the sag), E' = E / 0.91,
@@ -252,10 +274,10 @@ def test_a_sheet_that_a_load_stretches_vibrates_faster(tools, pressure, warmer, 
     assert any(text.startswith("large_movement") for text in out["warnings"])
 
 
-@pytest.mark.parametrize("pressure, exact_mm, exact_pull_n", [(0.05, 0.5734, 352), (0.1, 0.6, 413), (1.0, 0.9087, 1883)])
-def test_a_strip_that_comes_to_rest_on_a_stop_pulls(tools, pressure, exact_mm, exact_pull_n):
+@pytest.mark.parametrize("pressure, exact_mm, exact_pull_n, exact_mpa", [(0.05, 0.5734, 352, 208.8), (0.1, 0.6, 413, 276.0), (1.0, 0.9087, 1883, 1122.9)])
+def test_a_strip_that_comes_to_rest_on_a_stop_pulls(tools, pressure, exact_mm, exact_pull_n, exact_mpa):
     """The strip with a stop of 10 mm 0.6 mm below it. At 0.05 MPa only the linear strip reaches the stop, at 1 MPa it bends on beside it. Exact: a clamped
-    beam with the tension of its own stretch, in finite differences, with the stop as a limit."""
+    beam with the tension of its own stretch, in finite differences, with the stop as a limit. Elements of 1.5 mm have half the error of the stress."""
     doc = _part(tools, f"strip over a stop {pressure}", _box("Strip", (100, 20, 1), (-50, -10, -0.5)), _box("Stop", (10, 20, 10), (-5, -10, -11.1)))
     sides = [{"face": {"near": [20, y, 0]}, "dofs": [1]} for y in (-10, 10)]  # a wide strip
     out = _contact_result(tools, _run(tools, "run_fea_contact", doc_id=doc, material={"E_mpa": 2e5, "nu": 0.3, "yield_mpa": 15000}, max_gap_mm=0.8, mesh_size_mm=3,
@@ -263,6 +285,7 @@ def test_a_strip_that_comes_to_rest_on_a_stop_pulls(tools, pressure, exact_mm, e
                                       fixtures=[{"near": [-50, 0, 0]}, {"near": [50, 0, 0]}, *sides, {"near": [0, 0, -11.1]}]))
     assert out["summary"]["max_disp_large_movement_mm"] == pytest.approx(exact_mm, rel=0.01)
     assert abs(out["reactions"]["supports"][0]["stretch_force_n"][0]) == pytest.approx(exact_pull_n, rel=0.02)
+    assert out["summary"]["max_von_mises_large_movement_mpa"] == pytest.approx(exact_mpa, rel=0.07 if pressure == 1.0 else 0.025)
     assert any(text.startswith("large_movement") for text in out["warnings"])
 
 
@@ -315,7 +338,8 @@ def test_a_thin_lid_pulls_its_feet_together(tools, load, exact_mm, exact_pull_n)
 @pytest.mark.parametrize("friction, gap", [(None, 0), (0.1, 0), (0.1, 0.1)])
 def test_the_bolts_of_a_thin_lid_have_to_hold_its_pull(tools, friction, gap):
     """The lid above on one bolt at each end: the friction needed is its pull. The linear result asks for a sixth of it, and for a fortieth where friction is solved
-    for. Takes more than 25 contact steps. A gap below the lid that the bolts close changes little."""
+    for. Takes more than 25 contact steps. A gap below the lid that the bolts close changes little. CalculiX in 3D, with the lid joined to the block where the bolt
+    presses it, has 1.020 mm and 785.2 N where the block's edge holds the lid too, and 825.7 N where the lid slides on it."""
     def hole(name, x, z):
         return {"op": "add_feature", "feature": {"type": "cylinder", "name": name, "mode": "cut", "at": [x, 0, z], "params": {"radius": 2.75, "height": 40}}}
 
@@ -326,7 +350,12 @@ def test_the_bolts_of_a_thin_lid_have_to_hold_its_pull(tools, friction, gap):
         bolts=[{"head": [x, 0, 1 + gap], "nut": [x, 0, -15], "size": "M5", "grade": "8.8"} for x in (-60, 60)], mesh_size_mm=4, interface_size_mm=2.5,
         fixtures=[{"near": [-60, 0, -15]}, {"near": [60, 0, -15]}, {"face": {"near": [0, -10, 0.5 + gap]}, "dofs": [1]}, {"face": {"near": [0, 10, 0.5 + gap]}, "dofs": [1]}],
         **({"friction": friction} if friction else {})))
-    assert [face["friction_needed_n"] for face in out["bolts"]["clamped_faces"]] == pytest.approx([799.4] * 2, rel=0.04)
+    assert [face["friction_needed_n"] for face in out["bolts"]["clamped_faces"]] == pytest.approx([785.2] * 2, rel=0.04)
+    support = out["reactions"]["supports"][0]
+    assert abs(support["force_n"][0] + support["stretch_force_n"][0]) == pytest.approx(785.2, rel=0.04)
+    if not gap:
+        assert out["summary"]["max_disp_large_movement_mm"] == pytest.approx(1.020, rel=0.005)
+    assert 0.75 < out["summary"]["max_von_mises_large_movement_mpa"] / out["summary"]["max_von_mises_mpa"] < 0.9
     if friction:
         assert out["bolts"]["verdict"] == "fail" and max(face["slip_safety_factor"] for face in out["bolts"]["clamped_faces"]) < 0.85
     assert abs(out["reactions"]["supports"][0]["force_n"][0]) < 200

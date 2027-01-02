@@ -19,6 +19,7 @@ run_fea_static(fixtures, loads, material) — linear static stress.
   With held_by_friction only friction keeps it straight: judge it by buckling_load_factor_without_friction or hold it against sliding.
   With the warning large_movement the part leaves the linear theory: summary.max_disp_large_movement_mm is how far it
   really moves, and reactions.supports[].stretch_force_n the pull on supports that the linear result lacks.
+  summary.max_von_mises_large_movement_mpa is its real peak stress; min_fos counts the higher one.
   fixtures : list of face queries that are held fixed (encastre). e.g. ["bottom"].
              A symmetry plane or roller is {"faces": [query], "dofs": [axis]}: only those
              world axes (0=x, 1=y, 2=z) are held. A quarter model cut on x=0 and y=0 and
