@@ -1590,8 +1590,21 @@ the study as it is (L-BFGS, 5 to 20 steps) and has settled when the forces left 
 The linear result of the strip has no pull at all. Screws that hold a thin cover are sized by it. An arm that bends far without a support to pull on turns too much for
 these steps. It keeps the estimate, without a stress.
 
-The real stress can also be the higher one. A bar of 200 × 10 × 6 mm, clamped at one end and pushed sideways at the other, pressed lengthwise with 9 % of its buckling load: the
-bending at the clamp grows by `tan x / x` with `x² = P L² / EI`, so the stress by 7.7 %, and the study says 7.8 %. So the safety factor is that of the higher stress.
+The real stress can also be the higher one. A bar of 200 × 10 × 6 mm is clamped at one end, pushed sideways with a small force `Q` at the other and pressed lengthwise. The sag grows
+by `3 (tan x − x) / x³` and the bending at the clamp by `tan x / x`, with `x² = P L² / EI`. The estimate from one shape does not see that where the push does most of the work, so
+from 50 times below the buckling load on the whole balance is solved. What the study says of the largest movement and the highest stress, in times the linear ones, against that theory
+with the buckling load of the same mesh:
+
+| Pressed with, of its buckling load | `Q` | Movement: theory | Said | Stress: theory | Said |
+|---|---|---|---|---|---|
+| 9 % | 20 N | 1.099 | 1.098 | 1.077 | 1.078 |
+| 50 % | 5 N | 1.979 | 1.977 | 1.385 | 1.384 |
+| 70 % | 2 N | 3.233 | 3.223 | 1.385 | 1.384 |
+| 90 % | 1 N | 8.81 | 8.70 | 1.648 | 1.645 |
+| 98 % | 0.1 N | 8.83 | 8.76 | 1.321 | 1.295 |
+
+A post that is bolted to a block and pressed with 27 % of its buckling load moves 1.355 times as far, by the theory for a clamped one 1.361 times. A post that only friction holds gets
+the warning `near_buckling` alone. The safety factor is that of the higher stress.
 Checked by `services/mcp/test_buckling_and_sheets_live.py::test_a_thin_part_says_how_far_it_really_moves` and `::test_a_bar_that_is_pressed_while_it_bends_has_more_stress`.
 
 **Thin lids on blocks or bolts.** The feet of a lid lie below its middle. In the linear result they turn outwards, push the blocks apart and press the lid lengthwise,
@@ -1622,22 +1635,25 @@ no safety factor when it moves more than its size. A study with yielding gives t
 nothing yields, and the warning alone once something does. Gaps that the bolts close while they are tightened change little: with
 0.1 mm below the lid and a friction of 0.1 each foot has to hold 769 N, where the lid that lies flat has 774 N. Without this check the lid with 0.03 mm read
 18 N and a slip safety factor of 34. Without `friction` the grip of points that close late counts from before they touched, so there a gap makes the force too
-high: 929 and 1455 N with 0.1 mm. Gaps that only the load closes are solved for as described under **On a stop**. A part that moves further than in the linear result has to be ten times below its buckling load, and one that moves less three times; nearer to it
-`near_buckling` speaks alone. The pressure is taken to keep its direction.
+high: 929 and 1455 N with 0.1 mm. Gaps that only the load closes are solved for as described under **On a stop**. The estimate from one shape is given only ten times below the buckling load for a part that moves
+further than in the linear result, and three times for one that moves less. The whole balance has no such limit. The pressure is taken to keep its direction.
 
 **With heat** the load finds a part that is pressed or pulled already. The heat alone moves it by `T` and leaves the stress `σ₀ = C(ε(T) − αΔT)`, which takes one more solve. The steps
 above then work on the movement by the load alone, and `σ₀` adds a term to the balance: `a (1 + c₁) + c₂ a² + c₃ a³ = 1` with `c₁ = 2∫σ₀:η / u·K u`. The strip of the
-table between its walls at 0.1 MPa, against the exact strip with the push of the heat in it. The linear sag is 1.42 mm in every row:
+table between its walls, against the exact strip with the push of the heat in it:
 
-| Warmer by | Sag: exact | Said | Pull on a wall: linear | Exact | Said |
-|---|---|---|---|---|---|
-| −50 °C | 0.417 mm | 0.423 | 3437 N | 3617 | 3629 |
-| −20 °C | 0.640 mm | 0.649 | 1375 N | 1813 | 1826 |
-| 0 | 0.897 mm | 0.904 | 0 | 863 | 877 |
-| 5 °C | 0.975 mm | 0.980 | −344 N | 676 | 688 |
+| Pressure | Warmer by | Sag: linear | Exact | Said | Pull on a wall: linear | Exact | Said | Stress: linear | Exact | Said |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0.1 MPa | −50 °C | 1.42 mm | 0.417 | 0.416 | 3437 N | 3617 | 3625 | 587 MPa | 367 | 373 |
+| 0.1 MPa | −20 °C | 1.42 mm | 0.640 | 0.639 | 1375 N | 1813 | 1815 | 534 MPa | 345 | 371 |
+| 0.1 MPa | 5 °C | 1.42 mm | 0.975 | 0.973 | −344 N | 676 | 674 | 462 MPa | 382 | 385 |
+| 0.05 MPa | 15 °C, 1.4 times from buckling | 0.71 mm | 0.855 | 0.854 | −1031 N | −246 | −249 | 286 MPa | 257 | 281 |
+| 0.02 MPa | 15 °C, 1.4 times from buckling | 0.28 mm | 0.550 | 0.550 | −1031 N | −704 | −706 | 132 MPa | 169 | 192 |
 
-So the walls are pulled where the linear result has them pushed. A part that the heat alone bends until it stretches gets no figures. Nearer to buckling than three times
-the load `near_buckling` speaks alone, as without heat: the strip 8 °C warmer is at 2.6. Checked by
+The whole balance takes `σ₀` along too: the forces of an element are those of `C(ε(u) + η(u) − αΔT)`, turned with its surface. Where the stress reads high it is that of one node
+where the clamp, which also holds the thickness of the warm or cold sheet, meets the side.
+
+So the walls are pulled where the linear result has them pushed. A part that the heat alone bends until it stretches gets no figures unless it is pressed hard. Checked by
 `services/mcp/test_buckling_and_sheets_live.py::test_heat_changes_how_far_a_thin_part_moves`.
 
 **With contact and no bolts** a sheet can still be held by its supports while another part presses on it. Parts that only touch slide on each other as the sheet stretches, so the check

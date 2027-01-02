@@ -5961,3 +5961,7 @@ With the warning `large_movement:` a static or contact study, with bolts or with
 movement counted, read at the same places as `max_von_mises_mpa`, and `summary.min_fos_large_movement`, its safety factor. `min_fos` is the lower one of the
 two; `max_von_mises_mpa`, `min_fos_masked`, `min_fos_raw` and the fields at the nodes stay those of the linear solve. Left out with a temperature, for an arm that bends far without
 a support to pull on, and where the warning comes alone.
+
+## Large movement with heat and near buckling (append-only, 2027-01-02)
+
+The fields of the section above also come with a temperature, and with the part anywhere below its buckling load. Then `large_movement:` comes beside `near_buckling:`.
