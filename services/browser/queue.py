@@ -25,7 +25,7 @@ Public API (called by ``parts_tools.py`` register functions)
 - :func:`queue_status` — current snapshot of all jobs.
 - :func:`select_member` — retry an owned ambiguous job with a chosen option value.
 - :func:`cancel_job`   — mark a pending job as cancelled (best-effort).
-- :func:`ensure_worker_started` — idempotent; call once at server startup.
+- :func:`ensure_worker_started` — idempotent; call when queueing a job, not at import.
 """
 from __future__ import annotations
 
@@ -644,18 +644,17 @@ def _worker_loop(worker_id: int) -> None:
 def ensure_worker_started() -> None:
     """Start the background worker pool exactly once (idempotent)."""
     global _worker_started
-    if _worker_started:
-        return
-    for i in range(_POOL_SIZE):
-        t = threading.Thread(
-            target=_worker_loop, args=(i,), name=f"scrape-worker-{i}", daemon=True
-        )
-        with _lock:
+    with _lock:  # two first jobs at once must not start two pools
+        if _worker_started:
+            return
+        for i in range(_POOL_SIZE):
+            t = threading.Thread(
+                target=_worker_loop, args=(i,), name=f"scrape-worker-{i}", daemon=True
+            )
             _workers.append(t)
-        try:
-            t.start()
-        except BaseException:
-            with _lock:
+            try:
+                t.start()
+            except BaseException:
                 _workers.remove(t)
-            raise
-    _worker_started = True
+                raise
+        _worker_started = True
