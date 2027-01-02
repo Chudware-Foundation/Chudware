@@ -1685,7 +1685,8 @@ document to send with its events.
   `DocumentJsonWriter` (`core/doc/geometry_text.h`) reserve the size or hash the text where it is stored. Hashes and
   files stay the same to the byte.
 
-Service with tcmalloc, 24 MB when it starts: peak in MB and seconds of each step, before and after.
+Service with tcmalloc, 24 MB when it starts: peak in MB and seconds of each step, before and after. Both were
+measured without the change under [Memory while saving and opening a part](#memory-while-saving-and-opening-a-part).
 
 | Step | 19,320 triangles | 48,840 triangles | STEP file of 4 MB |
 | --- | ---: | ---: | ---: |
@@ -1701,8 +1702,9 @@ The app itself, 138 MB when it starts, with edits from a second client and its o
 
 | App | 19,320 triangles | 48,840 triangles |
 | --- | ---: | ---: |
-| peak of an edit or undo | 490 → 196 | 795 → 274 |
-| at rest after them | 401 → 193 | 725 → 267 |
+| highest during an edit | 452 → 195 | 533 → 274 |
+| at rest after the edits | 390 → 193 | 524 → 267 |
+| highest during undo or redo | 490 → 196 | not measured |
 
 An ordinary part takes the same memory and time as before, and the 3D view and the feature tree show the same picture.
 
